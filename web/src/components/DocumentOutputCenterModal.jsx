@@ -1,0 +1,239 @@
+import React, { useState, useEffect } from 'react';
+import { XIcon, PrinterIcon, PenToolIcon, DownloadIcon, ShareIcon, CheckCircleIcon } from './Icons';
+import { ActionSpinner } from './UIPrimitives';
+import { ErpService } from '../lib/erpService';
+import { SignaturePadModal } from './SignaturePadModal';
+import { shareOrDownloadPdf, downloadBlobFile } from '../lib/pdfGenerator';
+
+export function DocumentOutputCenterModal({
+  isOpen,
+  onClose,
+  title = 'Vista Previa y Salida Documental',
+  docType = 'DOCUMENTO',
+  folio = 'DOC-001',
+  allowTicketFormats = false,
+  defaultFormat = 'a4',
+  renderPreview,
+  buildPdfBlob,
+  pdfFileName = 'AR_CONTROL_DOCUMENTO.pdf',
+  user,
+  onToast
+}) {
+  const [format, setFormat] = useState(defaultFormat);
+  const [notes, setNotes] = useState('');
+  const [signature, setSignature] = useState(null);
+  const [showSignPad, setShowSignPad] = useState(false);
+  const [savingNotes, setSavingNotes] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setFormat(defaultFormat);
+    const savedNote = ErpService.getDocumentNotes(folio);
+    setNotes(savedNote?.notes || '');
+    const savedSig = ErpService.getDigitalSignatureStamp(folio);
+    setSignature(savedSig || null);
+  }, [isOpen, folio, defaultFormat]);
+
+  if (!isOpen) return null;
+
+  const handleSaveNotes = async () => {
+    setSavingNotes(true);
+    try {
+      await ErpService.saveDocumentNotes({ docType, folio, notes, user });
+      onToast && onToast(`✅ Observaciones guardadas y auditadas en ${folio}.`, 'success');
+    } finally {
+      setSavingNotes(false);
+    }
+  };
+
+  const handlePdfAction = async (mode) => {
+    if (!buildPdfBlob || exportingPdf) return;
+    setExportingPdf(true);
+    try {
+      const blob = buildPdfBlob({ format, notes, signature });
+      if (mode === 'share') {
+        await shareOrDownloadPdf({
+          blob,
+          fileName: pdfFileName,
+          title,
+          text: `${title} (${folio}) — AR CONTROL INTELIGENTE`,
+          onToast
+        });
+      } else {
+        downloadBlobFile(blob, pdfFileName);
+        onToast && onToast(`✅ PDF "${pdfFileName}" descargado.`, 'success');
+      }
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const maxPreviewWidth = format === 'pos58' ? '300px' : (format === 'pos80' || format === 'pos') ? '390px' : '820px';
+
+  return (
+    <div className="ar-modal-backdrop" onClick={onClose}>
+      <div
+        className="ar-card ar-modal-panel"
+        onClick={e => e.stopPropagation()}
+        style={{
+          maxWidth: '920px',
+          padding: '22px',
+          border: '1px solid var(--accent-cyan)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '14px'
+        }}
+      >
+        {/* Top Bar */}
+        <div className="no-print" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+          <div>
+            <span style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-cyan)' }}>
+              CENTRO DE IMPRESIÓN, FIRMA Y SALIDA • {folio}
+            </span>
+            <h3 style={{ margin: '2px 0 0 0', fontSize: '18px', fontWeight: 800 }}>{title}</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar centro de documentos"
+            className="ar-btn ar-btn-sm ar-btn-secondary"
+            style={{ width: '36px', padding: 0 }}
+          >
+            <XIcon size={18} />
+          </button>
+        </div>
+
+        {/* Format Selector */}
+        {allowTicketFormats && (
+          <div className="ar-toolbar no-print">
+            {[
+              { id: 'a4', label: 'Carta / A4 (Oficial)' },
+              { id: 'pos80', label: 'Ticket Térmico 80mm' },
+              { id: 'pos58', label: 'Ticket Térmico 58mm' }
+            ].map(fmt => (
+              <button
+                key={fmt.id}
+                type="button"
+                onClick={() => setFormat(fmt.id)}
+                className={`ar-btn ar-btn-sm ${format === fmt.id ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
+              >
+                {fmt.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Integrated Preview Paper */}
+        <div
+          className={`ar-print-sheet ${format === 'pos58' ? 'ar-print-58mm' : (format === 'pos80' || format === 'pos') ? 'ar-print-80mm' : 'ar-print-a4'}`}
+          style={{
+            margin: '0 auto',
+            width: '100%',
+            maxWidth: maxPreviewWidth,
+            backgroundColor: '#FFFFFF',
+            color: '#0F172A',
+            borderRadius: '12px',
+            border: '1px solid #CBD5E1',
+            padding: format === 'a4' ? '22px' : '14px',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.2)'
+          }}
+        >
+          {renderPreview && renderPreview({ format, notes, signature })}
+
+          {notes.trim() && (
+            <div style={{ marginTop: '14px', padding: '10px 12px', borderRadius: '8px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', fontSize: '11.5px' }}>
+              <div style={{ fontWeight: 800, color: '#475569', fontSize: '10px', textTransform: 'uppercase', marginBottom: '3px' }}>
+                Observaciones / Notas del Expediente
+              </div>
+              <div style={{ whiteSpace: 'pre-wrap' }}>{notes}</div>
+            </div>
+          )}
+
+          {signature && (
+            <div style={{
+              marginTop: '14px',
+              padding: '12px',
+              borderRadius: '10px',
+              border: '1px solid #0284C7',
+              backgroundColor: '#F0F9FF',
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '12px'
+            }}>
+              <div style={{ fontSize: '11px', lineHeight: 1.45 }}>
+                <div style={{ fontWeight: 800, color: '#0284C7', fontSize: '10px' }}>FIRMA DIGITAL CERTIFICADA</div>
+                <div><strong>Firmante:</strong> {signature.signerName}</div>
+                <div style={{ color: '#475569' }}>Sello: {signature.stampedAt?.replace('T', ' ').slice(0, 19)}</div>
+                <div style={{ color: '#64748B', fontSize: '10px' }}>{signature.deviceSummary}</div>
+              </div>
+              <img
+                src={signature.dataUrl}
+                alt={`Firma de ${signature.signerName}`}
+                style={{ height: '56px', width: 'auto', maxWidth: '190px', objectFit: 'contain', backgroundColor: '#FFF', borderRadius: '6px', padding: '2px 6px', border: '1px solid #CBD5E1' }}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Editable Audited Notes */}
+        <div className="no-print" style={{ backgroundColor: 'var(--bg-surface)', padding: '12px', borderRadius: '12px', border: '1px solid var(--border-subtle)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
+            <label style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-purple)' }}>
+              Notas / Observaciones antes de imprimir o compartir (se guardan en expediente y auditoría)
+            </label>
+            <button type="button" onClick={handleSaveNotes} disabled={savingNotes} className="ar-btn ar-btn-sm ar-btn-outline-purple">
+              {savingNotes ? <ActionSpinner size={12} /> : <CheckCircleIcon size={13} />}
+              {savingNotes ? 'Guardando...' : 'Guardar Nota Auditada'}
+            </button>
+          </div>
+          <textarea
+            rows={2}
+            className="ar-input"
+            style={{ width: '100%', resize: 'vertical' }}
+            placeholder="Agrega acuerdos, aclaraciones de pago, entrega o condiciones especiales..."
+            value={notes}
+            onChange={e => setNotes(e.target.value)}
+          />
+        </div>
+
+        {/* Action Toolbar */}
+        <div className="ar-toolbar no-print" style={{ justifyContent: 'space-between' }}>
+          <button type="button" onClick={() => setShowSignPad(true)} className="ar-btn ar-btn-outline-cyan">
+            <PenToolIcon size={15} />
+            {signature ? 'Actualizar Firma Digital' : 'Firmar Documento'}
+          </button>
+
+          <div className="ar-toolbar">
+            <button type="button" onClick={() => window.print()} className="ar-btn ar-btn-secondary">
+              <PrinterIcon size={15} /> Imprimir ({format === 'pos58' ? '58mm' : format === 'pos80' || format === 'pos' ? '80mm' : 'A4'})
+            </button>
+            {buildPdfBlob && (
+              <>
+                <button type="button" disabled={exportingPdf} onClick={() => handlePdfAction('download')} className="ar-btn ar-btn-primary">
+                  {exportingPdf ? <ActionSpinner size={14} /> : <DownloadIcon size={15} />}
+                  Descargar PDF
+                </button>
+                <button type="button" disabled={exportingPdf} onClick={() => handlePdfAction('share')} className="ar-btn ar-btn-success">
+                  <ShareIcon size={15} /> Compartir PDF
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <SignaturePadModal
+        isOpen={showSignPad}
+        onClose={() => setShowSignPad(false)}
+        docType={docType}
+        folio={folio}
+        user={user}
+        onToast={onToast}
+        onConfirm={(stamp) => setSignature(stamp)}
+      />
+    </div>
+  );
+}

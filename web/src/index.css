@@ -1,0 +1,692 @@
+/* AR CONTROL INTELIGENTE — EXECUTIVE DESIGN SYSTEM */
+:root,
+[data-theme="dark"] {
+  --bg-pitch: #030712;
+  --bg-card: #0B0F19;
+  --bg-card-hover: #111827;
+  --bg-surface: #070B14;
+  --bg-input: #0E1526;
+  --footer-bg: rgba(3, 7, 18, 0.94);
+  --topbar-bg: rgba(11, 15, 25, 0.92);
+  --sidebar-bg: #070B14;
+
+  --border-subtle: #1F2937;
+  --border-color: rgba(255, 255, 255, 0.08);
+  --border-glow: rgba(0, 245, 255, 0.28);
+
+  --accent-cyan: #00F5FF;
+  --accent-purple: #B026FF;
+  --accent-green: #00FF7F;
+  --accent-amber: #FFB800;
+  --accent-blue: #3B82F6;
+  --accent-rose: #FF3366;
+  --accent-orange: #F97316;
+  --accent-slate: #6B7280;
+
+  --text-main: #F9FAFB;
+  --text-muted: #9CA3AF;
+  --text-subtle: #6B7280;
+  --shadow-card: 0 12px 32px -12px rgba(0, 0, 0, 0.65);
+
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+}
+
+[data-theme="light"] {
+  --bg-pitch: #F1F5F9;
+  --bg-card: #FFFFFF;
+  --bg-card-hover: #F8FAFC;
+  --bg-surface: #F8FAFC;
+  --bg-input: #F1F5F9;
+  --footer-bg: rgba(255, 255, 255, 0.96);
+  --topbar-bg: rgba(255, 255, 255, 0.94);
+  --sidebar-bg: #FFFFFF;
+
+  --border-subtle: #E2E8F0;
+  --border-color: #CBD5E1;
+  --border-glow: rgba(2, 132, 199, 0.25);
+
+  --accent-cyan: #0284C7;
+  --accent-purple: #7C3AED;
+  --accent-green: #059669;
+  --accent-amber: #D97706;
+  --accent-blue: #2563EB;
+  --accent-rose: #E11D48;
+  --accent-orange: #EA580C;
+  --accent-slate: #64748B;
+
+  --text-main: #0F172A;
+  --text-muted: #475569;
+  --text-subtle: #64748B;
+  --shadow-card: 0 4px 20px -4px rgba(15, 23, 42, 0.08);
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html, body {
+  background-color: var(--bg-pitch);
+  color: var(--text-main);
+  font-family: var(--font-sans);
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+/* Tabular figures for financial & area precision */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg-pitch);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-cyan);
+}
+
+/* Executive Surface & Card Classes */
+.ar-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.ar-card:hover {
+  border-color: var(--border-glow);
+}
+
+.ar-input {
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-main);
+  border-radius: 10px;
+  padding: 10px 14px;
+  min-height: 40px;
+  font-size: 13px;
+  outline: none;
+  max-width: 100%;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.ar-input:focus {
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 0 3px var(--border-glow);
+}
+
+/* Standardized Button Ergonomics, Hierarchy & Microinteractions */
+.ar-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.ar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 8px 15px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: transform 150ms ease-out, opacity 150ms ease-out, background-color 150ms ease-out, border-color 150ms ease-out, box-shadow 150ms ease-out, color 150ms ease-out;
+  text-decoration: none;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.ar-btn:focus-visible,
+.ar-nav-btn:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+.ar-btn:active:not(:disabled),
+.ar-nav-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.ar-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.ar-btn-sm {
+  min-height: 34px;
+  padding: 6px 12px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+
+/* Primary & Commercial / Financial Action Buttons */
+.ar-btn-primary {
+  background-color: var(--accent-cyan);
+  color: #030712;
+  font-weight: 800;
+  box-shadow: 0 6px 18px -6px rgba(0, 245, 255, 0.42);
+}
+
+.ar-btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(255, 255, 255, 0.45);
+  box-shadow: 0 10px 24px -6px rgba(0, 245, 255, 0.62);
+}
+
+.ar-btn-success {
+  background-color: var(--accent-green);
+  color: #030712;
+  font-weight: 800;
+  box-shadow: 0 6px 18px -6px rgba(0, 255, 127, 0.36);
+}
+
+.ar-btn-success:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(255, 255, 255, 0.4);
+  box-shadow: 0 10px 24px -6px rgba(0, 255, 127, 0.56);
+}
+
+.ar-btn-amber {
+  background-color: var(--accent-amber);
+  color: #030712;
+  font-weight: 800;
+  box-shadow: 0 6px 18px -6px rgba(255, 184, 0, 0.36);
+}
+
+.ar-btn-amber:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(255, 255, 255, 0.38);
+  box-shadow: 0 10px 24px -6px rgba(255, 184, 0, 0.55);
+}
+
+.ar-btn-purple {
+  background-color: var(--accent-purple);
+  color: #FFFFFF;
+  font-weight: 800;
+  box-shadow: 0 6px 18px -6px rgba(176, 38, 255, 0.42);
+}
+
+.ar-btn-purple:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: rgba(255, 255, 255, 0.38);
+  box-shadow: 0 10px 24px -6px rgba(176, 38, 255, 0.62);
+}
+
+/* Secondary & Navigation Buttons */
+.ar-btn-secondary {
+  background-color: var(--bg-input);
+  border-color: var(--border-subtle);
+  color: var(--text-main);
+}
+
+.ar-btn-secondary:hover:not(:disabled) {
+  background-color: var(--bg-card-hover);
+  border-color: var(--border-glow);
+}
+
+.ar-nav-btn {
+  transition: transform 150ms ease-out, background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
+  white-space: nowrap;
+}
+
+.ar-nav-btn:hover:not(:disabled) {
+  border-color: var(--border-glow);
+  background-color: var(--bg-card-hover);
+}
+
+.ar-btn-outline-cyan {
+  background-color: rgba(0, 245, 255, 0.12);
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
+}
+
+.ar-btn-outline-cyan:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background-color: rgba(0, 245, 255, 0.2);
+  box-shadow: 0 8px 20px -8px rgba(0, 245, 255, 0.5);
+}
+
+.ar-btn-outline-green {
+  background-color: rgba(0, 255, 127, 0.12);
+  border-color: var(--accent-green);
+  color: var(--accent-green);
+}
+
+.ar-btn-outline-green:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background-color: rgba(0, 255, 127, 0.2);
+  box-shadow: 0 8px 20px -8px rgba(0, 255, 127, 0.48);
+}
+
+.ar-btn-outline-purple {
+  background-color: rgba(176, 38, 255, 0.12);
+  border-color: var(--accent-purple);
+  color: var(--accent-purple);
+}
+
+.ar-btn-outline-purple:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background-color: rgba(176, 38, 255, 0.2);
+  box-shadow: 0 8px 20px -8px rgba(176, 38, 255, 0.48);
+}
+
+.ar-btn-outline-amber {
+  background-color: rgba(255, 184, 0, 0.14);
+  border-color: var(--accent-amber);
+  color: var(--accent-amber);
+}
+
+.ar-btn-outline-amber:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background-color: rgba(255, 184, 0, 0.22);
+  box-shadow: 0 8px 20px -8px rgba(255, 184, 0, 0.45);
+}
+
+/* Destructive / Caution Buttons (subtle highlight, no abrupt jumps) */
+.ar-btn-danger {
+  background-color: rgba(255, 51, 102, 0.12);
+  border-color: rgba(255, 51, 102, 0.55);
+  color: var(--accent-rose);
+}
+
+.ar-btn-danger:hover:not(:disabled) {
+  background-color: rgba(255, 51, 102, 0.22);
+  border-color: var(--accent-rose);
+  box-shadow: 0 0 0 3px rgba(255, 51, 102, 0.18);
+}
+
+.ar-btn-danger-solid {
+  background-color: var(--accent-rose);
+  color: #FFFFFF;
+  font-weight: 800;
+}
+
+.ar-btn-danger-solid:hover:not(:disabled) {
+  background-color: #E11D48;
+  border-color: rgba(255, 255, 255, 0.35);
+  box-shadow: 0 0 0 3px rgba(255, 51, 102, 0.28);
+}
+
+/* Elegant Loading Spinner */
+@keyframes arSpin {
+  to { transform: rotate(360deg); }
+}
+
+.ar-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: arSpin 0.7s linear infinite;
+}
+
+/* Responsive Scrollable Tables & Modals (Safe for Rotation / Landscape) */
+.ar-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ar-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(3, 7, 18, 0.82);
+  backdrop-filter: blur(6px);
+  WebkitBackdropFilter: blur(6px);
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  overflow-y: auto;
+}
+
+.ar-modal-panel {
+  width: 100%;
+  max-height: 90vh;
+  max-height: 90dvh;
+  overflow-y: auto;
+}
+
+.neon-glow-cyan {
+  box-shadow: 0 0 20px rgba(0, 245, 255, 0.22);
+}
+.neon-glow-purple {
+  box-shadow: 0 0 20px rgba(176, 38, 255, 0.22);
+}
+.neon-glow-green {
+  box-shadow: 0 0 20px rgba(0, 255, 127, 0.22);
+}
+
+.text-gradient-cyan-purple {
+  background: linear-gradient(135deg, #00F5FF 0%, #B026FF 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+/* Skeleton Loader Shimmer */
+@keyframes shimmer {
+  0% { background-position: -400px 0; }
+  100% { background-position: 400px 0; }
+}
+
+.skeleton-box {
+  background: linear-gradient(90deg, var(--border-subtle) 25%, var(--bg-card-hover) 50%, var(--border-subtle) 75%);
+  background-size: 800px 100%;
+  animation: shimmer 1.4s infinite linear;
+  border-radius: 8px;
+}
+
+/* Animation utilities */
+@keyframes pulseSubtle {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.85; transform: scale(1.02); }
+}
+.pulse-subtle {
+  animation: pulseSubtle 3s infinite ease-in-out;
+}
+
+@keyframes blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+/* Responsive Navigation Layout Helpers */
+.ar-desktop-sidebar {
+  display: flex;
+}
+.ar-mobile-only {
+  display: none !important;
+}
+
+@media (max-width: 1024px) {
+  .ar-desktop-sidebar {
+    display: none !important;
+  }
+  .ar-mobile-only {
+    display: flex !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .ar-hide-sm {
+    display: none !important;
+  }
+}
+
+/* UI Density Variants (Comfortable vs Compact) */
+[data-density="compact"] .ar-card {
+  border-radius: 12px;
+}
+
+[data-density="compact"] table th,
+[data-density="compact"] table td {
+  padding-top: 6px !important;
+  padding-bottom: 6px !important;
+}
+
+[data-density="compact"] .ar-btn {
+  min-height: 36px;
+  padding: 6px 12px;
+}
+
+/* Official Capsule Pill Footer (AR CONTROL INTELIGENTE) */
+@keyframes arPillEnter {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes arPillLogoEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes arLogoPulse {
+  0%, 100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+  50% {
+    transform: scale(1.045);
+    filter: brightness(1.1);
+  }
+}
+
+@keyframes arLogoCyanGlow {
+  0%, 100% {
+    box-shadow: 0 0 6px rgba(0, 245, 255, 0.25);
+  }
+  50% {
+    box-shadow: 0 0 14px rgba(0, 245, 255, 0.65);
+  }
+}
+
+@keyframes arShineSweep {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(260%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.ar-pill-footer-wrap {
+  margin-top: auto;
+  width: 100%;
+  padding: 8px 16px max(8px, env(safe-area-inset-bottom)) 16px;
+  display: flex;
+  justify-content: center;
+}
+
+.ar-pill-footer {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  max-width: 1120px;
+  min-height: 32px;
+  padding: 4px 14px;
+  border-radius: 999px;
+  background-color: #000000DE;
+  border: 1px solid rgba(0, 245, 255, 0.3);
+  box-shadow: 0 8px 22px -10px rgba(0, 0, 0, 0.78), 0 0 16px rgba(0, 245, 255, 0.14);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 14px;
+  color: #E2E8F0;
+  font-size: 11px;
+  animation: arPillEnter 800ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ar-pill-footer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 32%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent 0%, rgba(0, 245, 255, 0.12) 48%, rgba(255, 255, 255, 0.08) 52%, transparent 100%);
+  animation: arShineSweep 1500ms ease-in-out infinite;
+}
+
+.ar-pill-logo-frame {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.94);
+  animation: arPillLogoEnter 600ms ease-out both, arLogoCyanGlow 3000ms ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.ar-pill-logo-img {
+  height: 20px;
+  width: auto;
+  max-width: 48px;
+  object-fit: contain;
+  display: block;
+  animation: arLogoPulse 2000ms ease-in-out infinite;
+}
+
+.ar-pill-typewriter {
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  color: #F8FAFC;
+  text-shadow: 0 0 10px rgba(0, 245, 255, 0.52);
+  white-space: nowrap;
+}
+
+.ar-pill-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 11px;
+  margin-left: 2px;
+  vertical-align: -1px;
+  background-color: #00F5FF;
+  box-shadow: 0 0 6px #00F5FF;
+  animation: blink 1s infinite;
+}
+
+@media (max-width: 640px) {
+  .ar-pill-footer {
+    border-radius: 18px;
+    padding: 6px 12px;
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .ar-btn:hover:not(:disabled),
+  .ar-btn:active:not(:disabled),
+  .ar-nav-btn:hover:not(:disabled),
+  .ar-nav-btn:active:not(:disabled),
+  .ar-card:hover {
+    transform: none !important;
+  }
+  .ar-pill-footer::after {
+    display: none !important;
+  }
+}
+
+.ar-action-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.ar-action-dropdown {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  min-width: 210px;
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-glow);
+  border-radius: 12px;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+  padding: 6px;
+  z-index: 2500;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+  }
+  .ar-modal-backdrop {
+    position: static !important;
+    background: #FFFFFF !important;
+    padding: 0 !important;
+  }
+  .ar-modal-panel {
+    box-shadow: none !important;
+    border: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+  }
+  .ar-print-58mm {
+    width: 58mm !important;
+    max-width: 58mm !important;
+    font-size: 9.5px !important;
+    padding: 4mm !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+  .ar-print-80mm {
+    width: 80mm !important;
+    max-width: 80mm !important;
+    font-size: 10.5px !important;
+    padding: 5mm !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+  .ar-print-a4 {
+    width: 100% !important;
+    max-width: 100% !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+}

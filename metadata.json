@@ -1,0 +1,6 @@
+{
+  "name": "AR Control Lotes",
+  "description": "Ecosistema AR CONTROL INTELIGENTE — Sistema integral de gestión inmobiliaria, lotificación interactiva, cotizaciones, cobranza y CRM.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
