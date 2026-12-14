@@ -177,12 +177,13 @@ export default function App() {
 
   const effectiveUser = useMemo(() => {
     if (!currentUser) return null;
-    if (previewRole && canPreviewRoles(currentUser)) {
+    const realR = normalizeRoleCode(currentUser.role);
+    if (previewRole && realR === ROLES.SUPERADMIN && canPreviewRoles(currentUser)) {
       return {
         ...currentUser,
         role: previewRole,
         _isPreview: true,
-        _realRole: normalizeRoleCode(currentUser.role)
+        _realRole: realR
       };
     }
     return currentUser;

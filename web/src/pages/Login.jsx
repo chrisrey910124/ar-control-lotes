@@ -19,9 +19,10 @@ export default function Login({ onLoginSuccess, companySettings, connectionStatu
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
-  const [isBootstrapOnly, setIsBootstrapOnly] = useState(false);
   const [showPwaModal, setShowPwaModal] = useState(false);
   const [deniedHelp, setDeniedHelp] = useState('');
+
+  const isMobileDevice = typeof window !== 'undefined' && (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) || window.innerWidth <= 768);
 
   const { canNativeInstall, isStandalone, osInfo, promptInstall } = usePwaInstall();
 
@@ -48,16 +49,6 @@ export default function Login({ onLoginSuccess, companySettings, connectionStatu
   useEffect(() => {
     try { localStorage.setItem(PERM_STORAGE_KEY, JSON.stringify(permState)); } catch { /* ignore */ }
   }, [permState]);
-
-  useEffect(() => {
-    let active = true;
-    DataService.getUsers().then((list) => {
-      if (!active) return;
-      const nonSuperUsers = (list || []).filter(u => String(u.role || '').toUpperCase() !== ROLES.SUPERADMIN);
-      setIsBootstrapOnly(nonSuperUsers.length === 0);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, []);
 
   const requestCameraPermission = async () => {
     setDeniedHelp('');
@@ -261,80 +252,82 @@ export default function Login({ onLoginSuccess, companySettings, connectionStatu
         padding: '24px 16px calc(88px + env(safe-area-inset-bottom, 0px)) 16px'
       }}>
         <div style={{ width: '100%', maxWidth: '520px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          {/* Asistente Real de Permisos del Dispositivo adaptado por OS */}
-          <div className="ar-card" style={{ padding: '14px 16px', border: '1px solid var(--border-subtle)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-              <div>
-                <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-cyan)', textTransform: 'uppercase' }}>
-                  Recursos del Dispositivo ({osInfo.label})
-                </div>
-                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
-                  Habilita Cámara, GPS, Micrófono o Notificaciones (opcional, no bloquea el ingreso).
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPermState(prev => ({ ...prev, wizardCollapsed: !prev.wizardCollapsed }))}
-                className="ar-btn ar-btn-sm ar-btn-secondary"
-              >
-                {permState.wizardCollapsed ? 'Mostrar' : 'Ocultar'}
-              </button>
-            </div>
-
-            {!permState.wizardCollapsed && (
-              <>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(92px, 1fr))', gap: '8px', marginTop: '12px' }}>
-                  {[
-                    { id: 'camera', label: 'Cámara', icon: CameraIcon, status: permState.camera, onClick: requestCameraPermission },
-                    { id: 'location', label: 'GPS / Mapa', icon: MapPinIcon, status: permState.location, onClick: requestLocationPermission },
-                    { id: 'microphone', label: 'Micrófono', icon: MicIcon, status: permState.microphone, onClick: requestMicPermission },
-                    { id: 'notifications', label: 'Alertas', icon: BellIcon, status: permState.notifications, onClick: requestNotificationPermission },
-                    { id: 'storage', label: 'Archivos', icon: FolderIcon, status: permState.storage, onClick: () => setPermState(prev => ({ ...prev, storage: 'ready' })) }
-                  ].map(item => {
-                    const Icon = item.icon;
-                    const meta = badgeForPerm(item.status);
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={item.onClick}
-                        className="ar-btn ar-btn-sm ar-btn-secondary"
-                        style={{
-                          flexDirection: 'column',
-                          alignItems: 'flex-start',
-                          padding: '8px 10px',
-                          minHeight: '54px',
-                          borderColor: item.status === 'granted' ? 'rgba(0, 255, 127, 0.4)' : 'var(--border-subtle)'
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-                          <Icon size={15} color={meta.color} />
-                          {item.status === 'granted' && <CheckIcon size={13} color="var(--accent-green)" />}
-                        </div>
-                        <span style={{ fontSize: '11.5px', fontWeight: 700 }}>{item.label}</span>
-                        <span style={{ fontSize: '10px', color: meta.color, fontWeight: 800 }}>{meta.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {deniedHelp && (
-                  <div style={{
-                    marginTop: '10px',
-                    padding: '8px 10px',
-                    borderRadius: '10px',
-                    backgroundColor: 'rgba(249, 115, 22, 0.1)',
-                    border: '1px solid rgba(249, 115, 22, 0.35)',
-                    fontSize: '11px',
-                    color: 'var(--accent-orange)',
-                    lineHeight: 1.45
-                  }}>
-                    {deniedHelp}
+          {/* Asistente Real de Permisos del Dispositivo (Solo Móviles / Tablets) */}
+          {isMobileDevice && (
+            <div className="ar-card" style={{ padding: '14px 16px', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <div>
+                  <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-cyan)', textTransform: 'uppercase' }}>
+                    Recursos del Dispositivo ({osInfo.label})
                   </div>
-                )}
-              </>
-            )}
-          </div>
+                  <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                    Habilita Cámara, GPS, Micrófono o Notificaciones (opcional, no bloquea el ingreso).
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPermState(prev => ({ ...prev, wizardCollapsed: !prev.wizardCollapsed }))}
+                  className="ar-btn ar-btn-sm ar-btn-secondary"
+                >
+                  {permState.wizardCollapsed ? 'Mostrar' : 'Ocultar'}
+                </button>
+              </div>
+
+              {!permState.wizardCollapsed && (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(92px, 1fr))', gap: '8px', marginTop: '12px' }}>
+                    {[
+                      { id: 'camera', label: 'Cámara', icon: CameraIcon, status: permState.camera, onClick: requestCameraPermission },
+                      { id: 'location', label: 'GPS / Mapa', icon: MapPinIcon, status: permState.location, onClick: requestLocationPermission },
+                      { id: 'microphone', label: 'Micrófono', icon: MicIcon, status: permState.microphone, onClick: requestMicPermission },
+                      { id: 'notifications', label: 'Alertas', icon: BellIcon, status: permState.notifications, onClick: requestNotificationPermission },
+                      { id: 'storage', label: 'Archivos', icon: FolderIcon, status: permState.storage, onClick: () => setPermState(prev => ({ ...prev, storage: 'ready' })) }
+                    ].map(item => {
+                      const Icon = item.icon;
+                      const meta = badgeForPerm(item.status);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={item.onClick}
+                          className="ar-btn ar-btn-sm ar-btn-secondary"
+                          style={{
+                            flexDirection: 'column',
+                            alignItems: 'flex-start',
+                            padding: '8px 10px',
+                            minHeight: '54px',
+                            borderColor: item.status === 'granted' ? 'rgba(0, 255, 127, 0.4)' : 'var(--border-subtle)'
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                            <Icon size={15} color={meta.color} />
+                            {item.status === 'granted' && <CheckIcon size={13} color="var(--accent-green)" />}
+                          </div>
+                          <span style={{ fontSize: '11.5px', fontWeight: 700 }}>{item.label}</span>
+                          <span style={{ fontSize: '10px', color: meta.color, fontWeight: 800 }}>{meta.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {deniedHelp && (
+                    <div style={{
+                      marginTop: '10px',
+                      padding: '8px 10px',
+                      borderRadius: '10px',
+                      backgroundColor: 'rgba(249, 115, 22, 0.1)',
+                      border: '1px solid rgba(249, 115, 22, 0.35)',
+                      fontSize: '11px',
+                      color: 'var(--accent-orange)',
+                      lineHeight: 1.45
+                    }}>
+                      {deniedHelp}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           {/* Card Principal de Acceso Limpio */}
           <div className="ar-card" style={{
@@ -352,36 +345,6 @@ export default function Login({ onLoginSuccess, companySettings, connectionStatu
                 ERP Inmobiliario · Control Operativo, Lotificación y Cobranza
               </p>
             </div>
-
-            {isBootstrapOnly && (
-              <div style={{
-                marginBottom: '16px',
-                padding: '10px 12px',
-                borderRadius: '14px',
-                backgroundColor: 'rgba(176, 38, 255, 0.1)',
-                border: '1px solid rgba(176, 38, 255, 0.38)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '10px',
-                flexWrap: 'wrap'
-              }}>
-                <span style={{ fontSize: '11.5px', color: 'var(--text-main)' }}>
-                  Arranque inicial: ingresa como <strong>SUPERADMIN</strong> para dar de alta al equipo y desarrollos.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmail('chrisrey91@arcontrolinteligente.com');
-                    setPassword('arcontrol2026');
-                    setError('');
-                  }}
-                  className="ar-btn ar-btn-sm ar-btn-outline-purple"
-                >
-                  Cargar Acceso Inicial SUPERADMIN
-                </button>
-              </div>
-            )}
 
             {error && (
               <div style={{
@@ -401,7 +364,7 @@ export default function Login({ onLoginSuccess, companySettings, connectionStatu
               </div>
             )}
 
-            <form onSubmit={handleSubmit}>
+            <form onSubmit={handleSubmit} autoComplete="off">
               <div style={{ marginBottom: '14px' }}>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '6px' }}>
                   Correo Electrónico Corporativo
@@ -413,6 +376,7 @@ export default function Login({ onLoginSuccess, companySettings, connectionStatu
                   placeholder="usuario@arcontrolinteligente.com"
                   className="ar-input"
                   style={{ width: '100%' }}
+                  autoComplete="off"
                   required
                 />
               </div>
@@ -437,6 +401,7 @@ export default function Login({ onLoginSuccess, companySettings, connectionStatu
                   placeholder="••••••••••••"
                   className="ar-input"
                   style={{ width: '100%' }}
+                  autoComplete="new-password"
                   required
                 />
               </div>
@@ -467,20 +432,6 @@ export default function Login({ onLoginSuccess, companySettings, connectionStatu
                 {loading ? 'VERIFICANDO CREDENCIALES...' : 'INICIAR SESIÓN'}
               </button>
             </form>
-
-            <div style={{ marginTop: '18px', textAlign: 'center', fontSize: '11px', color: 'var(--text-subtle)' }}>
-              <span>Desarrollado por </span>
-              <strong style={{ color: 'var(--accent-cyan)' }}>ChrisRey91</strong>
-              <span> • </span>
-              <a
-                href="https://www.arcontrolinteligente.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ color: 'var(--text-muted)', textDecoration: 'none' }}
-              >
-                www.arcontrolinteligente.com
-              </a>
-            </div>
           </div>
         </div>
       </div>

@@ -95,27 +95,5 @@ fun IntroSplashScreen(
         .fillMaxSize()
         .testTag("splash_video_view")
     )
-
-    // Botón de salto opcional para acceso rápido
-    Surface(
-      color = Color(0x66000000),
-      shape = RoundedCornerShape(20.dp),
-      modifier = Modifier
-        .align(Alignment.TopEnd)
-        .statusBarsPadding()
-        .padding(top = 16.dp, end = 20.dp)
-    ) {
-      TextButton(
-        onClick = onVideoFinished,
-        modifier = Modifier.testTag("btn_skip_splash")
-      ) {
-        Text(
-          text = "Saltar ▶",
-          color = Color(0xFF00F5FF),
-          fontWeight = FontWeight.Bold,
-          fontSize = 13.sp
-        )
-      }
-    }
   }
 }

@@ -11,9 +11,13 @@ export default function Intro({ onFinished, companySettings, connectionStatus })
   const videoRef = useRef(null);
   const finishedRef = useRef(false);
 
-  const handleSkip = () => {
+  const handleVideoComplete = () => {
     if (finishedRef.current) return;
     finishedRef.current = true;
+    try {
+      sessionStorage.setItem('ar_intro_shown', 'true');
+      sessionStorage.setItem('ar_intro_seen', 'true');
+    } catch { /* ignore */ }
     if (onFinished) {
       onFinished();
     }
@@ -21,8 +25,8 @@ export default function Intro({ onFinished, companySettings, connectionStatus })
 
   useEffect(() => {
     const fallbackTimer = setTimeout(() => {
-      handleSkip();
-    }, 4000);
+      handleVideoComplete();
+    }, 6000);
 
     if (videoRef.current) {
       videoRef.current.play().catch(() => {
@@ -53,8 +57,8 @@ export default function Intro({ onFinished, companySettings, connectionStatus })
         autoPlay
         muted
         playsInline
-        onEnded={handleSkip}
-        onError={handleSkip}
+        onEnded={handleVideoComplete}
+        onError={handleVideoComplete}
         style={{
           width: '100%',
           height: '100%',
@@ -62,24 +66,6 @@ export default function Intro({ onFinished, companySettings, connectionStatus })
           backgroundColor: '#030712'
         }}
       />
-
-      <button
-        onClick={handleSkip}
-        type="button"
-        className="ar-btn ar-btn-outline-cyan"
-        style={{
-          position: 'absolute',
-          top: '20px',
-          right: '24px',
-          backgroundColor: 'rgba(11, 15, 25, 0.85)',
-          backdropFilter: 'blur(10px)',
-          WebkitBackdropFilter: 'blur(10px)',
-          zIndex: 10
-        }}
-      >
-        <span>Continuar / Omitir</span>
-        <span>▶</span>
-      </button>
 
       <Footer companySettings={companySettings} connectionStatus={connectionStatus} />
     </div>
