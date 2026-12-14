@@ -150,7 +150,8 @@ test('Gobernanza RBAC: solo SUPERADMIN registra ADMINISTRADOR y alcances GERENTE
     actorUser: ADMIN_USER,
     fullName: 'Otro Admin',
     email: 'otro@admin.mx',
-    roleCode: 'ADMINISTRADOR'
+    roleCode: 'ADMINISTRADOR',
+    password: 'password123'
   });
   assert.equal(deniedAdmin.success, false);
   assert.match(deniedAdmin.error, /SUPERADMIN/i);
@@ -160,7 +161,8 @@ test('Gobernanza RBAC: solo SUPERADMIN registra ADMINISTRADOR y alcances GERENTE
     actorUser: SUPERADMIN_USER,
     fullName: 'Admin Oficial',
     email: 'admin.oficial@test.mx',
-    roleCode: 'ADMINISTRADOR'
+    roleCode: 'ADMINISTRADOR',
+    password: 'password123'
   });
   assert.equal(okAdmin.success, true);
 

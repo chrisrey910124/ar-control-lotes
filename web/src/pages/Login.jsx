@@ -32,7 +32,7 @@ export default function Login({ onLoginSuccess, companySettings, connectionStatu
     try {
       const saved = localStorage.getItem(PERM_STORAGE_KEY);
       if (saved) {
-        return { notifications: initialNotif, ...JSON.parse(saved), notifications: initialNotif };
+        return { ...JSON.parse(saved), notifications: initialNotif };
       }
     } catch { /* ignore */ }
     return {

@@ -15,7 +15,7 @@ import { ReceiptModal } from './components/ReceiptModal';
 import { FloatingMenu } from './components/FloatingMenu';
 import { DeveloperReportModal } from './components/DeveloperReportModal';
 import { UsageAnalytics } from './pages/UsageAnalytics';
-import { PwaInstallModal } from './components/PwaInstallModal';
+import PwaInstallModal from './components/PwaInstallModal';
 import { usePwaInstall } from './lib/pwaInstall';
 import { DataService } from './lib/supabaseClient';
 import { ErpService } from './lib/erpService';

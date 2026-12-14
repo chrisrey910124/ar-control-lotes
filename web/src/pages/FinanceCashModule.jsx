@@ -1292,6 +1292,9 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
               ))}
             </tbody>
           </table>
+        )}
+      </div>
+
       {/* Modal Obligatorio de Previsualización Visual del Comprobante antes de Aplicar Pago */}
       {pendingPaymentPreview && (
         <div className="no-print" style={{
