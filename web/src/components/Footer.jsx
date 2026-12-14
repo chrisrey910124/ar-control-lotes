@@ -245,6 +245,33 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
               {userName ? `${userName} (${userRole || 'SESIÓN'})` : userRole}
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => {
+              if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen?.().catch(() => {});
+              } else {
+                document.exitFullscreen?.().catch(() => {});
+              }
+            }}
+            title="Entrar o salir de pantalla completa"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '2px 8px',
+              borderRadius: '999px',
+              border: '1px solid rgba(0, 245, 255, 0.4)',
+              backgroundColor: 'rgba(0, 245, 255, 0.1)',
+              color: '#00F5FF',
+              fontSize: '9.5px',
+              fontWeight: 800,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            ⛶ Pantalla Completa
+          </button>
           {canSupport && onOpenDeveloperReport && (
             <button
               type="button"

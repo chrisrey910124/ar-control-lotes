@@ -42,17 +42,46 @@ export const INITIAL_CLIENTS = [];
 export const INITIAL_USERS = [
   {
     id: 'u-superadmin',
-    name: 'ChrisRey91 (SUPERADMIN)',
-    full_name: 'ChrisRey91 (SUPERADMIN)',
-    email: 'chrisrey91@arcontrolinteligente.com',
+    name: 'Super Usuario (SOPORTE)',
+    full_name: 'Super Usuario (SOPORTE)',
+    username: 'soporte',
+    email: 'soporte@arcontrolinteligente.com',
+    personalEmail: 'soporte@arcontrolinteligente.com',
+    businessPhone: '',
+    personalPhone: '',
+    address: '',
+    importantDates: '',
+    avatarUrl: '',
     role: 'SUPERADMIN',
     status: 'Activo',
     is_active: true,
-    avatar: 'CR',
+    avatar: 'SA',
     permissionsOverrides: {},
     gerenteScopes: {}
   }
 ];
+
+export const SUPERADMIN_DEFAULT_EMAIL = 'soporte@arcontrolinteligente.com';
+export const SUPERADMIN_DEFAULT_PASS = '12345abc..';
+
+const normalizeDigits = (v = '') => String(v || '').replace(/\D/g, '');
+
+function emitClientSyncStatus(synced, label) {
+  if (typeof window === 'undefined') return;
+  try {
+    const manualOffline = localStorage.getItem('ar_manual_offline_mode') === 'true';
+    const online = !manualOffline && (typeof navigator === 'undefined' || navigator.onLine !== false);
+    const isSynced = Boolean(synced && online);
+    const payload = {
+      status: isSynced ? 'synced' : 'pending',
+      label: isSynced ? 'Guardado y sincronizado' : 'Guardado en local (pendiente de nube)',
+      detail: label || '',
+      timestamp: new Date().toISOString()
+    };
+    localStorage.setItem('ar_erp_last_save_status_v1', JSON.stringify(payload));
+    window.dispatchEvent(new CustomEvent('ar_save_sync_status', { detail: payload }));
+  } catch { /* ignore */ }
+}
 
 // ============================================================================
 // SERVICIO DE DATOS UNIFICADO (SUPABASE + LOCAL STORAGE OFFLINE FIRST)
@@ -92,21 +121,36 @@ export const DataService = {
     return DataService.getUsersWithPermissions();
   },
 
-  // Autenticación real con Supabase Auth + validación estricta de contraseña + perfil RBAC
-  signInWithSupabase: async (email, password) => {
-    const cleanEmail = String(email || '').trim();
+  // Autenticación flexible (correo empresarial/personal, teléfono o usuario/apodo) + Supabase Auth + respaldo local
+  signInWithSupabase: async (identifier, password) => {
+    const cleanIdentifier = String(identifier || '').trim();
+    const cleanLower = cleanIdentifier.toLowerCase();
+    const cleanDigits = normalizeDigits(cleanIdentifier);
     const cleanPassword = String(password || '');
-    if (!cleanEmail || !cleanPassword) {
-      return { success: false, error: 'Correo o contraseña incorrectos. Verifica tus datos.' };
+    if (!cleanIdentifier || !cleanPassword) {
+      return { success: false, error: 'Usuario, correo, teléfono o contraseña incorrectos. Verifica tus datos.' };
     }
 
     const localUsers = DataService.getUsersLocal();
-    const localMatch = localUsers.find(u => (u.email || '').toLowerCase() === cleanEmail.toLowerCase());
+    const localMatch = localUsers.find((u) => {
+      const em = String(u.email || '').trim().toLowerCase();
+      const pem = String(u.personalEmail || '').trim().toLowerCase();
+      const uname = String(u.username || '').trim().toLowerCase();
+      if (em === cleanLower || (pem && pem === cleanLower) || (uname && uname === cleanLower)) return true;
+      if (cleanDigits.length >= 7) {
+        const bp = normalizeDigits(u.businessPhone || u.phone || '');
+        const pp = normalizeDigits(u.personalPhone || '');
+        if ((bp && bp === cleanDigits) || (pp && pp === cleanDigits)) return true;
+      }
+      return false;
+    });
 
-    if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine) {
+    const authEmail = localMatch?.email || (cleanLower.includes('@') ? cleanLower : '');
+
+    if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine && authEmail) {
       try {
         const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-          email: cleanEmail,
+          email: authEmail,
           password: cleanPassword,
         });
 
@@ -119,7 +163,7 @@ export const DataService = {
             .maybeSingle();
 
           const metaRole = authData.user.user_metadata?.role_code || localMatch?.role || ROLES.ASESOR;
-          const fullName = profile?.full_name || authData.user.user_metadata?.full_name || localMatch?.name || cleanEmail.split('@')[0];
+          const fullName = profile?.full_name || authData.user.user_metadata?.full_name || localMatch?.name || authEmail.split('@')[0];
 
           // Auto-crear fila en users_profile si no existe para evitar fallos en pantalla
           if (!profile) {
@@ -135,7 +179,7 @@ export const DataService = {
                   .from('users_profile')
                   .upsert({
                     id: userId,
-                    email: cleanEmail,
+                    email: authEmail,
                     full_name: fullName,
                     role_id: roleRow.id,
                     is_active: true,
@@ -202,7 +246,12 @@ export const DataService = {
             source: 'supabase',
             user: {
               id: userId,
-              email: cleanEmail,
+              email: authEmail,
+              personalEmail: localMatch?.personalEmail || '',
+              username: localMatch?.username || '',
+              businessPhone: localMatch?.businessPhone || '',
+              personalPhone: localMatch?.personalPhone || '',
+              avatarUrl: localMatch?.avatarUrl || '',
               name: fullName,
               role: roleCode,
               assignedProject: profile?.assigned_project || localMatch?.assignedProject || null,
@@ -219,12 +268,12 @@ export const DataService = {
         if (authError) {
           const validLocalFallback = localMatch && (
             (localMatch.password && localMatch.password === cleanPassword) ||
-            (localMatch.id === 'u-superadmin' && cleanPassword === 'arcontrol2026')
+            (localMatch.id === 'u-superadmin' && cleanPassword === SUPERADMIN_DEFAULT_PASS)
           );
           if (!validLocalFallback) {
             return {
               success: false,
-              error: 'Correo o contraseña incorrectos. Verifica tus datos.'
+              error: 'Correo, teléfono, usuario o contraseña incorrectos. Verifica tus datos.'
             };
           }
         }
@@ -237,20 +286,20 @@ export const DataService = {
     if (!localMatch) {
       return {
         success: false,
-        error: 'Correo o contraseña incorrectos. Verifica tus datos.'
+        error: 'Usuario, correo, teléfono o contraseña incorrectos. Verifica tus datos.'
       };
     }
 
-    const expectedPass = localMatch.password || (localMatch.id === 'u-superadmin' ? 'arcontrol2026' : '');
+    const expectedPass = localMatch.password || (localMatch.id === 'u-superadmin' ? SUPERADMIN_DEFAULT_PASS : '');
     if (!expectedPass || cleanPassword !== expectedPass) {
       return {
         success: false,
-        error: 'Correo o contraseña incorrectos. Verifica tus datos.'
+        error: 'Usuario, correo, teléfono o contraseña incorrectos. Verifica tus datos.'
       };
     }
 
     const roleCode = normalizeRoleCode(localMatch.role);
-    const fullName = localMatch.name || localMatch.full_name || cleanEmail.split('@')[0];
+    const fullName = localMatch.name || localMatch.full_name || localMatch.email.split('@')[0];
     const initials = fullName.split(' ').slice(0, 2).map(w => w[0]).join('').toUpperCase() || 'AR';
 
     return {
@@ -258,7 +307,12 @@ export const DataService = {
       source: 'local',
       user: {
         id: localMatch.id,
-        email: cleanEmail,
+        email: localMatch.email,
+        personalEmail: localMatch.personalEmail || '',
+        username: localMatch.username || '',
+        businessPhone: localMatch.businessPhone || '',
+        personalPhone: localMatch.personalPhone || '',
+        avatarUrl: localMatch.avatarUrl || '',
         name: fullName,
         role: roleCode,
         assignedProject: localMatch.assignedProject || null,
@@ -389,7 +443,34 @@ export const DataService = {
   getUsersLocal: () => {
     try {
       const saved = localStorage.getItem('ar_users_rbac_cache');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          // Migrar credenciales legadas del SuperAdmin hacia soporte@arcontrolinteligente.com
+          let migrated = false;
+          const next = parsed.map((u) => {
+            if (u && (u.id === 'u-superadmin' || normalizeRoleCode(u.role) === ROLES.SUPERADMIN)) {
+              const em = String(u.email || '').toLowerCase();
+              if (em === 'chrisrey91@arcontrolinteligente.com' || em === 'admin@arcontrolinteligente.com' || !em) {
+                migrated = true;
+                return {
+                  ...INITIAL_USERS[0],
+                  ...u,
+                  email: SUPERADMIN_DEFAULT_EMAIL,
+                  username: 'soporte',
+                  password: u.password && u.password !== 'arcontrol2026' ? u.password : SUPERADMIN_DEFAULT_PASS,
+                  role: ROLES.SUPERADMIN
+                };
+              }
+            }
+            return u;
+          });
+          if (migrated) {
+            try { localStorage.setItem('ar_users_rbac_cache', JSON.stringify(next)); } catch { /* ignore */ }
+          }
+          return next;
+        }
+      }
     } catch { /* ignore */ }
     return INITIAL_USERS;
   },
@@ -546,7 +627,21 @@ export const DataService = {
     return updated;
   },
 
-  registerUserByGovernance: async ({ actorUser, fullName, email, roleCode, password = '', assignedProject = null }) => {
+  registerUserByGovernance: async ({
+    actorUser,
+    fullName,
+    email,
+    roleCode,
+    password = '',
+    assignedProject = null,
+    username = '',
+    personalEmail = '',
+    businessPhone = '',
+    personalPhone = '',
+    address = '',
+    importantDates = '',
+    avatarUrl = ''
+  }) => {
     const actorRole = normalizeRoleCode(actorUser?.role);
     const targetRole = normalizeRoleCode(roleCode);
 
@@ -572,7 +667,14 @@ export const DataService = {
       id: `usr-${Date.now().toString().slice(-6)}`,
       name: cleanName,
       full_name: cleanName,
+      username: String(username || '').trim() || cleanEmail.split('@')[0],
       email: cleanEmail,
+      personalEmail: String(personalEmail || '').trim().toLowerCase(),
+      businessPhone: String(businessPhone || '').trim(),
+      personalPhone: String(personalPhone || '').trim(),
+      address: String(address || '').trim(),
+      importantDates: String(importantDates || '').trim(),
+      avatarUrl: String(avatarUrl || '').trim(),
       password: cleanPassword,
       role: targetRole,
       assignedProject: assignedProject || null,
@@ -585,15 +687,17 @@ export const DataService = {
       created_at: new Date().toISOString()
     };
 
+    let cloudSynced = false;
     if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine) {
       try {
-        const { data: authRes } = await supabase.auth.signUp({
+        const { data: authRes, error: signUpErr } = await supabase.auth.signUp({
           email: cleanEmail,
           password: cleanPassword,
           options: { data: { full_name: cleanName, role_code: targetRole } }
         });
-        if (authRes?.user?.id) {
+        if (!signUpErr && authRes?.user?.id) {
           newUser.id = authRes.user.id;
+          cloudSynced = true;
         }
       } catch (err) {
         console.warn('Supabase signUp user fallback:', err);
@@ -602,7 +706,126 @@ export const DataService = {
 
     const updated = [...existing, newUser];
     await DataService.saveUsersList(updated);
-    return { success: true, user: newUser, users: updated };
+    emitClientSyncStatus(cloudSynced, `Usuario ${cleanName}`);
+    return { success: true, user: newUser, users: updated, synced: cloudSynced };
+  },
+
+  updateUserRecord: async ({ userId, patch = {}, actorUser }) => {
+    const actorRole = normalizeRoleCode(actorUser?.role);
+    if (actorRole !== ROLES.SUPERADMIN && actorRole !== ROLES.ADMINISTRADOR) {
+      return { success: false, error: 'Solo SUPERADMIN o ADMINISTRADOR pueden editar usuarios.' };
+    }
+    const users = DataService.getUsersLocal();
+    const target = users.find(u => u.id === userId);
+    if (!target) return { success: false, error: 'Usuario no encontrado.' };
+    if (normalizeRoleCode(target.role) === ROLES.SUPERADMIN && actorRole !== ROLES.SUPERADMIN) {
+      return { success: false, error: 'Solo el SUPERADMIN puede modificar su propia cuenta maestra.' };
+    }
+    const nextRole = patch.role ? normalizeRoleCode(patch.role) : normalizeRoleCode(target.role);
+    if ((nextRole === ROLES.ADMINISTRADOR || nextRole === ROLES.SUPERADMIN) && actorRole !== ROLES.SUPERADMIN && normalizeRoleCode(target.role) !== nextRole) {
+      return { success: false, error: 'Solo el SUPERADMIN puede asignar el rol ADMINISTRADOR o SUPERADMIN.' };
+    }
+
+    const cleanName = String(patch.fullName ?? patch.name ?? target.name ?? '').trim();
+    const cleanEmail = String(patch.email ?? target.email ?? '').trim().toLowerCase();
+    const updatedUser = {
+      ...target,
+      ...patch,
+      name: cleanName || target.name,
+      full_name: cleanName || target.full_name,
+      email: cleanEmail || target.email,
+      role: nextRole,
+      avatar: (cleanName || target.name || 'AR').split(' ').slice(0, 2).map(w => w[0]).join('').toUpperCase() || 'AR',
+      updated_at: new Date().toISOString()
+    };
+    const updated = users.map(u => u.id === userId ? updatedUser : u);
+    await DataService.saveUsersList(updated);
+    emitClientSyncStatus(Boolean(isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine), `Usuario ${updatedUser.name}`);
+    return { success: true, user: updatedUser, users: updated };
+  },
+
+  deleteUserRecord: async ({ userId, actorUser }) => {
+    const actorRole = normalizeRoleCode(actorUser?.role);
+    if (actorRole !== ROLES.SUPERADMIN && actorRole !== ROLES.ADMINISTRADOR) {
+      return { success: false, error: 'Solo SUPERADMIN o ADMINISTRADOR pueden eliminar usuarios.' };
+    }
+    const users = DataService.getUsersLocal();
+    const target = users.find(u => u.id === userId);
+    if (!target) return { success: false, error: 'Usuario no encontrado.' };
+    if (target.id === 'u-superadmin' || normalizeRoleCode(target.role) === ROLES.SUPERADMIN) {
+      return { success: false, error: 'La cuenta maestra SUPERADMIN no puede eliminarse.' };
+    }
+    if (normalizeRoleCode(target.role) === ROLES.ADMINISTRADOR && actorRole !== ROLES.SUPERADMIN) {
+      return { success: false, error: 'Solo el SUPERADMIN puede eliminar al ADMINISTRADOR.' };
+    }
+    const updated = users.filter(u => u.id !== userId);
+    await DataService.saveUsersList(updated);
+    emitClientSyncStatus(Boolean(isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine), `Baja de ${target.name}`);
+    return { success: true, users: updated };
+  },
+
+  completeInitialSetupWizard: async ({ agencySettings, adminData, superUser }) => {
+    if (!superUser || normalizeRoleCode(superUser.role) !== ROLES.SUPERADMIN) {
+      return { success: false, error: 'Solo el Super Usuario puede completar la configuración inicial.' };
+    }
+    if (!String(agencySettings?.name || '').trim()) {
+      return { success: false, error: 'El nombre oficial de la inmobiliaria es obligatorio.' };
+    }
+    const adminName = String(adminData?.fullName || '').trim();
+    const adminEmail = String(adminData?.email || '').trim().toLowerCase();
+    const adminPassword = String(adminData?.password || '').trim();
+    if (!adminName || !adminEmail || adminPassword.length < 6) {
+      return { success: false, error: 'Completa el Administrador Inicial: nombre completo, correo y contraseña (mínimo 6 caracteres).' };
+    }
+
+    const users = DataService.getUsersLocal();
+    const existingAdmin = users.find(u => normalizeRoleCode(u.role) === ROLES.ADMINISTRADOR || (u.email || '').toLowerCase() === adminEmail);
+    let adminResult;
+    if (existingAdmin) {
+      adminResult = await DataService.updateUserRecord({
+        userId: existingAdmin.id,
+        actorUser: superUser,
+        patch: {
+          fullName: adminName,
+          email: adminEmail,
+          username: adminData.username || adminEmail.split('@')[0],
+          personalEmail: adminData.personalEmail || '',
+          businessPhone: adminData.businessPhone || '',
+          personalPhone: adminData.personalPhone || '',
+          address: adminData.address || '',
+          importantDates: adminData.importantDates || '',
+          avatarUrl: adminData.avatarUrl || '',
+          password: adminPassword,
+          role: ROLES.ADMINISTRADOR
+        }
+      });
+    } else {
+      adminResult = await DataService.registerUserByGovernance({
+        actorUser: superUser,
+        fullName: adminName,
+        email: adminEmail,
+        roleCode: ROLES.ADMINISTRADOR,
+        password: adminPassword,
+        username: adminData.username || '',
+        personalEmail: adminData.personalEmail || '',
+        businessPhone: adminData.businessPhone || '',
+        personalPhone: adminData.personalPhone || '',
+        address: adminData.address || '',
+        importantDates: adminData.importantDates || '',
+        avatarUrl: adminData.avatarUrl || ''
+      });
+    }
+    if (!adminResult.success) return adminResult;
+
+    const savedCompany = {
+      ...agencySettings,
+      adminEmail,
+      setupCompleted: true,
+      updatedAt: new Date().toISOString()
+    };
+    try { localStorage.setItem('ar_company_settings', JSON.stringify(savedCompany)); } catch { /* ignore */ }
+    emitClientSyncStatus(Boolean(isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine), 'Configuración Inicial');
+    return { success: true, companySettings: savedCompany, adminUser: adminResult.user };
   },
 
   getGerenteScopes: (userId = null) => {
@@ -726,15 +949,18 @@ export const DataService = {
 
   // Guardar/Actualizar estado de un lote
   saveLotStatus: async (lotId, newStatus, extraData = {}) => {
-    if (isSupabaseConfigured()) {
+    let cloudSynced = false;
+    const manualOffline = typeof localStorage !== 'undefined' && localStorage.getItem('ar_manual_offline_mode') === 'true';
+    if (isSupabaseConfigured() && !manualOffline && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       try {
-        await supabase
+        const { error } = await supabase
           .from('lots')
           .update({
             status: newStatus.toUpperCase(),
             updated_at: new Date().toISOString()
           })
           .eq('id', lotId);
+        if (!error) cloudSynced = true;
       } catch (err) {
         console.warn('Error guardando en Supabase:', err);
       }
@@ -754,6 +980,15 @@ export const DataService = {
         return lot;
       });
       localStorage.setItem('ar_lots_cache', JSON.stringify(updatedLots));
+      if (!cloudSynced) {
+        try {
+          const q = JSON.parse(localStorage.getItem('ar_pending_sync_queue_v1') || '[]');
+          q.push({ id: `SYNC-${Date.now()}`, type: 'LOT_STATUS', label: `Lote ${lotId}`, payload: { lotId, status: newStatus }, queued_at: new Date().toISOString() });
+          localStorage.setItem('ar_pending_sync_queue_v1', JSON.stringify(q.slice(-200)));
+          if (typeof window !== 'undefined') window.dispatchEvent(new Event('ar_sync_queue_updated'));
+        } catch { /* ignore */ }
+      }
+      emitClientSyncStatus(cloudSynced, `Lote ${newStatus.toUpperCase()}`);
       return updatedLots;
     } catch (e) {
       console.error('Error al guardar localmente lote:', e);
@@ -790,13 +1025,16 @@ export const DataService = {
       ...clientPayload
     };
 
-    if (isSupabaseConfigured()) {
+    let cloudSynced = false;
+    const manualOffline = typeof localStorage !== 'undefined' && localStorage.getItem('ar_manual_offline_mode') === 'true';
+    if (isSupabaseConfigured() && !manualOffline && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       try {
-        await supabase.from('clients').insert([{
+        const { error } = await supabase.from('clients').insert([{
           full_name: newClient.full_name,
           phone: newClient.phone,
           email: newClient.email,
         }]);
+        if (!error) cloudSynced = true;
       } catch (err) {
         console.warn('Error insertando cliente en Supabase:', err);
       }
@@ -806,6 +1044,15 @@ export const DataService = {
       const current = await DataService.getClients();
       const updated = [newClient, ...current];
       localStorage.setItem('ar_clients_cache', JSON.stringify(updated));
+      if (!cloudSynced) {
+        try {
+          const q = JSON.parse(localStorage.getItem('ar_pending_sync_queue_v1') || '[]');
+          q.push({ id: `SYNC-${Date.now()}`, type: 'CLIENT', label: newClient.full_name || 'Cliente', payload: newClient, queued_at: new Date().toISOString() });
+          localStorage.setItem('ar_pending_sync_queue_v1', JSON.stringify(q.slice(-200)));
+          if (typeof window !== 'undefined') window.dispatchEvent(new Event('ar_sync_queue_updated'));
+        } catch { /* ignore */ }
+      }
+      emitClientSyncStatus(cloudSynced, `Cliente ${newClient.full_name || ''}`);
       return updated;
     } catch {
       return [newClient];
@@ -814,9 +1061,12 @@ export const DataService = {
 
   // Actualizar cliente
   updateClient: async (clientId, updates) => {
-    if (isSupabaseConfigured()) {
+    let cloudSynced = false;
+    const manualOffline = typeof localStorage !== 'undefined' && localStorage.getItem('ar_manual_offline_mode') === 'true';
+    if (isSupabaseConfigured() && !manualOffline && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
       try {
-        await supabase.from('clients').update(updates).eq('id', clientId);
+        const { error } = await supabase.from('clients').update(updates).eq('id', clientId);
+        if (!error) cloudSynced = true;
       } catch (err) {
         console.warn('Error actualizando cliente en Supabase:', err);
       }
@@ -826,6 +1076,15 @@ export const DataService = {
       const current = await DataService.getClients();
       const updated = current.map(c => c.id === clientId ? { ...c, ...updates } : c);
       localStorage.setItem('ar_clients_cache', JSON.stringify(updated));
+      if (!cloudSynced) {
+        try {
+          const q = JSON.parse(localStorage.getItem('ar_pending_sync_queue_v1') || '[]');
+          q.push({ id: `SYNC-${Date.now()}`, type: 'CLIENT_UPDATE', label: `Cliente ${clientId}`, payload: { clientId, updates }, queued_at: new Date().toISOString() });
+          localStorage.setItem('ar_pending_sync_queue_v1', JSON.stringify(q.slice(-200)));
+          if (typeof window !== 'undefined') window.dispatchEvent(new Event('ar_sync_queue_updated'));
+        } catch { /* ignore */ }
+      }
+      emitClientSyncStatus(cloudSynced, `Actualización de cliente`);
       return updated;
     } catch {
       return [];

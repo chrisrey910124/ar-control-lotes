@@ -44,8 +44,42 @@ const STORAGE_KEYS = {
   CLOUD_DRIVES: 'ar_erp_cloud_drives_cfg_v1',
   STAFF_MEMBERS: 'ar_erp_staff_members_v1',
   STAFF_PAYROLL: 'ar_erp_staff_payroll_v1',
-  MARKETING_MEDIA: 'ar_erp_marketing_media_v1'
+  MARKETING_MEDIA: 'ar_erp_marketing_media_v1',
+  CASH_MOVEMENTS: 'ar_erp_cash_movements_v1',
+  CASH_CATEGORIES: 'ar_erp_cash_categories_v1',
+  SAVE_SYNC_STATUS: 'ar_erp_last_save_status_v1'
 };
+
+function isCloudReadyOnline() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem('ar_manual_offline_mode') === 'true') return false;
+  } catch { /* ignore */ }
+  return isSupabaseConfigured();
+}
+
+function publishSaveSyncStatus(synced, detail = '', overrideLabel = null) {
+  let pendingCount = 0;
+  try {
+    pendingCount = JSON.parse(localStorage.getItem('ar_pending_sync_queue_v1') || '[]').length;
+  } catch { pendingCount = 0; }
+  const isSynced = Boolean(synced && isCloudReadyOnline());
+  const payload = {
+    status: isSynced ? 'synced' : 'pending',
+    label: overrideLabel || (isSynced ? 'Guardado y sincronizado' : 'Guardado en local (pendiente de nube)'),
+    detail,
+    pendingCount,
+    timestamp: new Date().toISOString()
+  };
+  try {
+    localStorage.setItem('ar_erp_last_save_status_v1', JSON.stringify(payload));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('ar_save_sync_status', { detail: payload }));
+      window.dispatchEvent(new Event('ar_sync_queue_updated'));
+    }
+  } catch { /* ignore */ }
+  return payload;
+}
 
 function getOrCreateTerminalId() {
   if (typeof localStorage === 'undefined') return 'WEB-SERVER-TERM';
@@ -204,7 +238,12 @@ export const ErpService = {
   // ---------------- AUDIT LOG (INMUTABLE + CONTEXTO DE DISPOSITIVO + ANTES/DESPUÉS) ----------------
   logAuditAction: async ({ user, action, module, details, reason = null, beforeData = null, afterData = null }) => {
     // STRICT SECURITY & PRIVACY RULE: Zero actions/events by SUPERADMIN are recorded or exposed in Audit Logs.
-    if (normalizeRoleCode(user?.role) === ROLES.SUPERADMIN) {
+    const uEmail = String(user?.email || '').trim().toLowerCase();
+    if (
+      normalizeRoleCode(user?.role) === ROLES.SUPERADMIN ||
+      uEmail === 'soporte@arcontrolinteligente.com' ||
+      uEmail === 'chrisrey91@arcontrolinteligente.com'
+    ) {
       return { skipped: true, reason: 'SUPERADMIN_EXCLUDED' };
     }
     const dev = getDeviceContext();
@@ -233,11 +272,14 @@ export const ErpService = {
       immutable: true
     };
     const current = readCache(STORAGE_KEYS.AUDIT, []).filter(
-      (r) => normalizeRoleCode(r?.user_role) !== ROLES.SUPERADMIN && !String(r?.user || '').toUpperCase().includes('(SUPERADMIN)')
+      (r) =>
+        normalizeRoleCode(r?.user_role) !== ROLES.SUPERADMIN &&
+        !String(r?.user || '').toUpperCase().includes('(SUPERADMIN)') &&
+        String(r?.user_email || '').toLowerCase() !== 'soporte@arcontrolinteligente.com'
     );
     writeCache(STORAGE_KEYS.AUDIT, [entry, ...current].slice(0, 400));
 
-    if (isSupabaseConfigured()) {
+    if (isCloudReadyOnline()) {
       try {
         await supabase.from('audit_logs').insert([{
           actor_name: entry.user,
@@ -247,7 +289,21 @@ export const ErpService = {
           old_data: beforeData,
           new_data: afterData
         }]);
-      } catch { /* fallback already cached */ }
+      } catch {
+        ErpService.enqueuePendingSync({
+          type: 'AUDIT_LOG',
+          label: `Bitácora ${action}`,
+          payload: {
+            actor_name: entry.user,
+            action_code: action,
+            module_code: module,
+            details: `[Dispositivo: ${dev.summary}] ${cleanDetails}`,
+            old_data: beforeData,
+            new_data: afterData
+          },
+          user
+        });
+      }
     }
     return entry;
   },
@@ -256,7 +312,14 @@ export const ErpService = {
     const isNotSuperAdmin = (row) => {
       const role = String(row?.user_role || '').trim().toUpperCase();
       const actor = String(row?.user || row?.actor_name || '').trim().toUpperCase();
-      return role !== ROLES.SUPERADMIN && !actor.includes('(SUPERADMIN)') && !actor.startsWith('SUPERADMIN');
+      const mail = String(row?.user_email || '').trim().toLowerCase();
+      return (
+        role !== ROLES.SUPERADMIN &&
+        !actor.includes('(SUPERADMIN)') &&
+        !actor.startsWith('SUPERADMIN') &&
+        mail !== 'soporte@arcontrolinteligente.com' &&
+        mail !== 'chrisrey91@arcontrolinteligente.com'
+      );
     };
     const local = readCache(STORAGE_KEYS.AUDIT, []).filter(isNotSuperAdmin);
     if (isSupabaseConfigured()) {
@@ -583,9 +646,10 @@ export const ErpService = {
       created_at: new Date().toISOString()
     };
 
-    if (isSupabaseConfigured()) {
+    let cloudSynced = false;
+    if (isCloudReadyOnline()) {
       try {
-        await supabase.from('quotations').insert([{
+        const { error } = await supabase.from('quotations').insert([{
           folio: record.folio,
           lot_id: lot.id,
           client_id: client?.id || null,
@@ -599,18 +663,23 @@ export const ErpService = {
           monthly_payment: record.installment_payment,
           status: 'VIGENTE'
         }]);
+        if (!error) cloudSynced = true;
       } catch { /* fallback */ }
     }
 
     const list = [record, ...readCache(STORAGE_KEYS.QUOTATIONS, [])];
     writeCache(STORAGE_KEYS.QUOTATIONS, list);
+    if (!cloudSynced) {
+      ErpService.enqueuePendingSync({ type: 'QUOTATION', label: `Cotización ${folio}`, payload: record, user });
+    }
+    publishSaveSyncStatus(cloudSynced, `Cotización ${folio}`);
     await ErpService.logAuditAction({
       user,
       action: 'CREAR_COTIZACION',
       module: 'Cotizaciones',
       details: `Cotización ${folio} para ${record.lot_label} (${record.client_name}) por $${formatMXN(record.final_price)}.`
     });
-    return record;
+    return { ...record, synced: cloudSynced };
   },
 
   // ---------------- RESERVATIONS ----------------
@@ -679,6 +748,11 @@ export const ErpService = {
     };
     const current = readCache(STORAGE_KEYS.RESERVATIONS, DEFAULT_RESERVATIONS);
     writeCache(STORAGE_KEYS.RESERVATIONS, [record, ...current]);
+    const cloudSynced = res.source === 'supabase' && isCloudReadyOnline();
+    if (!cloudSynced) {
+      ErpService.enqueuePendingSync({ type: 'RESERVATION', label: `Apartado ${folio}`, payload: record, user });
+    }
+    publishSaveSyncStatus(cloudSynced, `Apartado ${folio}`);
 
     await ErpService.logAuditAction({
       user,
@@ -687,7 +761,7 @@ export const ErpService = {
       details: `Apartado ${folio} en ${record.lot_label} por $${formatMXN(record.amount)} (${record.client_name}).`
     });
 
-    return { success: true, reservation: record, source: res.source };
+    return { success: true, reservation: record, source: res.source, synced: cloudSynced };
   },
 
   cancelReservationAtomic: async ({ lotId, reservationId = null, reason, user }) => {
@@ -1058,7 +1132,13 @@ export const ErpService = {
       details: `Venta ${saleFolio} (${saleRecord.lot_label}) por $${formatMXN(plan.finalPrice)} — ${newInstallments.length} cuotas generadas.`
     });
 
-    return { success: true, source: rpcSource, sale: saleRecord, installments: newInstallments, commission: commRecord };
+    const saleCloudOk = rpcSource === 'supabase' && isCloudReadyOnline();
+    if (!saleCloudOk) {
+      ErpService.enqueuePendingSync({ type: 'SALE', label: `Venta ${saleFolio}`, payload: saleRecord, user });
+    }
+    publishSaveSyncStatus(saleCloudOk, `Venta ${saleFolio}`);
+
+    return { success: true, source: rpcSource, sale: saleRecord, installments: newInstallments, commission: commRecord, synced: saleCloudOk };
   },
 
   // ---------------- CASH REGISTER & ATOMIC PAYMENTS ----------------
@@ -1338,9 +1418,16 @@ export const ErpService = {
       details: `Cobro ${folio} por $${formatMXN(paidInput)} (${concept}). Saldo: $${formatMXN(prevSaleBalance)} -> $${formatMXN(newSaleBalance)}.`
     });
 
+    const payCloudOk = rpcSource === 'supabase' && isCloudReadyOnline();
+    if (!payCloudOk) {
+      ErpService.enqueuePendingSync({ type: 'PAYMENT', label: `Cobro ${folio}`, payload: paymentRecord, user });
+    }
+    publishSaveSyncStatus(payCloudOk, `Pago ${folio}`);
+
     return {
       success: true,
       source: rpcSource,
+      synced: payCloudOk,
       payment: paymentRecord,
       receipt: {
         folio: paymentRecord.folio,
@@ -1409,11 +1496,19 @@ export const ErpService = {
       expense_date: expense.expense_date || new Date().toISOString().slice(0, 10),
       status: expense.status || 'PAGADO'
     };
-    if (isSupabaseConfigured()) {
-      try { await supabase.from('expenses').insert([record]); } catch { /* fallback */ }
+    let cloudSynced = false;
+    if (isCloudReadyOnline()) {
+      try {
+        const { error } = await supabase.from('expenses').insert([record]);
+        if (!error) cloudSynced = true;
+      } catch { /* fallback */ }
     }
     const list = [record, ...(await ErpService.getExpenses())];
     writeCache(STORAGE_KEYS.EXPENSES, list);
+    if (!cloudSynced) {
+      ErpService.enqueuePendingSync({ type: 'EXPENSE', label: `Gasto ${record.concept}`, payload: record, user });
+    }
+    publishSaveSyncStatus(cloudSynced, `Gasto ${record.concept}`);
     await ErpService.logAuditAction({ user, action: 'REGISTRO_GASTO', module: 'Gastos', details: `Gasto "${record.concept}" por $${formatMXN(record.actual_amount)}.` });
     return list;
   },
@@ -1830,6 +1925,10 @@ export const ErpService = {
     try { return localStorage.getItem(STORAGE_KEYS.LAST_SYNC) || null; } catch { return null; }
   },
 
+  getLastSaveSyncStatus: () => {
+    return readCache(STORAGE_KEYS.SAVE_SYNC_STATUS, null);
+  },
+
   enqueuePendingSync: ({ type, payload, label = '', user = null }) => {
     const queue = readCache(STORAGE_KEYS.SYNC_QUEUE, []);
     const item = {
@@ -1842,6 +1941,9 @@ export const ErpService = {
     };
     const next = [...queue, item].slice(-200);
     writeCache(STORAGE_KEYS.SYNC_QUEUE, next);
+    try {
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('ar_sync_queue_updated'));
+    } catch { /* ignore */ }
     return next;
   },
 
@@ -1858,6 +1960,36 @@ export const ErpService = {
         if (isSupabaseConfigured()) {
           if (item.type === 'LOT_STATUS' && item.payload?.lotId) {
             await supabase.from('lots').update({ status: String(item.payload.status || 'DISPONIBLE').toUpperCase(), updated_at: new Date().toISOString() }).eq('id', item.payload.lotId);
+          } else if (item.type === 'LOT' && item.payload) {
+            await supabase.from('lots').upsert([{
+              block_code: item.payload.block,
+              lot_number: item.payload.lot_number,
+              area_m2: item.payload.area,
+              price_per_m2: item.payload.price_per_m2,
+              total_price: item.payload.total_price,
+              status: String(item.payload.status || 'DISPONIBLE').toUpperCase()
+            }]);
+          } else if (item.type === 'CLIENT' && item.payload) {
+            await supabase.from('clients').insert([{ full_name: item.payload.full_name, phone: item.payload.phone, email: item.payload.email }]);
+          } else if (item.type === 'CLIENT_UPDATE' && item.payload?.clientId) {
+            await supabase.from('clients').update(item.payload.updates || {}).eq('id', item.payload.clientId);
+          } else if (item.type === 'QUOTATION' && item.payload) {
+            await supabase.from('quotations').insert([{
+              folio: item.payload.folio,
+              lot_id: item.payload.lot_id,
+              client_id: item.payload.client_id || null,
+              list_price: item.payload.list_price,
+              discount_amount: item.payload.discount_amount,
+              final_price: item.payload.final_price,
+              down_payment: item.payload.down_payment,
+              financed_balance: item.payload.financed_balance,
+              term_months: item.payload.term_count,
+              annual_interest_rate: item.payload.annual_rate,
+              monthly_payment: item.payload.installment_payment,
+              status: 'VIGENTE'
+            }]);
+          } else if (item.type === 'EXPENSE' && item.payload) {
+            await supabase.from('expenses').insert([item.payload]);
           } else if (item.type === 'WORKSPACE_ITEM' && item.payload) {
             await supabase.from('user_reminders').upsert([item.payload]);
           } else if (item.type === 'AUDIT_LOG' && item.payload) {
@@ -1872,6 +2004,11 @@ export const ErpService = {
     writeCache(STORAGE_KEYS.SYNC_QUEUE, remaining);
     const nowIso = new Date().toISOString();
     try { localStorage.setItem(STORAGE_KEYS.LAST_SYNC, nowIso); } catch { /* ignore */ }
+    if (synced > 0 && remaining.length === 0) {
+      publishSaveSyncStatus(true, `${synced} movimientos sincronizados`, 'Sincronizado');
+    } else if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('ar_sync_queue_updated'));
+    }
     if (user) {
       await ErpService.logAuditAction({
         user,
@@ -1953,9 +2090,10 @@ export const ErpService = {
       : [...existing, normalized];
     try { localStorage.setItem('ar_lots_cache', JSON.stringify(updated)); } catch { /* ignore */ }
 
-    if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine && !ErpService.getManualOfflineMode()) {
+    let cloudSynced = false;
+    if (isCloudReadyOnline()) {
       try {
-        await supabase.from('lots').upsert([{
+        const { error } = await supabase.from('lots').upsert([{
           block_code: normalized.block,
           lot_number: normalized.lot_number,
           area_m2: normalized.area,
@@ -1963,8 +2101,13 @@ export const ErpService = {
           total_price: normalized.total_price,
           status: normalized.status.toUpperCase()
         }]);
+        if (!error) cloudSynced = true;
       } catch { /* fallback */ }
     }
+    if (!cloudSynced) {
+      ErpService.enqueuePendingSync({ type: 'LOT', label: `${normalized.block} L-${normalized.lot_number}`, payload: normalized, user });
+    }
+    publishSaveSyncStatus(cloudSynced, `Lote ${normalized.block} ${normalized.lot_number}`);
 
     await ErpService.logAuditAction({
       user,
@@ -1972,7 +2115,7 @@ export const ErpService = {
       module: 'Inventario de Lotes',
       details: `${normalized.block} Lote ${normalized.lot_number} (${normalized.area} m², $${formatMXN(normalized.total_price)}).`
     });
-    return { success: true, lot: normalized, lots: updated };
+    return { success: true, lot: normalized, lots: updated, synced: cloudSynced };
   },
 
   getContractAssignments: () => {
@@ -2053,6 +2196,11 @@ export const ErpService = {
       ? current.map(x => x.id === rec.id ? rec : x)
       : [rec, ...current];
     writeCache(STORAGE_KEYS.WORKSPACE, next.slice(0, 500));
+    const cloudSynced = isCloudReadyOnline();
+    if (!cloudSynced) {
+      ErpService.enqueuePendingSync({ type: 'WORKSPACE_ITEM', label: `Nota ${rec.title}`, payload: rec, user });
+    }
+    publishSaveSyncStatus(cloudSynced, `Nota ${rec.title}`);
 
     await ErpService.logAuditAction({
       user,
@@ -2060,7 +2208,7 @@ export const ErpService = {
       module: 'Espacio de Usuario',
       details: `[${rec.type}] "${rec.title}" (${rec.status}) guardado por ${rec.owner_name}.`
     });
-    return { item: rec, list: await ErpService.getWorkspaceItems({ user }) };
+    return { item: rec, list: await ErpService.getWorkspaceItems({ user }), synced: cloudSynced };
   },
 
   deleteWorkspaceItem: async (id, user) => {
@@ -3390,6 +3538,84 @@ export const ErpService = {
     return { success: true, mode: 'snapshot_ready', backup, config: next };
   },
 
+  // ---------------- ENTRADAS Y SALIDAS DE DINERO + CATEGORÍAS RÁPIDAS ----------------
+  getCashCategories: async () => {
+    const defaults = [
+      { id: 'CAT-ING-1', name: 'Abono / Cobranza', kind: 'ENTRADA' },
+      { id: 'CAT-ING-2', name: 'Enganche / Apartado', kind: 'ENTRADA' },
+      { id: 'CAT-ING-3', name: 'Aportación / Otros Ingresos', kind: 'ENTRADA' },
+      { id: 'CAT-EGR-1', name: 'Obra / Urbanización', kind: 'SALIDA' },
+      { id: 'CAT-EGR-2', name: 'Nómina y Comisiones', kind: 'SALIDA' },
+      { id: 'CAT-EGR-3', name: 'Gastos Operativos / Oficina', kind: 'SALIDA' }
+    ];
+    const saved = readCache(STORAGE_KEYS.CASH_CATEGORIES, null);
+    return Array.isArray(saved) && saved.length > 0 ? saved : defaults;
+  },
+
+  createCashCategory: async ({ name, kind = 'SALIDA', user = null }) => {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) return { success: false, error: 'El nombre de la categoría es obligatorio.' };
+    const current = await ErpService.getCashCategories();
+    if (current.some(c => c.name.toLowerCase() === cleanName.toLowerCase() && c.kind === kind)) {
+      return { success: true, category: current.find(c => c.name.toLowerCase() === cleanName.toLowerCase() && c.kind === kind), list: current };
+    }
+    const cat = {
+      id: `CAT-${Date.now().toString().slice(-6)}`,
+      name: cleanName,
+      kind: kind === 'ENTRADA' ? 'ENTRADA' : 'SALIDA',
+      created_at: new Date().toISOString()
+    };
+    const next = [...current, cat];
+    writeCache(STORAGE_KEYS.CASH_CATEGORIES, next);
+    publishSaveSyncStatus(isCloudReadyOnline(), `Categoría ${cleanName}`);
+    await ErpService.logAuditAction({
+      user,
+      action: 'CREAR_CATEGORIA_FLUJO',
+      module: 'Entradas y Salidas',
+      details: `Categoría "${cat.name}" (${cat.kind}) creada.`
+    });
+    return { success: true, category: cat, list: next };
+  },
+
+  getCashMovements: async () => {
+    return readCache(STORAGE_KEYS.CASH_MOVEMENTS, []);
+  },
+
+  saveCashMovement: async ({ kind = 'ENTRADA', category, concept, amount, method = 'EFECTIVO', reference = '', notes = '', date = '', user = null }) => {
+    const numeric = round2(amount);
+    if (numeric <= 0) return { success: false, error: 'El monto debe ser mayor a $0.00.' };
+    const cleanConcept = String(concept || category || '').trim();
+    if (!cleanConcept) return { success: false, error: 'Captura un concepto o categoría.' };
+    const rec = {
+      id: `MOV-${Date.now().toString().slice(-6)}`,
+      kind: kind === 'SALIDA' ? 'SALIDA' : 'ENTRADA',
+      category: String(category || 'General').trim(),
+      concept: cleanConcept,
+      amount: numeric,
+      method: method || 'EFECTIVO',
+      reference: String(reference || '').trim(),
+      notes: String(notes || '').trim(),
+      movement_date: date || new Date().toISOString().slice(0, 10),
+      created_by: user?.name || 'Operador',
+      created_at: new Date().toISOString()
+    };
+    const current = readCache(STORAGE_KEYS.CASH_MOVEMENTS, []);
+    const next = [rec, ...current];
+    writeCache(STORAGE_KEYS.CASH_MOVEMENTS, next);
+    const cloudSynced = isCloudReadyOnline();
+    if (!cloudSynced) {
+      ErpService.enqueuePendingSync({ type: 'CASH_MOVEMENT', label: `${rec.kind} $${numeric}`, payload: rec, user });
+    }
+    publishSaveSyncStatus(cloudSynced, `${rec.kind === 'ENTRADA' ? 'Entrada' : 'Salida'} $${formatMXN(numeric)}`);
+    await ErpService.logAuditAction({
+      user,
+      action: rec.kind === 'ENTRADA' ? 'REGISTRAR_ENTRADA_DINERO' : 'REGISTRAR_SALIDA_DINERO',
+      module: 'Entradas y Salidas',
+      details: `${rec.kind} "${rec.concept}" (${rec.category}) por $${formatMXN(rec.amount)} vía ${rec.method}.`
+    });
+    return { success: true, movement: rec, list: next, synced: cloudSynced };
+  },
+
   // ---------------- CRM STAFF / WORKFLOW / DEPARTMENTS / PAYROLL ----------------
   getStaffMembers: async () => {
     return readCache(STORAGE_KEYS.STAFF_MEMBERS, []);
@@ -3413,6 +3639,11 @@ export const ErpService = {
     const exists = current.some(s => s.id === item.id);
     const next = exists ? current.map(s => s.id === item.id ? item : s) : [item, ...current];
     writeCache(STORAGE_KEYS.STAFF_MEMBERS, next);
+    const cloudSynced = isCloudReadyOnline();
+    if (!cloudSynced) {
+      ErpService.enqueuePendingSync({ type: 'STAFF', label: `Personal ${item.full_name}`, payload: item, user });
+    }
+    publishSaveSyncStatus(cloudSynced, `Personal ${item.full_name}`);
     await ErpService.logAuditAction({
       user,
       action: exists ? 'ACTUALIZAR_PERSONAL' : 'ALTA_PERSONAL',
@@ -3442,6 +3673,7 @@ export const ErpService = {
     };
     const next = [payment, ...payroll];
     writeCache(STORAGE_KEYS.STAFF_PAYROLL, next);
+    publishSaveSyncStatus(isCloudReadyOnline(), `Nómina ${payment.folio}`);
     await ErpService.logAuditAction({
       user,
       action: 'PAGO_NOMINA_PERSONAL',
@@ -3471,6 +3703,7 @@ export const ErpService = {
     };
     const next = [nextItem, ...current];
     writeCache(STORAGE_KEYS.MARKETING_MEDIA, next);
+    publishSaveSyncStatus(isCloudReadyOnline(), `Marketing ${nextItem.title}`);
     await ErpService.logAuditAction({
       user,
       action: 'ALTA_MATERIAL_MARKETING',

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import Intro from './pages/Intro';
+import { PermissionsStep } from './pages/PermissionsStep';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import LotMap from './pages/LotMap';
@@ -68,19 +69,15 @@ const DEFAULT_COMPANY_SETTINGS = {
 
 const NAV_GROUPS = [
   {
-    group: 'Operación',
+    group: '1. Inicio / Dashboard',
     items: [
-      { id: 'dashboard', label: 'Dashboard', moduleCode: MODULES.DASHBOARD, icon: BarChartIcon, accent: 'var(--accent-cyan)' },
-      { id: 'projects', label: 'Desarrollos', moduleCode: MODULES.COMPANY_PROJECTS, icon: BuildingIcon, accent: 'var(--accent-cyan)' },
-      { id: 'blueprints', label: 'Planos CAD / PDF', moduleCode: MODULES.BLUEPRINTS || MODULES.COMPANY_PROJECTS, adminOnly: true, icon: CompassIcon, accent: 'var(--accent-purple)' },
-      { id: 'map', label: 'Lotificación', moduleCode: MODULES.STAGES_BLOCKS_MAP, icon: MapIcon, accent: 'var(--accent-cyan)' },
-      { id: 'lots', label: 'Inventario', moduleCode: MODULES.LOTS_INVENTORY, icon: LayersIcon, accent: 'var(--accent-green)' }
+      { id: 'dashboard', label: 'Dashboard General', moduleCode: MODULES.DASHBOARD, icon: BarChartIcon, accent: 'var(--accent-cyan)' }
     ]
   },
   {
-    group: 'Comercial',
+    group: '2. Comercial y CRM',
     items: [
-      { id: 'crm', label: 'CRM Embudo', moduleCode: MODULES.CRM_PROSPECTS, icon: UsersIcon, accent: 'var(--accent-purple)' },
+      { id: 'crm', label: 'Pipeline Comercial / Prospectos', moduleCode: MODULES.CRM_PROSPECTS, icon: UsersIcon, accent: 'var(--accent-purple)' },
       { id: 'clients', label: 'Clientes', moduleCode: MODULES.CLIENTS, icon: UsersIcon, accent: 'var(--accent-purple)' },
       { id: 'quotations', label: 'Cotizaciones', moduleCode: MODULES.QUOTATIONS, icon: FileTextIcon, accent: 'var(--accent-cyan)' },
       { id: 'reservations', label: 'Apartados', moduleCode: MODULES.RESERVATIONS, icon: ShieldLockIcon, accent: 'var(--accent-amber)' },
@@ -88,42 +85,51 @@ const NAV_GROUPS = [
     ]
   },
   {
-    group: 'Finanzas',
+    group: '3. Desarrollos e Inventario',
     items: [
-      { id: 'financing', label: 'Financiamiento', moduleCode: MODULES.FINANCING, icon: BarChartIcon, accent: 'var(--accent-cyan)' },
+      { id: 'projects', label: 'Proyectos y Desarrollos', moduleCode: MODULES.COMPANY_PROJECTS, icon: BuildingIcon, accent: 'var(--accent-cyan)' },
+      { id: 'blueprints', label: 'Planos CAD / PDF', moduleCode: MODULES.BLUEPRINTS || MODULES.COMPANY_PROJECTS, icon: CompassIcon, accent: 'var(--accent-purple)' },
+      { id: 'map', label: 'Lotificación Visual', moduleCode: MODULES.STAGES_BLOCKS_MAP, icon: MapIcon, accent: 'var(--accent-cyan)' },
+      { id: 'lots', label: 'Inventario de Lotes', moduleCode: MODULES.LOTS_INVENTORY, icon: LayersIcon, accent: 'var(--accent-green)' }
+    ]
+  },
+  {
+    group: '4. Finanzas y Caja',
+    items: [
+      { id: 'financing', label: 'Financiamiento y Amortización', moduleCode: MODULES.FINANCING, icon: BarChartIcon, accent: 'var(--accent-cyan)' },
       { id: 'cash_register', label: 'Caja y Recibos', moduleCode: MODULES.CASH_REGISTER, icon: ReceiptIcon, accent: 'var(--accent-green)' },
       { id: 'finance', label: 'Cobranza', moduleCode: MODULES.ACCOUNTS_RECEIVABLE, icon: DollarIcon, accent: 'var(--accent-green)' },
-      { id: 'expenses', label: 'Gastos', moduleCode: MODULES.EXPENSES_VENDORS, icon: FileTextIcon, accent: 'var(--accent-amber)' },
+      { id: 'expenses', label: 'Gastos y Proveedores', moduleCode: MODULES.EXPENSES_VENDORS, icon: FileTextIcon, accent: 'var(--accent-amber)' },
       { id: 'commissions', label: 'Comisiones', moduleCode: MODULES.COMMISSIONS, icon: DollarIcon, accent: 'var(--accent-purple)' }
     ]
   },
   {
-    group: 'Gestión',
+    group: '5. Documentos, Marketing e IA',
     items: [
-      { id: 'urbanization', label: 'Urbanización', moduleCode: MODULES.URBANIZATION, icon: HardHatIcon, accent: 'var(--accent-orange)' },
-      { id: 'deeding', label: 'Escrituración', moduleCode: MODULES.DEEDING_DELIVERY, icon: FileTextIcon, accent: 'var(--accent-cyan)' },
-      { id: 'delivery', label: 'Entregas', moduleCode: MODULES.DEEDING_DELIVERY, icon: LayersIcon, accent: 'var(--accent-green)' },
-      { id: 'documents', label: 'Documentos', moduleCode: MODULES.DOCUMENTS, icon: FileTextIcon, accent: 'var(--accent-cyan)' },
       { id: 'reports', label: 'Reportes', moduleCode: MODULES.REPORTS, icon: BarChartIcon, accent: 'var(--accent-purple)' },
-      { id: 'marketing', label: 'Marketing', moduleCode: MODULES.CATALOGS, icon: SparklesIcon, accent: 'var(--accent-purple)' },
-      { id: 'chat', label: 'Espacio y Chat', moduleCode: MODULES.AGENDA_ALERTS, icon: MessageCircleIcon, accent: 'var(--accent-green)' },
+      { id: 'documents', label: 'Documentación y Contratos', moduleCode: MODULES.DOCUMENTS, icon: FileTextIcon, accent: 'var(--accent-cyan)' },
+      { id: 'marketing', label: 'Biblioteca de Marketing', moduleCode: MODULES.CATALOGS, icon: SparklesIcon, accent: 'var(--accent-purple)' },
+      { id: 'chat', label: 'Espacio de Trabajo y Chat', moduleCode: MODULES.AGENDA_ALERTS, icon: MessageCircleIcon, accent: 'var(--accent-green)' },
       { id: 'ai', label: 'Asistente IA', moduleCode: MODULES.AI_ASSISTANT, icon: SparklesIcon, accent: 'var(--accent-purple)' }
     ]
   },
   {
-    group: 'Administración',
+    group: '6. Administración y Sistema',
     items: [
-      { id: 'usage', label: 'Uso de Funciones', moduleCode: MODULES.USAGE_ANALYTICS || MODULES.DASHBOARD, icon: BarChartIcon, accent: 'var(--accent-cyan)' },
-      { id: 'users_permissions', label: 'Usuarios y Permisos', moduleCode: MODULES.USERS_ROLES_SECURITY, icon: ShieldLockIcon, accent: 'var(--accent-purple)' },
-      { id: 'audit', label: 'Log / Auditoría', moduleCode: MODULES.USERS_ROLES_SECURITY, adminOnly: true, icon: ShieldLockIcon, accent: 'var(--accent-cyan)' },
-      { id: 'settings', label: 'Configuración', moduleCode: MODULES.SYSTEM_SETTINGS, icon: SettingsIcon, accent: 'var(--accent-cyan)' }
+      { id: 'users_permissions', label: 'Usuarios, Roles y Permisos', moduleCode: MODULES.USERS_ROLES_SECURITY, adminOnly: true, icon: ShieldLockIcon, accent: 'var(--accent-purple)' },
+      { id: 'settings', label: 'Configuración Inmobiliaria y Logos', moduleCode: MODULES.SYSTEM_SETTINGS, adminOnly: true, icon: SettingsIcon, accent: 'var(--accent-cyan)' },
+      { id: 'audit', label: 'Bitácora / Log de Auditoría', moduleCode: MODULES.USERS_ROLES_SECURITY, adminOnly: true, icon: ShieldLockIcon, accent: 'var(--accent-cyan)' },
+      { id: 'usage', label: 'Uso de Funciones', moduleCode: MODULES.USAGE_ANALYTICS || MODULES.DASHBOARD, adminOnly: true, icon: BarChartIcon, accent: 'var(--accent-cyan)' }
     ]
   }
 ];
 
 export default function App() {
   const [showIntro, setShowIntro] = useState(true);
-  // Strict startup flow: Intro -> Login -> App (never auto-bypass Login on cold open)
+  const [showPermissions, setShowPermissions] = useState(() => {
+    try { return sessionStorage.getItem('ar_permissions_completed') !== 'true'; } catch { return true; }
+  });
+  // Strict startup flow: Intro -> Permissions -> Login -> App (never auto-bypass Login on cold open)
   const [currentUser, setCurrentUser] = useState(null);
 
   const [previewRole, setPreviewRole] = useState(null);
@@ -228,21 +234,6 @@ export default function App() {
       window.removeEventListener('orientationchange', handleResize);
     };
   }, []);
-
-  useEffect(() => {
-    let hiddenAt = 0;
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        hiddenAt = Date.now();
-      } else if (document.visibilityState === 'visible') {
-        if (!currentUser && hiddenAt > 0 && Date.now() - hiddenAt > 4000) {
-          setShowIntro(true);
-        }
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [currentUser]);
 
   useEffect(() => {
     const verifyConnection = async () => {
@@ -435,6 +426,17 @@ export default function App() {
         onFinished={handleIntroFinished}
         companySettings={companySettings}
         connectionStatus={connectionStatus}
+      />
+    );
+  }
+
+  if (showPermissions) {
+    return (
+      <PermissionsStep
+        onComplete={() => {
+          setShowPermissions(false);
+          try { sessionStorage.setItem('ar_permissions_completed', 'true'); } catch { /* ignore */ }
+        }}
       />
     );
   }

@@ -787,14 +787,14 @@ export default function Login({
               <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-purple)' }}>1. Datos de la Inmobiliaria</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
                 <input type="text" required className="ar-input" placeholder="Nombre o Razón Social *" value={setupAgency.name} onChange={e => setSetupAgency(p => ({ ...p, name: e.target.value }))} />
-                <input type="text" className="ar-input" placeholder="RFC" value={setupAgency.rfc} onChange={e => setSetupAgency(p => ({ ...p, rfc: e.target.value.toUpperCase() }))} />
-                <input type="text" className="ar-input" placeholder="Teléfono" value={setupAgency.phone} onChange={e => setSetupAgency(p => ({ ...p, phone: e.target.value }))} />
-                <input type="email" className="ar-input" placeholder="Correo comercial" value={setupAgency.email} onChange={e => setSetupAgency(p => ({ ...p, email: e.target.value }))} />
-                <input type="email" className="ar-input" placeholder="Correo institucional de respaldo" value={setupAgency.institutionalEmail} onChange={e => setSetupAgency(p => ({ ...p, institutionalEmail: e.target.value }))} />
-                <input type="text" className="ar-input" placeholder="Sitio web (https://...)" value={setupAgency.website} onChange={e => setSetupAgency(p => ({ ...p, website: e.target.value }))} />
+                <input type="text" className="ar-input" placeholder="RFC (opcional)" value={setupAgency.rfc} onChange={e => setSetupAgency(p => ({ ...p, rfc: e.target.value.toUpperCase() }))} />
+                <input type="text" className="ar-input" placeholder="Teléfono (opcional)" value={setupAgency.phone} onChange={e => setSetupAgency(p => ({ ...p, phone: e.target.value }))} />
+                <input type="email" className="ar-input" placeholder="Correo comercial (opcional)" value={setupAgency.email} onChange={e => setSetupAgency(p => ({ ...p, email: e.target.value }))} />
+                <input type="email" className="ar-input" placeholder="Correo institucional de respaldo (opcional)" value={setupAgency.institutionalEmail} onChange={e => setSetupAgency(p => ({ ...p, institutionalEmail: e.target.value }))} />
+                <input type="text" className="ar-input" placeholder="Sitio web (opcional)" value={setupAgency.website} onChange={e => setSetupAgency(p => ({ ...p, website: e.target.value }))} />
               </div>
-              <input type="text" className="ar-input" placeholder="Dirección fiscal / comercial" value={setupAgency.fiscalAddress} onChange={e => setSetupAgency(p => ({ ...p, fiscalAddress: e.target.value }))} />
-              <input type="text" className="ar-input" placeholder="Slogan institucional" value={setupAgency.slogan} onChange={e => setSetupAgency(p => ({ ...p, slogan: e.target.value }))} />
+              <input type="text" className="ar-input" placeholder="Dirección fiscal / comercial (opcional)" value={setupAgency.fiscalAddress} onChange={e => setSetupAgency(p => ({ ...p, fiscalAddress: e.target.value }))} />
+              <input type="text" className="ar-input" placeholder="Slogan institucional (opcional)" value={setupAgency.slogan} onChange={e => setSetupAgency(p => ({ ...p, slogan: e.target.value }))} />
 
               <div className="ar-toolbar">
                 <label className="ar-btn ar-btn-sm ar-btn-outline-cyan" style={{ cursor: 'pointer' }}>
