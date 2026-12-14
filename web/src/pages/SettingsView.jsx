@@ -1,12 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { BuildingIcon, UsersIcon, ShieldLockIcon, DownloadIcon, PlusIcon, ReceiptIcon, SparklesIcon } from '../components/Icons';
+import { BuildingIcon, UsersIcon, ShieldLockIcon, DownloadIcon, PlusIcon, ReceiptIcon, SparklesIcon, CheckIcon, MailIcon } from '../components/Icons';
 import { ActionSpinner } from '../components/UIPrimitives';
-import { ROLES, MODULE_LIST, ACTION_KEYS, DEFAULT_ROLE_PERMISSIONS, normalizeRoleCode } from '../lib/permissions';
+import {
+  ROLES,
+  MODULE_LIST,
+  ACTION_KEYS,
+  GERENTE_SCOPES,
+  DEFAULT_ROLE_PERMISSIONS,
+  normalizeRoleCode
+} from '../lib/permissions';
 import { DataService } from '../lib/supabaseClient';
-import { ErpService } from '../lib/erpService';
+import { ErpService, getDeviceContext, getSavedDeviceName, saveDeviceTerminalMetadata } from '../lib/erpService';
 
 const TAB_STORAGE_KEY = 'ar_settings_tab';
-const OFFICIAL_LOGO = '/assets/aistudio/app_logo_action_3fb2cecf.png';
+const OFFICIAL_LOGO = '/app_logo_action.png';
 
 export default function SettingsView({
   companySettings,
@@ -15,6 +22,7 @@ export default function SettingsView({
   onSaveSettings,
   currentUser,
   initialTab = 'company',
+  onOpenDeveloperReport,
   onToast
 }) {
   const [activeTab, setActiveTab] = useState(() => {
@@ -25,14 +33,17 @@ export default function SettingsView({
     name: companySettings?.name || 'AR CONTROL INTELIGENTE',
     rfc: companySettings?.rfc || 'ACI261019HDR',
     fiscalRegime: companySettings?.fiscalRegime || '601 - General de Ley Personas Morales',
-    fiscalAddress: companySettings?.fiscalAddress || 'Carretera Nacional Km 42, Monterrey, Nuevo León',
+    fiscalAddress: companySettings?.fiscalAddress || '',
     slogan: companySettings?.slogan || 'Control Inmobiliario Inteligente y Trazabilidad Financiera',
     useOfficialLogo: companySettings?.useOfficialLogo !== false,
     logoUrl: companySettings?.logoUrl || OFFICIAL_LOGO,
-    bankAccounts: companySettings?.bankAccounts || 'BBVA Bancomer: 0123456789 | CLABE: 012180001234567890',
+    ambientBackgroundEnabled: companySettings?.ambientBackgroundEnabled !== false,
+    ambientBackgroundLogo: companySettings?.ambientBackgroundLogo || '',
+    ambientBackgroundIntensity: companySettings?.ambientBackgroundIntensity ?? 0.06,
+    bankAccounts: companySettings?.bankAccounts || '',
     receiptDefaultFormat: companySettings?.receiptDefaultFormat || 'a4',
     folioPrefix: companySettings?.folioPrefix || 'REC-',
-    nextFolioNumber: companySettings?.nextFolioNumber ?? 1025,
+    nextFolioNumber: companySettings?.nextFolioNumber ?? 1,
     paymentLegend: companySettings?.paymentLegend || 'Este comprobante acredita el abono aplicado a su estado de cuenta inmobiliario.',
     cancellationLegend: companySettings?.cancellationLegend || 'Cancelación sujeta a autorización administrativa y conservación de historial.',
     showLogoOnReceipts: companySettings?.showLogoOnReceipts !== false,
@@ -41,8 +52,24 @@ export default function SettingsView({
   });
 
   const [users, setUsers] = useState([]);
+  const [projects, setProjects] = useState([]);
   const [selectedUserId, setSelectedUserId] = useState('');
-  const [newUser, setNewUser] = useState({ name: '', email: '', role: ROLES.ASESOR });
+  const [newUser, setNewUser] = useState({ name: '', email: '', password: '', role: ROLES.ASESOR, assignedProject: '' });
+  const [roleGerenteScopes, setRoleGerenteScopes] = useState(() => DataService.getGerenteScopes(null));
+  const [userGerenteScopes, setUserGerenteScopes] = useState(() => DataService.getGerenteScopes(null));
+
+  // AI APIs & Terminal state
+  const [aiCfg, setAiCfg] = useState(() => ErpService.getAiConfig());
+  const [testingAi, setTestingAi] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState(null);
+  const [mailCfg, setMailCfg] = useState(() => ErpService.getInstitutionalEmailConfig());
+  const [mailOutbox, setMailOutbox] = useState(() => ErpService.getInstitutionalEmailOutbox());
+  const [testRecipient, setTestRecipient] = useState(() => currentUser?.email || '');
+  const [testingMail, setTestingMail] = useState(false);
+  const [mailTestResult, setMailTestResult] = useState(null);
+  const [terminalName, setTerminalName] = useState(() => getSavedDeviceName());
+  const deviceCtx = getDeviceContext();
+
   const [savingCompany, setSavingCompany] = useState(false);
   const [addingUser, setAddingUser] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
@@ -60,34 +87,49 @@ export default function SettingsView({
   }, [activeTab]);
 
   useEffect(() => {
-    DataService.getUsersWithPermissions().then(list => {
+    Promise.all([
+      DataService.getUsersWithPermissions(),
+      DataService.getProjects()
+    ]).then(([list, projList]) => {
       setUsers(list);
+      setProjects(Array.isArray(projList) ? projList : []);
       if (list[0]) setSelectedUserId(list[0].id);
     });
   }, []);
 
   const roleCode = normalizeRoleCode(currentUser?.role);
-  const isAdminOrSuper = roleCode === ROLES.SUPERADMIN || roleCode === ROLES.ADMINISTRADOR;
+  const isSuperAdmin = roleCode === ROLES.SUPERADMIN;
+  const isAdminOrSuper = isSuperAdmin || roleCode === ROLES.ADMINISTRADOR;
   const selectedUser = users.find(u => u.id === selectedUserId) || users[0];
+
+  useEffect(() => {
+    if (selectedUser && normalizeRoleCode(selectedUser.role) === ROLES.GERENTE) {
+      setUserGerenteScopes(DataService.getGerenteScopes(selectedUser.id));
+    }
+  }, [selectedUserId, users.length]);
 
   const handleSaveAll = async (e, auditAction = 'MODIFICACION_CONFIGURACION', detailsOverride = null) => {
     if (e && e.preventDefault) e.preventDefault();
     if (savingCompany) return;
     setSavingCompany(true);
     try {
-      if (onSaveSettings) onSaveSettings(formData);
+      const normalized = {
+        ...formData,
+        ambientBackgroundIntensity: Math.min(0.08, Math.max(0.04, Number(formData.ambientBackgroundIntensity) || 0.06))
+      };
+      if (onSaveSettings) onSaveSettings(normalized);
       await ErpService.logAuditAction({
         user: currentUser,
         action: auditAction,
         module: 'Configuración y Personalización',
-        details: detailsOverride || `Configuración actualizada: "${formData.name}" | Comprobante: ${formData.receiptDefaultFormat.toUpperCase()} (${formData.folioPrefix}${formData.nextFolioNumber}) | Vista: ${formData.defaultLotsView}/${formData.uiDensity}.`
+        details: detailsOverride || `Configuración actualizada: "${normalized.name}" | Fondo ambiental: ${normalized.ambientBackgroundEnabled ? `${Math.round(normalized.ambientBackgroundIntensity * 100)}%` : 'Inactivo'} | Comprobante: ${normalized.receiptDefaultFormat.toUpperCase()} (${normalized.folioPrefix}${normalized.nextFolioNumber}).`
       });
     } finally {
       setSavingCompany(false);
     }
   };
 
-  const handleLogoFileUpload = (e) => {
+  const handleLogoFileUpload = (e, targetField = 'logoUrl') => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (file.size > 1500000) {
@@ -97,8 +139,13 @@ export default function SettingsView({
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === 'string') {
-        setFormData(prev => ({ ...prev, useOfficialLogo: false, logoUrl: reader.result }));
-        notify('Logotipo personalizado cargado en vista previa. Presiona Guardar para aplicar.', 'info');
+        if (targetField === 'ambientBackgroundLogo') {
+          setFormData(prev => ({ ...prev, ambientBackgroundLogo: reader.result, ambientBackgroundEnabled: true }));
+          notify('Imagen de fondo ambiental cargada. Presiona Guardar para aplicar en toda la interfaz.', 'info');
+        } else {
+          setFormData(prev => ({ ...prev, useOfficialLogo: false, logoUrl: reader.result }));
+          notify('Logotipo personalizado cargado en vista previa. Presiona Guardar para aplicar.', 'info');
+        }
       }
     };
     reader.readAsDataURL(file);
@@ -109,43 +156,61 @@ export default function SettingsView({
     if (!isAdminOrSuper || !newUser.name || !newUser.email || addingUser) return;
     setAddingUser(true);
     try {
-      const record = {
-        id: `u-${Date.now()}`,
-        name: newUser.name.trim(),
-        full_name: newUser.name.trim(),
-        email: newUser.email.trim(),
-        role: newUser.role,
-        status: 'Activo',
-        is_active: true,
-        permissionsOverrides: {}
-      };
-      const updated = [...users, record];
-      setUsers(updated);
-      await DataService.saveUsersList(updated);
+      const res = await DataService.registerUserByGovernance({
+        actorUser: currentUser,
+        fullName: newUser.name,
+        email: newUser.email,
+        password: newUser.password,
+        roleCode: newUser.role,
+        assignedProject: newUser.assignedProject
+      });
+      if (!res.success) {
+        notify(res.error || 'No se pudo registrar el usuario.', 'error');
+        return;
+      }
+      setUsers(res.users);
+      setSelectedUserId(res.user.id);
       await ErpService.logAuditAction({
         user: currentUser,
         action: 'ALTA_USUARIO_RBAC',
         module: 'Usuarios y Permisos',
-        details: `Usuario "${record.email}" registrado con rol ${record.role}.`
+        details: `Usuario "${res.user.email}" registrado con rol ${res.user.role}${res.user.assignedProject ? ` en proyecto ${res.user.assignedProject}` : ''}.`
       });
-      setNewUser({ name: '', email: '', role: ROLES.ASESOR });
-      notify(`✅ Usuario ${record.name} agregado.`);
+      setNewUser({ name: '', email: '', password: '', role: ROLES.ASESOR, assignedProject: '' });
+      notify(`✅ Usuario ${res.user.name} (${res.user.role}) registrado.`);
     } finally {
       setAddingUser(false);
     }
   };
 
-  const handleRoleChange = async (userId, nextRole) => {
+  const handleProjectAssignmentChange = async (userId, projectName) => {
     if (!isAdminOrSuper) return;
-    const updated = await DataService.updateUserRole(userId, nextRole);
+    const updated = await DataService.updateUserProjectAssignment(userId, projectName, currentUser);
     setUsers(updated);
     await ErpService.logAuditAction({
       user: currentUser,
-      action: 'CAMBIO_ROL_USUARIO',
+      action: 'ASIGNACION_PROYECTO_USUARIO',
       module: 'Usuarios y Permisos',
-      details: `Rol de usuario ${userId} cambiado a ${nextRole}.`
+      details: `Proyecto asignado al usuario ${userId}: "${projectName || 'Todos / Sin restricción'}".`
     });
-    notify(`✅ Rol actualizado a ${nextRole}.`);
+    notify(`✅ Proyecto asignado actualizado (${projectName || 'Sin asignar'}).`);
+  };
+
+  const handleRoleChange = async (userId, nextRole) => {
+    if (!isAdminOrSuper) return;
+    try {
+      const updated = await DataService.updateUserRole(userId, nextRole, currentUser);
+      setUsers(updated);
+      await ErpService.logAuditAction({
+        user: currentUser,
+        action: 'CAMBIO_ROL_USUARIO',
+        module: 'Usuarios y Permisos',
+        details: `Rol de usuario ${userId} cambiado a ${nextRole}.`
+      });
+      notify(`✅ Rol actualizado a ${nextRole}.`);
+    } catch (err) {
+      notify(err.message || 'Gobernanza: no puedes asignar ese rol.', 'error');
+    }
   };
 
   const handleTogglePermission = async (userId, moduleCode, actionKey, nextVal) => {
@@ -157,6 +222,33 @@ export default function SettingsView({
       action: 'CAMBIO_PERMISO_INDIVIDUAL',
       module: 'Usuarios y Permisos',
       details: `Usuario ${userId}: ${moduleCode}.${actionKey} = ${nextVal}.`
+    });
+  };
+
+  const handleToggleRoleGerenteScope = async (scopeKey, nextVal) => {
+    if (!isAdminOrSuper) return;
+    const nextScopes = { ...roleGerenteScopes, [scopeKey]: nextVal };
+    setRoleGerenteScopes(nextScopes);
+    await DataService.saveGerenteScopes(nextScopes, null);
+    await ErpService.logAuditAction({
+      user: currentUser,
+      action: 'CAMBIO_ALCANCE_ROL_GERENTE',
+      module: 'Usuarios y Permisos',
+      details: `Alcance global de GERENTE "${scopeKey}" = ${nextVal}.`
+    });
+  };
+
+  const handleToggleUserGerenteScope = async (userId, scopeKey, nextVal) => {
+    if (!isAdminOrSuper) return;
+    const nextScopes = { ...userGerenteScopes, [scopeKey]: nextVal };
+    setUserGerenteScopes(nextScopes);
+    const updated = await DataService.saveGerenteScopes(nextScopes, userId);
+    setUsers(updated);
+    await ErpService.logAuditAction({
+      user: currentUser,
+      action: 'CAMBIO_ALCANCE_GERENTE_USUARIO',
+      module: 'Usuarios y Permisos',
+      details: `Alcance GERENTE usuario ${userId}: "${scopeKey}" = ${nextVal}.`
     });
   };
 
@@ -180,7 +272,7 @@ export default function SettingsView({
       ]);
       const payload = {
         timestamp: new Date().toISOString(),
-        version: 'v3.0.0-ERP-PRODUCCION',
+        version: 'v3.2.0-ERP-PRODUCCION',
         company: formData,
         projects,
         lots,
@@ -206,59 +298,118 @@ export default function SettingsView({
     }
   };
 
+  const handleSaveAiAndTerminal = async (e) => {
+    e.preventDefault();
+    const saved = await ErpService.saveAiConfig(aiCfg, currentUser);
+    setAiCfg(saved);
+    saveDeviceTerminalMetadata({ deviceName: terminalName });
+    await ErpService.logAuditAction({
+      user: currentUser,
+      action: 'CONFIGURAR_TERMINAL_DISPOSITIVO',
+      module: 'Configuración IA y Terminal',
+      details: `Nombre de terminal actualizado a "${terminalName || deviceCtx.device_name}" (${deviceCtx.device_mac_or_id}).`
+    });
+    notify('✅ Configuración de IA y nombre de terminal guardados.');
+  };
+
+  const handleTestAiConnection = async () => {
+    setTestingAi(true);
+    setAiTestResult(null);
+    try {
+      const res = await ErpService.testAiConnection(aiCfg);
+      setAiTestResult(res);
+      notify(res.message, res.ok ? 'success' : 'error');
+    } finally {
+      setTestingAi(false);
+    }
+  };
+
+  const handleSaveMailConfig = async (e) => {
+    e.preventDefault();
+    const res = await ErpService.saveInstitutionalEmailConfig(mailCfg, currentUser);
+    if (!res.success) return notify(res.error || 'Acceso restringido.', 'error');
+    setMailCfg(res.config);
+    notify('✅ Configuración de Correo Institucional guardada.');
+  };
+
+  const handleTestMailConnection = async () => {
+    setTestingMail(true);
+    setMailTestResult(null);
+    try {
+      const res = await ErpService.testInstitutionalEmailConnection(mailCfg, currentUser, testRecipient);
+      if (res.config) setMailCfg(res.config);
+      setMailTestResult(res);
+      setMailOutbox(ErpService.getInstitutionalEmailOutbox());
+      notify(res.message, res.ok ? 'success' : 'error');
+    } finally {
+      setTestingMail(false);
+    }
+  };
+
   const activeLogoPreview = formData.useOfficialLogo ? OFFICIAL_LOGO : (formData.logoUrl || OFFICIAL_LOGO);
+  const ambientPreviewSrc = formData.ambientBackgroundLogo || activeLogoPreview;
+  const assignableRoles = isSuperAdmin
+    ? Object.values(ROLES)
+    : Object.values(ROLES).filter(r => r !== ROLES.SUPERADMIN && r !== ROLES.ADMINISTRADOR);
 
   return (
     <div style={{ maxWidth: '1440px', margin: '0 auto', padding: '24px 20px', color: 'var(--text-main)', minWidth: 0 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '20px' }}>
         <div>
           <h1 style={{ fontSize: '24px', fontWeight: 800, margin: 0, display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <ShieldLockIcon size={24} color="var(--accent-cyan)" /> Configuración Personalizada, Comprobantes y RBAC
+            <ShieldLockIcon size={24} color="var(--accent-cyan)" /> Configuración, Comprobantes, IA y Gobernanza RBAC
           </h1>
           <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: '4px 0 0 0' }}>
-            Personalización integral de logotipo, eslogan, formatos de comprobante, preferencias de vista y matriz de usuarios/roles.
+            Logotipo y fondo ambiental sutil, formatos de comprobante, APIs de IA, alcances de Gerencia y matriz de usuarios/roles.
           </p>
         </div>
         <div className="ar-toolbar">
-          <button
-            type="button"
-            onClick={() => setActiveTab('company')}
-            className={`ar-btn ${activeTab === 'company' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
-          >
-            Marca, Logo y Eslogan
+          <button type="button" onClick={() => setActiveTab('company')} className={`ar-btn ${activeTab === 'company' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}>
+            Marca y Fondo
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('receipts')}
-            className={`ar-btn ${activeTab === 'receipts' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
-          >
-            Tipo de Comprobante
+          <button type="button" onClick={() => setActiveTab('receipts')} className={`ar-btn ${activeTab === 'receipts' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}>
+            Comprobantes
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('views')}
-            className={`ar-btn ${activeTab === 'views' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
-          >
-            Cambio de Vista
+          <button type="button" onClick={() => setActiveTab('views')} className={`ar-btn ${activeTab === 'views' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}>
+            Tema y Vista
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('permissions')}
-            className={`ar-btn ${activeTab === 'permissions' ? 'ar-btn-purple' : 'ar-btn-secondary'}`}
-          >
-            Usuarios y Roles RBAC
+          <button type="button" onClick={() => setActiveTab('permissions')} className={`ar-btn ${activeTab === 'permissions' ? 'ar-btn-purple' : 'ar-btn-secondary'}`}>
+            Usuarios y RBAC
           </button>
+          <button type="button" onClick={() => setActiveTab('ai')} className={`ar-btn ${activeTab === 'ai' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}>
+            APIs IA y Terminal
+          </button>
+          {isAdminOrSuper && (
+            <button type="button" onClick={() => { setActiveTab('email'); setMailOutbox(ErpService.getInstitutionalEmailOutbox()); }} className={`ar-btn ${activeTab === 'email' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}>
+              Correo Institucional
+            </button>
+          )}
+          {onOpenDeveloperReport && (
+            <button type="button" onClick={onOpenDeveloperReport} className="ar-btn ar-btn-outline-amber">
+              <MailIcon size={15} /> Reportar al Desarrollador
+            </button>
+          )}
         </div>
       </div>
 
       {activeTab === 'permissions' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          <div className="ar-card" style={{ padding: '14px 18px', borderColor: 'rgba(0,245,255,0.3)', backgroundColor: 'rgba(0,245,255,0.06)', fontSize: '12.5px' }}>
+            <strong style={{ color: 'var(--accent-cyan)' }}>Regla de Gobernanza Inicial:</strong>{' '}
+            Únicamente el <strong>SUPERADMIN</strong> puede registrar o promover al <strong>ADMINISTRADOR</strong>. El <strong>ADMINISTRADOR</strong> configura proyectos, equipo operativo (Gerente, Caja, Asesores) y alcances granulares.
+          </div>
+
           {isAdminOrSuper && (
             <form onSubmit={handleAddUser} className="ar-card ar-toolbar" style={{ padding: '18px' }}>
-              <input className="ar-input" placeholder="Nombre completo" required value={newUser.name} onChange={e => setNewUser({ ...newUser, name: e.target.value })} style={{ flex: '1 1 200px' }} />
-              <input className="ar-input" type="email" placeholder="correo@arcontrolinteligente.com" required value={newUser.email} onChange={e => setNewUser({ ...newUser, email: e.target.value })} style={{ flex: '1 1 220px' }} />
+              <input className="ar-input" placeholder="Nombre completo" required value={newUser.name} onChange={e => setNewUser({ ...newUser, name: e.target.value })} style={{ flex: '1 1 170px' }} />
+              <input className="ar-input" type="email" placeholder="correo@empresa.com" required value={newUser.email} onChange={e => setNewUser({ ...newUser, email: e.target.value })} style={{ flex: '1 1 190px' }} />
+              <input className="ar-input" type="password" placeholder="Contraseña inicial (>= 6)" value={newUser.password} onChange={e => setNewUser({ ...newUser, password: e.target.value })} style={{ flex: '1 1 150px' }} />
               <select className="ar-input" value={newUser.role} onChange={e => setNewUser({ ...newUser, role: e.target.value })}>
-                {Object.values(ROLES).map(r => <option key={r} value={r}>{r}</option>)}
+                {assignableRoles.map(r => <option key={r} value={r}>{r}</option>)}
+              </select>
+              <select className="ar-input" value={newUser.assignedProject} onChange={e => setNewUser({ ...newUser, assignedProject: e.target.value })}>
+                <option value="">Proyecto asignado (Opcional)</option>
+                {projects.map(p => <option key={p.code || p.name} value={p.name}>{p.name}</option>)}
               </select>
               <button type="submit" disabled={addingUser} className="ar-btn ar-btn-purple">
                 {addingUser ? <ActionSpinner /> : <PlusIcon size={16} />}
@@ -267,46 +418,91 @@ export default function SettingsView({
             </form>
           )}
 
+          {/* Alcances Granulares del Rol GERENTE (Global) */}
+          <div className="ar-card" style={{ padding: '20px', borderColor: 'rgba(176,38,255,0.32)' }}>
+            <h3 style={{ fontSize: '16px', fontWeight: 800, margin: '0 0 6px 0', color: 'var(--accent-purple)' }}>
+              Alcances Granulares del Rol GERENTE (Plantilla Base)
+            </h3>
+            <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '0 0 12px 0' }}>
+              Controla qué autorizaciones críticas tiene habilitadas el rol GERENTE por defecto en toda la organización.
+            </p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '10px' }}>
+              {GERENTE_SCOPES.map(sc => (
+                <label key={sc.key} style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 12px', borderRadius: '10px', backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-subtle)', fontSize: '12.5px', cursor: isAdminOrSuper ? 'pointer' : 'not-allowed' }}>
+                  <input
+                    type="checkbox"
+                    disabled={!isAdminOrSuper}
+                    checked={Boolean(roleGerenteScopes[sc.key])}
+                    onChange={e => handleToggleRoleGerenteScope(sc.key, e.target.checked)}
+                    style={{ accentColor: 'var(--accent-purple)', width: '16px', height: '16px' }}
+                  />
+                  <span>{sc.label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
           <div className="ar-card" style={{ padding: '20px' }}>
             <h3 style={{ fontSize: '16px', fontWeight: 800, marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <UsersIcon size={18} color="var(--accent-cyan)" /> Usuarios del Sistema
+              <UsersIcon size={18} color="var(--accent-cyan)" /> Usuarios del Sistema ({users.length})
             </h3>
             <div className="ar-table-scroll">
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', minWidth: '580px' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', minWidth: '680px' }}>
                 <thead>
                   <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
                     <th style={{ padding: '8px' }}>Usuario</th>
                     <th style={{ padding: '8px' }}>Correo</th>
                     <th style={{ padding: '8px' }}>Rol</th>
+                    <th style={{ padding: '8px' }}>Proyecto Asignado</th>
                     <th style={{ padding: '8px' }}>Matriz Individual</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {users.map(u => (
-                    <tr key={u.id} style={{ borderBottom: '1px solid var(--border-subtle)', backgroundColor: selectedUser?.id === u.id ? 'rgba(0,245,255,0.06)' : 'transparent' }}>
-                      <td style={{ padding: '10px 8px', fontWeight: 700 }}>{u.name}</td>
-                      <td style={{ padding: '10px 8px', color: 'var(--text-muted)' }}>{u.email}</td>
-                      <td style={{ padding: '10px 8px' }}>
-                        <select
-                          disabled={!isAdminOrSuper}
-                          className="ar-input"
-                          value={normalizeRoleCode(u.role)}
-                          onChange={e => handleRoleChange(u.id, e.target.value)}
-                        >
-                          {Object.values(ROLES).map(r => <option key={r} value={r}>{r}</option>)}
-                        </select>
-                      </td>
-                      <td style={{ padding: '10px 8px' }}>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedUserId(u.id)}
-                          className="ar-btn ar-btn-sm ar-btn-outline-cyan"
-                        >
-                          Configurar Permisos
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {users.map(u => {
+                    const uRole = normalizeRoleCode(u.role);
+                    const lockAdminRow = !isSuperAdmin && (uRole === ROLES.SUPERADMIN || uRole === ROLES.ADMINISTRADOR);
+                    const isTopAdmin = uRole === ROLES.SUPERADMIN || uRole === ROLES.ADMINISTRADOR;
+                    return (
+                      <tr key={u.id} style={{ borderBottom: '1px solid var(--border-subtle)', backgroundColor: selectedUser?.id === u.id ? 'rgba(0,245,255,0.06)' : 'transparent' }}>
+                        <td style={{ padding: '10px 8px', fontWeight: 700 }}>{u.name}</td>
+                        <td style={{ padding: '10px 8px', color: 'var(--text-muted)' }}>{u.email}</td>
+                        <td style={{ padding: '10px 8px' }}>
+                          <select
+                            disabled={!isAdminOrSuper || lockAdminRow}
+                            className="ar-input"
+                            value={uRole}
+                            onChange={e => handleRoleChange(u.id, e.target.value)}
+                          >
+                            {(lockAdminRow ? Object.values(ROLES) : assignableRoles).map(r => <option key={r} value={r}>{r}</option>)}
+                          </select>
+                        </td>
+                        <td style={{ padding: '10px 8px' }}>
+                          {isTopAdmin ? (
+                            <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--accent-cyan)' }}>Acceso Multi-Proyecto</span>
+                          ) : (
+                            <select
+                              disabled={!isAdminOrSuper}
+                              className="ar-input"
+                              value={u.assignedProject || ''}
+                              onChange={e => handleProjectAssignmentChange(u.id, e.target.value)}
+                            >
+                              <option value="">Sin proyecto asignado</option>
+                              {projects.map(p => <option key={p.code || p.name} value={p.name}>{p.name}</option>)}
+                            </select>
+                          )}
+                        </td>
+                        <td style={{ padding: '10px 8px' }}>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedUserId(u.id)}
+                            className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+                          >
+                            Configurar Permisos
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -324,6 +520,29 @@ export default function SettingsView({
                   </span>
                 )}
               </div>
+
+              {normalizeRoleCode(selectedUser.role) === ROLES.GERENTE && (
+                <div style={{ marginBottom: '16px', padding: '14px', borderRadius: '12px', backgroundColor: 'rgba(176,38,255,0.06)', border: '1px solid rgba(176,38,255,0.28)' }}>
+                  <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-purple)', marginBottom: '8px' }}>
+                    Alcances Gerenciales Específicos para {selectedUser.name}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '8px' }}>
+                    {GERENTE_SCOPES.map(sc => (
+                      <label key={sc.key} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', cursor: isAdminOrSuper ? 'pointer' : 'not-allowed' }}>
+                        <input
+                          type="checkbox"
+                          disabled={!isAdminOrSuper}
+                          checked={Boolean(userGerenteScopes[sc.key])}
+                          onChange={e => handleToggleUserGerenteScope(selectedUser.id, sc.key, e.target.checked)}
+                          style={{ accentColor: 'var(--accent-purple)', width: '15px', height: '15px' }}
+                        />
+                        <span>{sc.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="ar-table-scroll">
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', minWidth: '640px' }}>
                   <thead>
@@ -415,9 +634,64 @@ export default function SettingsView({
                 </button>
                 <label className="ar-btn ar-btn-sm ar-btn-outline-purple" style={{ cursor: 'pointer' }}>
                   Subir Logotipo Propio
-                  <input type="file" accept="image/*" onChange={handleLogoFileUpload} style={{ display: 'none' }} />
+                  <input type="file" accept="image/*" onChange={e => handleLogoFileUpload(e, 'logoUrl')} style={{ display: 'none' }} />
                 </label>
               </div>
+            </div>
+
+            {/* Ambient Background Configuration */}
+            <div style={{ padding: '14px', borderRadius: '14px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <div>
+                  <strong style={{ fontSize: '13px', color: 'var(--accent-purple)' }}>Fondo Ambiental Sutil en Interfaz (Oscuro y Claro)</strong>
+                  <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                    Integra el logotipo o imagen corporativa como marca de agua sutil (4%–8% opacidad) sin interferir con tablas ni formularios.
+                  </div>
+                </div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', fontWeight: 700, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(formData.ambientBackgroundEnabled)}
+                    onChange={e => setFormData({ ...formData, ambientBackgroundEnabled: e.target.checked })}
+                    style={{ accentColor: 'var(--accent-purple)', width: '16px', height: '16px' }}
+                  />
+                  Habilitar Fondo Ambiental
+                </label>
+              </div>
+              {formData.ambientBackgroundEnabled && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '14px' }}>
+                  <img src={ambientPreviewSrc} alt="Fondo ambiental" style={{ width: '42px', height: '42px', objectFit: 'contain', borderRadius: '8px', border: '1px solid var(--border-subtle)', padding: '2px' }} />
+                  <div style={{ flex: '1 1 200px' }}>
+                    <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      Intensidad sutil: <strong>{Math.round((Number(formData.ambientBackgroundIntensity) || 0.06) * 100)}%</strong> (Rango seguro 4% - 8%)
+                    </label>
+                    <input
+                      type="range"
+                      min="0.04"
+                      max="0.08"
+                      step="0.005"
+                      value={formData.ambientBackgroundIntensity}
+                      onChange={e => setFormData({ ...formData, ambientBackgroundIntensity: Number(e.target.value) })}
+                      style={{ width: '100%' }}
+                    />
+                  </div>
+                  <div className="ar-toolbar">
+                    <label className="ar-btn ar-btn-sm ar-btn-outline-cyan" style={{ cursor: 'pointer' }}>
+                      Imagen Ambiental Distinta
+                      <input type="file" accept="image/*" onChange={e => handleLogoFileUpload(e, 'ambientBackgroundLogo')} style={{ display: 'none' }} />
+                    </label>
+                    {formData.ambientBackgroundLogo && (
+                      <button
+                        type="button"
+                        onClick={() => setFormData(prev => ({ ...prev, ambientBackgroundLogo: '' }))}
+                        className="ar-btn ar-btn-sm ar-btn-secondary"
+                      >
+                        Usar Logo Principal
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '12px' }}>
@@ -445,8 +719,15 @@ export default function SettingsView({
             </div>
 
             <div>
-              <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Cuentas Bancarias</label>
-              <textarea rows={2} className="ar-input" style={{ width: '100%' }} value={formData.bankAccounts} onChange={e => setFormData({ ...formData, bankAccounts: e.target.value })} />
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Cuentas Bancarias Autorizadas (para comprobantes y cotizaciones)</label>
+              <textarea
+                rows={2}
+                className="ar-input"
+                placeholder="Ej. BBVA: 0123456789 | CLABE: 01218000..."
+                style={{ width: '100%' }}
+                value={formData.bankAccounts}
+                onChange={e => setFormData({ ...formData, bankAccounts: e.target.value })}
+              />
             </div>
 
             <button type="submit" disabled={savingCompany} className="ar-btn ar-btn-primary" style={{ alignSelf: 'flex-start' }}>
@@ -458,7 +739,7 @@ export default function SettingsView({
           <div className="ar-card" style={{ padding: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px' }}>
             <div>
               <h3 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--accent-green)', margin: '0 0 4px 0' }}>Respaldo Completo del Sistema (.json)</h3>
-              <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: 0 }}>Descarga un snapshot estructurado con proyectos, lotes, clientes, usuarios y configuración.</p>
+              <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: 0 }}>Descarga un snapshot estructurado con proyectos, lotes, clientes, usuarios y configuración real.</p>
             </div>
             <button type="button" disabled={backingUp} onClick={handleBackupJson} className="ar-btn ar-btn-outline-green">
               {backingUp ? <ActionSpinner /> : <DownloadIcon size={16} />}
@@ -506,7 +787,7 @@ export default function SettingsView({
             </div>
             <div>
               <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Domicilio Fiscal / Comercial</label>
-              <input className="ar-input" style={{ width: '100%' }} value={formData.fiscalAddress} onChange={e => setFormData({ ...formData, fiscalAddress: e.target.value })} />
+              <input className="ar-input" placeholder="Captura dirección fiscal real" style={{ width: '100%' }} value={formData.fiscalAddress} onChange={e => setFormData({ ...formData, fiscalAddress: e.target.value })} />
             </div>
           </div>
 
@@ -611,6 +892,264 @@ export default function SettingsView({
             {savingCompany ? 'Guardando...' : 'Aplicar y Guardar Preferencias de Vista'}
           </button>
         </form>
+      )}
+
+      {activeTab === 'ai' && (
+        <form onSubmit={handleSaveAiAndTerminal} className="ar-card" style={{ padding: '22px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <h3 style={{ fontSize: '17px', fontWeight: 800, margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <SparklesIcon size={20} color="var(--accent-purple)" /> Configuración de Asistente IA AR Control Lotes y Terminal
+          </h3>
+
+          <div style={{ padding: '14px', borderRadius: '12px', backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-subtle)', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+            <div>
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Nombre Personalizado de esta Terminal / Dispositivo</label>
+              <input
+                className="ar-input"
+                style={{ width: '100%' }}
+                placeholder={deviceCtx.device_name}
+                value={terminalName}
+                onChange={e => setTerminalName(e.target.value)}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Identificador de Terminal / Hardware en Auditoría</label>
+              <input className="ar-input" style={{ width: '100%', fontFamily: 'var(--font-mono)' }} readOnly value={deviceCtx.device_mac_or_id} />
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+            <div>
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Motor de Análisis</label>
+              <select className="ar-input" style={{ width: '100%' }} value={aiCfg.provider} onChange={e => setAiCfg({ ...aiCfg, provider: e.target.value })}>
+                <option value="local_verified">Motor Analítico Real AR Control Lotes (Verificado)</option>
+                <option value="private_connector">Conector Privado HTTPS Empresarial</option>
+              </select>
+            </div>
+            <div>
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Identificador de Motor</label>
+              <input className="ar-input" style={{ width: '100%' }} value={aiCfg.model || ''} onChange={e => setAiCfg({ ...aiCfg, model: e.target.value })} placeholder="motor-erp-v1" />
+            </div>
+            <div>
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Endpoint Personalizado (Opcional)</label>
+              <input className="ar-input" style={{ width: '100%' }} value={aiCfg.endpoint || ''} onChange={e => setAiCfg({ ...aiCfg, endpoint: e.target.value })} placeholder="https://..." />
+            </div>
+            <div>
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                Clave API {aiCfg.apiKeyMasked ? `(Actual: ${aiCfg.apiKeyMasked})` : ''}
+              </label>
+              <input
+                type="password"
+                className="ar-input"
+                style={{ width: '100%' }}
+                placeholder="Pega tu clave API (no se imprime en auditoría)"
+                value={aiCfg.apiKeyValue || ''}
+                onChange={e => setAiCfg({ ...aiCfg, apiKeyValue: e.target.value })}
+              />
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+            <div style={{ padding: '12px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-cyan)', marginBottom: '6px' }}>Roles con Acceso al Asistente IA</div>
+              {Object.values(ROLES).map(r => (
+                <label key={r} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', marginBottom: '4px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={aiCfg.allowedRoles?.[r] !== false}
+                    onChange={e => setAiCfg({ ...aiCfg, allowedRoles: { ...(aiCfg.allowedRoles || {}), [r]: e.target.checked } })}
+                  />
+                  <span>{r}</span>
+                </label>
+              ))}
+            </div>
+            <div style={{ padding: '12px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-purple)', marginBottom: '6px' }}>Funciones de IA Habilitadas</div>
+              {[
+                { key: 'executiveChat', label: 'Consultas ejecutivas sobre inventario/caja' },
+                { key: 'paymentAnalysis', label: 'Análisis de cobranza y cartera vencida' },
+                { key: 'contractClauses', label: 'Borrador de cláusulas contractuales' },
+                { key: 'collectionSummary', label: 'Resúmenes de seguimiento CRM' }
+              ].map(f => (
+                <label key={f.key} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', marginBottom: '4px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={aiCfg.enabledFeatures?.[f.key] !== false}
+                    onChange={e => setAiCfg({ ...aiCfg, enabledFeatures: { ...(aiCfg.enabledFeatures || {}), [f.key]: e.target.checked } })}
+                  />
+                  <span>{f.label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {aiTestResult && (
+            <div style={{
+              padding: '10px 14px',
+              borderRadius: '10px',
+              backgroundColor: aiTestResult.ok ? 'rgba(0,255,127,0.1)' : 'rgba(244,63,94,0.12)',
+              border: `1px solid ${aiTestResult.ok ? 'var(--accent-green)' : 'var(--accent-rose)'}`,
+              fontSize: '12px',
+              fontWeight: 700
+            }}>
+              {aiTestResult.message}
+            </div>
+          )}
+
+          <div className="ar-toolbar">
+            <button type="submit" className="ar-btn ar-btn-primary">
+              <CheckIcon size={15} /> Guardar Configuración IA y Terminal
+            </button>
+            <button type="button" disabled={testingAi} onClick={handleTestAiConnection} className="ar-btn ar-btn-outline-cyan">
+              {testingAi && <ActionSpinner size={14} />}
+              {testingAi ? 'Probando conexión...' : 'Probar Conexión API'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {activeTab === 'email' && isAdminOrSuper && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <form onSubmit={handleSaveMailConfig} className="ar-card" style={{ padding: '22px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <div>
+                <h3 style={{ fontSize: '17px', fontWeight: 800, margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <MailIcon size={20} color="var(--accent-cyan)" /> Correo Institucional (Exclusivo SUPERADMIN y ADMINISTRADOR)
+                </h3>
+                <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '4px 0 0 0' }}>
+                  Vincula tu correo corporativo SMTP para enviar recibos de Caja, cotizaciones PDF, contratos, estados de cuenta y alertas de vencimiento.
+                </p>
+              </div>
+              <span style={{
+                padding: '5px 12px',
+                borderRadius: '999px',
+                fontSize: '11px',
+                fontWeight: 900,
+                backgroundColor: mailCfg.status === 'ACTIVO' ? 'rgba(0,255,127,0.14)' : mailCfg.status === 'ERROR' ? 'rgba(244,63,94,0.16)' : 'rgba(245,158,11,0.16)',
+                color: mailCfg.status === 'ACTIVO' ? 'var(--accent-green)' : mailCfg.status === 'ERROR' ? 'var(--accent-rose)' : 'var(--accent-amber)',
+                border: `1px solid ${mailCfg.status === 'ACTIVO' ? 'var(--accent-green)' : mailCfg.status === 'ERROR' ? 'var(--accent-rose)' : 'var(--accent-amber)'}`
+              }}>
+                ESTATUS: {mailCfg.status || 'SIN_CONFIGURAR'}
+              </span>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Correo Institucional Remitente</label>
+                <input type="email" required className="ar-input" style={{ width: '100%' }} placeholder="cobranza@tudominio.com" value={mailCfg.fromEmail} onChange={e => setMailCfg({ ...mailCfg, fromEmail: e.target.value })} />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Nombre Visible del Remitente</label>
+                <input className="ar-input" style={{ width: '100%' }} placeholder="AR CONTROL LOTES" value={mailCfg.fromName} onChange={e => setMailCfg({ ...mailCfg, fromName: e.target.value })} />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Reply-To (Responder a)</label>
+                <input type="email" className="ar-input" style={{ width: '100%' }} placeholder="atencion@tudominio.com" value={mailCfg.replyTo} onChange={e => setMailCfg({ ...mailCfg, replyTo: e.target.value })} />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Servidor SMTP</label>
+                <input required className="ar-input" style={{ width: '100%' }} placeholder="smtp.tudominio.com" value={mailCfg.smtpHost} onChange={e => setMailCfg({ ...mailCfg, smtpHost: e.target.value })} />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Puerto SMTP y Cifrado</label>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <input className="ar-input tabular-nums" style={{ width: '45%' }} value={mailCfg.smtpPort} onChange={e => setMailCfg({ ...mailCfg, smtpPort: e.target.value })} placeholder="587" />
+                  <select className="ar-input" style={{ width: '55%' }} value={mailCfg.encryption} onChange={e => setMailCfg({ ...mailCfg, encryption: e.target.value })}>
+                    <option value="TLS">TLS</option>
+                    <option value="SSL">SSL</option>
+                    <option value="STARTTLS">STARTTLS</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Usuario de Autenticación SMTP</label>
+                <input required className="ar-input" style={{ width: '100%' }} placeholder="usuario@tudominio.com" value={mailCfg.username} onChange={e => setMailCfg({ ...mailCfg, username: e.target.value })} />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                  Contraseña / Token de Aplicación {mailCfg.passwordMasked ? `(${mailCfg.passwordMasked})` : ''}
+                </label>
+                <input type="password" className="ar-input" style={{ width: '100%' }} placeholder="Contraseña SMTP o App Token" value={mailCfg.passwordValue || ''} onChange={e => setMailCfg({ ...mailCfg, passwordValue: e.target.value })} />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Servidor IMAP (Opcional) + Puerto</label>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <input className="ar-input" style={{ width: '65%' }} placeholder="imap.tudominio.com" value={mailCfg.imapHost} onChange={e => setMailCfg({ ...mailCfg, imapHost: e.target.value })} />
+                  <input className="ar-input tabular-nums" style={{ width: '35%' }} placeholder="993" value={mailCfg.imapPort} onChange={e => setMailCfg({ ...mailCfg, imapPort: e.target.value })} />
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Endpoint Seguro de Envío SMTP/API (Opcional)</label>
+              <input className="ar-input" style={{ width: '100%' }} placeholder="https://.../send-email (usa servicio de correo en nube si está disponible)" value={mailCfg.relayEndpoint || ''} onChange={e => setMailCfg({ ...mailCfg, relayEndpoint: e.target.value })} />
+            </div>
+
+            <div>
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Firma Corporativa HTML (con logotipo empresarial)</label>
+              <textarea rows={3} className="ar-input" style={{ width: '100%', fontFamily: 'var(--font-mono)', fontSize: '12px' }} value={mailCfg.signatureHtml || ''} onChange={e => setMailCfg({ ...mailCfg, signatureHtml: e.target.value })} />
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '12px', marginTop: '6px', cursor: 'pointer' }}>
+                <input type="checkbox" checked={mailCfg.includeLogoInSignature !== false} onChange={e => setMailCfg({ ...mailCfg, includeLogoInSignature: e.target.checked })} />
+                Incluir logotipo oficial de AR CONTROL LOTES en la firma de correos salientes
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+              <input type="email" className="ar-input" placeholder="Correo destinatario de prueba" value={testRecipient} onChange={e => setTestRecipient(e.target.value)} style={{ flex: '1 1 220px' }} />
+              <button type="submit" className="ar-btn ar-btn-primary">
+                <CheckIcon size={15} /> Guardar Configuración
+              </button>
+              <button type="button" disabled={testingMail} onClick={handleTestMailConnection} className="ar-btn ar-btn-outline-green">
+                {testingMail && <ActionSpinner size={14} />}
+                {testingMail ? 'Probando...' : 'Probar conexión y enviar correo de prueba'}
+              </button>
+            </div>
+
+            {mailTestResult && (
+              <div style={{
+                padding: '10px 14px',
+                borderRadius: '10px',
+                backgroundColor: mailTestResult.ok ? 'rgba(0,255,127,0.1)' : 'rgba(244,63,94,0.12)',
+                border: `1px solid ${mailTestResult.ok ? 'var(--accent-green)' : 'var(--accent-rose)'}`,
+                fontSize: '12px',
+                fontWeight: 700
+              }}>
+                {mailTestResult.message}
+              </div>
+            )}
+          </form>
+
+          <div className="ar-card" style={{ padding: '18px' }}>
+            <h4 style={{ fontSize: '14px', fontWeight: 800, margin: '0 0 10px 0' }}>Bitácora de Correos Enviados / Preparados ({mailOutbox.length})</h4>
+            {mailOutbox.length === 0 ? (
+              <div style={{ fontSize: '12.5px', color: 'var(--text-muted)' }}>Aún no se han despachado correos desde Caja, Cotizaciones o Contratos.</div>
+            ) : (
+              <div className="ar-table-scroll">
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                  <thead>
+                    <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+                      <th style={{ padding: '6px' }}>Fecha</th>
+                      <th style={{ padding: '6px' }}>Para</th>
+                      <th style={{ padding: '6px' }}>Asunto</th>
+                      <th style={{ padding: '6px' }}>Documento</th>
+                      <th style={{ padding: '6px' }}>Estatus</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {mailOutbox.slice(0, 15).map(m => (
+                      <tr key={m.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                        <td style={{ padding: '6px' }}>{(m.created_at || '').replace('T', ' ').slice(0, 16)}</td>
+                        <td style={{ padding: '6px', fontWeight: 700 }}>{m.to}</td>
+                        <td style={{ padding: '6px' }}>{m.subject}</td>
+                        <td style={{ padding: '6px' }}>{m.docType} {m.folio}</td>
+                        <td style={{ padding: '6px', color: m.status === 'ENVIADO_SMTP' ? 'var(--accent-green)' : 'var(--accent-cyan)', fontWeight: 700 }}>{m.status}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

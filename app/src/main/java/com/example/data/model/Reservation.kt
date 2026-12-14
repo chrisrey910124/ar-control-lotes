@@ -36,7 +36,7 @@ data class Reservation(
     val clientId: Long,
     val clientName: String,
     val clientPhone: String = "",
-    val advisorName: String = "ChrisRey91",
+    val advisorName: String = "",
     val depositAmount: Double,
     val minRequiredDeposit: Double = 10000.0,
     val paymentMethod: String = "TRANSFERENCIA", // TRANSFERENCIA, EFECTIVO, TARJETA, CHEQUE

@@ -101,11 +101,11 @@ html, body {
   background: var(--accent-cyan);
 }
 
-/* Executive Surface & Card Classes */
+/* Executive Surface & Card Classes (One UI Section Delimitation) */
 .ar-card {
   background-color: var(--bg-card);
   border: 1px solid var(--border-subtle);
-  border-radius: 16px;
+  border-radius: 20px;
   box-shadow: var(--shadow-card);
   min-width: 0;
   transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
@@ -115,13 +115,27 @@ html, body {
   border-color: var(--border-glow);
 }
 
+.ar-section-panel {
+  border: 1px solid var(--border-subtle);
+  border-radius: 22px;
+  background-color: var(--bg-surface);
+  padding: 16px;
+}
+
+.ar-section-divider {
+  height: 1px;
+  width: 100%;
+  background: linear-gradient(90deg, transparent, var(--border-glow), transparent);
+  margin: 12px 0;
+}
+
 .ar-input {
   background-color: var(--bg-input);
   border: 1px solid var(--border-subtle);
   color: var(--text-main);
-  border-radius: 10px;
+  border-radius: 14px;
   padding: 10px 14px;
-  min-height: 40px;
+  min-height: 44px;
   font-size: 13px;
   outline: none;
   max-width: 100%;
@@ -133,29 +147,52 @@ html, body {
   box-shadow: 0 0 0 3px var(--border-glow);
 }
 
-/* Standardized Button Ergonomics, Hierarchy & Microinteractions */
+/* Standardized One UI / Samsung Button Ergonomics, Hierarchy & Validation Feedback */
 .ar-toolbar {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
   align-items: center;
+}
+
+@keyframes arValidationPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(0, 255, 127, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 10px rgba(0, 255, 127, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(0, 255, 127, 0);
+  }
+}
+
+@keyframes arOneUiModalEnter {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 .ar-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  min-height: 40px;
-  padding: 8px 15px;
-  border-radius: 10px;
+  gap: 8px;
+  min-height: 44px;
+  padding: 9px 18px;
+  border-radius: 18px;
   font-size: 13px;
   font-weight: 700;
   line-height: 1.2;
   white-space: nowrap;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: transform 150ms ease-out, opacity 150ms ease-out, background-color 150ms ease-out, border-color 150ms ease-out, box-shadow 150ms ease-out, color 150ms ease-out;
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease-out, background-color 150ms ease-out, border-color 150ms ease-out, box-shadow 180ms ease-out, color 150ms ease-out;
   text-decoration: none;
   flex-shrink: 0;
   user-select: none;
@@ -169,7 +206,7 @@ html, body {
 
 .ar-btn:active:not(:disabled),
 .ar-nav-btn:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.96);
 }
 
 .ar-btn:disabled {
@@ -178,11 +215,15 @@ html, body {
   transform: none;
 }
 
+.ar-btn-validated {
+  animation: arValidationPulse 750ms ease-out;
+}
+
 .ar-btn-sm {
-  min-height: 34px;
-  padding: 6px 12px;
+  min-height: 36px;
+  padding: 6px 13px;
   font-size: 12px;
-  border-radius: 8px;
+  border-radius: 14px;
 }
 
 /* Primary & Commercial / Financial Action Buttons */
@@ -360,21 +401,37 @@ html, body {
   position: fixed;
   inset: 0;
   background-color: rgba(3, 7, 18, 0.82);
-  backdrop-filter: blur(6px);
-  WebkitBackdropFilter: blur(6px);
+  backdrop-filter: blur(8px);
+  WebkitBackdropFilter: blur(8px);
   z-index: 10000;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 16px 16px max(72px, calc(env(safe-area-inset-bottom) + 64px)) 16px;
   overflow-y: auto;
 }
 
 .ar-modal-panel {
   width: 100%;
-  max-height: 90vh;
-  max-height: 90dvh;
+  max-height: calc(100dvh - 96px);
   overflow-y: auto;
+  border-radius: 24px;
+  animation: arOneUiModalEnter 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ar-app-main {
+  padding-bottom: max(76px, calc(env(safe-area-inset-bottom) + 68px));
+}
+
+.ar-ambient-bg {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
 }
 
 .neon-glow-cyan {
@@ -520,14 +577,20 @@ html, body {
 }
 
 .ar-pill-footer-wrap {
-  margin-top: auto;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 9500;
   width: 100%;
-  padding: 8px 16px max(8px, env(safe-area-inset-bottom)) 16px;
+  padding: 6px 16px max(8px, env(safe-area-inset-bottom)) 16px;
   display: flex;
   justify-content: center;
+  pointer-events: none;
 }
 
 .ar-pill-footer {
+  pointer-events: auto;
   position: relative;
   overflow: hidden;
   width: 100%;

@@ -1,23 +1,25 @@
 import React, { useState } from 'react';
-import { SparklesIcon, XIcon, DownloadIcon, CheckIcon, ShieldLockIcon } from './Icons';
+import { SparklesIcon, XIcon } from './Icons';
 import { ErpService } from '../lib/erpService';
 import { ActionSpinner } from './UIPrimitives';
 
 export function DeveloperReportModal({ isOpen, onClose, user, connectionStatus, companySettings, onToast }) {
   const [adminNote, setAdminNote] = useState('');
   const [sending, setSending] = useState(false);
-  const [lastError, setLastError] = useState(() => {
+  const [lastError] = useState(() => {
     try { return sessionStorage.getItem('ar_last_error_log') || 'Ninguno registrado en esta sesión.'; } catch { return 'Ninguno'; }
   });
 
   if (!isOpen) return null;
 
+  const deviceCtx = ErpService.getDeviceContext();
   const deviceInfo = {
     platform: typeof navigator !== 'undefined' && /Mobi|Android/i.test(navigator.userAgent) ? 'Android / Móvil' : 'Escritorio / Web',
-    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'Desconocido',
+    deviceName: deviceCtx.device_name,
+    deviceId: deviceCtx.device_mac_or_id,
     resolution: typeof window !== 'undefined' ? `${window.innerWidth}x${window.innerHeight}` : 'Desconocida',
     orientation: typeof window !== 'undefined' && window.innerHeight > window.innerWidth ? 'Vertical (Portrait)' : 'Horizontal (Landscape)',
-    connection: connectionStatus?.online ? `Conectado a Supabase (${connectionStatus.mode})` : 'Modo Respaldo Local (Offline)',
+    connection: connectionStatus?.online ? `Conexión Nube Activa (${connectionStatus.mode})` : 'Modo Respaldo Local (Offline)',
     user: user ? `${user.name} (${user.role} - ${user.email})` : 'No autenticado'
   };
 
@@ -27,6 +29,8 @@ Fecha/Hora: ${new Date().toISOString()}
 Empresa: ${companySettings?.name || 'AR CONTROL INTELIGENTE'}
 
 [ESTADO TÉCNICO DEL DISPOSITIVO]
+• Terminal / Nombre: ${deviceInfo.deviceName}
+• Identificador de Terminal: ${deviceInfo.deviceId}
 • Plataforma: ${deviceInfo.platform}
 • Resolución: ${deviceInfo.resolution}
 • Orientación: ${deviceInfo.orientation}
@@ -73,27 +77,14 @@ ${adminNote.trim() || 'Sin observaciones adicionales.'}
   return (
     <div
       onClick={onClose}
-      className="no-print"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        backgroundColor: 'rgba(3, 7, 18, 0.78)',
-        backdropFilter: 'blur(8px)',
-        zIndex: 2500,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '16px'
-      }}
+      className="no-print ar-modal-backdrop"
+      style={{ zIndex: 10200 }}
     >
       <div
         onClick={e => e.stopPropagation()}
-        className="ar-card"
+        className="ar-card ar-modal-panel"
         style={{
-          width: '680px',
-          maxWidth: '96vw',
-          maxHeight: '90vh',
-          overflowY: 'auto',
+          maxWidth: '680px',
           padding: '24px',
           display: 'flex',
           flexDirection: 'column',
@@ -107,25 +98,25 @@ ${adminNote.trim() || 'Sin observaciones adicionales.'}
             </div>
             <h2 style={{ fontSize: '18px', fontWeight: 800, margin: '2px 0 0 0' }}>Enviar Reporte al Desarrollador</h2>
           </div>
-          <button onClick={onClose} className="ar-btn ar-btn-sm ar-btn-secondary" style={{ width: '36px', padding: 0 }}>
+          <button type="button" onClick={onClose} aria-label="Cerrar reporte" className="ar-btn ar-btn-sm ar-btn-secondary" style={{ width: '36px', padding: 0 }}>
             <XIcon size={18} />
           </button>
         </div>
 
         <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-          Este asistente recopila de forma automática la telemetría real del dispositivo, estado de conexión Supabase, credenciales de rol y último error capturado para enviarlo directamente a ingeniería.
+          Este asistente recopila la telemetría real del dispositivo ({deviceInfo.deviceName} · {deviceInfo.deviceId}), estado de sincronización, usuario y último error capturado para enviarlo a <strong>chrisrey910124@gmail.com</strong>.
         </div>
 
         <div style={{
           backgroundColor: 'var(--bg-input)',
           border: '1px solid var(--border-subtle)',
-          borderRadius: '10px',
+          borderRadius: '14px',
           padding: '14px',
-          fontFamily: 'monospace',
-          fontSize: '12px',
+          fontFamily: 'var(--font-mono)',
+          fontSize: '11.5px',
           color: 'var(--text-main)',
           whiteSpace: 'pre-wrap',
-          maxHeight: '180px',
+          maxHeight: '190px',
           overflowY: 'auto'
         }}>
           {reportText}
@@ -143,13 +134,13 @@ ${adminNote.trim() || 'Sin observaciones adicionales.'}
           />
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)' }}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', flexWrap: 'wrap', paddingTop: '8px', borderTop: '1px solid var(--border-subtle)' }}>
           <button type="button" onClick={handleCopyClipboard} className="ar-btn ar-btn-secondary">
             Copiar Reporte
           </button>
           <button type="button" disabled={sending} onClick={handleSendEmail} className="ar-btn ar-btn-primary">
             {sending ? <ActionSpinner /> : <SparklesIcon size={16} />}
-            {sending ? 'Preparando...' : 'Enviar Correo al Desarrollador'}
+            {sending ? 'Preparando...' : 'Enviar Correo a chrisrey910124@gmail.com'}
           </button>
         </div>
       </div>

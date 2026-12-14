@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { XIcon, PrinterIcon, PenToolIcon, DownloadIcon, ShareIcon, CheckCircleIcon } from './Icons';
+import { XIcon, PrinterIcon, PenToolIcon, DownloadIcon, ShareIcon, CheckCircleIcon, MailIcon } from './Icons';
 import { ActionSpinner } from './UIPrimitives';
 import { ErpService } from '../lib/erpService';
 import { SignaturePadModal } from './SignaturePadModal';
@@ -25,6 +25,9 @@ export function DocumentOutputCenterModal({
   const [showSignPad, setShowSignPad] = useState(false);
   const [savingNotes, setSavingNotes] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [showEmailForm, setShowEmailForm] = useState(false);
+  const [recipientEmail, setRecipientEmail] = useState('');
+  const [sendingEmail, setSendingEmail] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -66,6 +69,39 @@ export function DocumentOutputCenterModal({
       }
     } finally {
       setExportingPdf(false);
+    }
+  };
+
+  const handleSendEmail = async (e) => {
+    e.preventDefault();
+    if (!recipientEmail.trim() || sendingEmail) return;
+    setSendingEmail(true);
+    try {
+      const res = await ErpService.sendInstitutionalEmail({
+        to: recipientEmail.trim(),
+        subject: `${title} (${folio}) — AR CONTROL LOTES`,
+        textBody: `Estimado cliente/equipo,\n\nSe adjunta el documento oficial "${title}" con folio ${folio}.\n${notes ? `\nObservaciones: ${notes}` : ''}\n\nAtentamente,\nAR CONTROL LOTES`,
+        attachmentName: pdfFileName,
+        docType,
+        folio,
+        user
+      });
+      if (!res.success) {
+        onToast && onToast(res.error || 'No se pudo enviar el correo.', 'error');
+        return;
+      }
+      if (res.deliveryStatus === 'LISTO_CORREO_LOCAL' && res.mailtoUrl) {
+        window.open(res.mailtoUrl, '_blank');
+      }
+      setShowEmailForm(false);
+      onToast && onToast(
+        res.deliveryStatus === 'ENVIADO_SMTP'
+          ? `✅ Documento enviado por correo institucional a ${recipientEmail}.`
+          : `✅ Correo registrado en bitácora para ${recipientEmail}.`,
+        'success'
+      );
+    } finally {
+      setSendingEmail(false);
     }
   };
 
@@ -221,8 +257,29 @@ export function DocumentOutputCenterModal({
                 </button>
               </>
             )}
+            <button type="button" onClick={() => setShowEmailForm(v => !v)} className="ar-btn ar-btn-outline-purple">
+              <MailIcon size={15} /> Enviar por Correo
+            </button>
           </div>
         </div>
+
+        {showEmailForm && (
+          <form onSubmit={handleSendEmail} className="no-print" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', padding: '10px 12px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--accent-purple)' }}>
+            <input
+              type="email"
+              required
+              className="ar-input"
+              placeholder="Correo destinatario (cliente o equipo)"
+              value={recipientEmail}
+              onChange={e => setRecipientEmail(e.target.value)}
+              style={{ flex: '1 1 220px' }}
+            />
+            <button type="submit" disabled={sendingEmail} className="ar-btn ar-btn-sm ar-btn-purple">
+              {sendingEmail ? <ActionSpinner size={12} /> : <MailIcon size={14} />}
+              {sendingEmail ? 'Enviando...' : 'Despachar Correo'}
+            </button>
+          </form>
+        )}
       </div>
 
       <SignaturePadModal

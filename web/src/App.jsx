@@ -13,15 +13,30 @@ import { Footer } from './components/Footer';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { ReceiptModal } from './components/ReceiptModal';
 import { FloatingMenu } from './components/FloatingMenu';
+import { DeveloperReportModal } from './components/DeveloperReportModal';
 import { UsageAnalytics } from './pages/UsageAnalytics';
+import { PwaInstallModal } from './components/PwaInstallModal';
+import { usePwaInstall } from './lib/pwaInstall';
 import { DataService } from './lib/supabaseClient';
 import { ErpService } from './lib/erpService';
-import { canPerformAction, MODULES, normalizeRoleCode, ROLES } from './lib/permissions';
+import {
+  canPerformAction,
+  canPreviewRoles,
+  canSelectProjects,
+  filterRecordsByProjectScope,
+  hasGerenteScope,
+  isAdminOrSuper,
+  MODULES,
+  normalizeRoleCode,
+  resolveEffectiveProjectScope,
+  ROLES
+} from './lib/permissions';
 import {
   BuildingIcon, MapIcon, UsersIcon, DollarIcon, LogOutIcon, SparklesIcon,
   ShieldLockIcon, SearchIcon, SunIcon, MoonIcon, MenuIcon, ChevronLeftIcon,
   ChevronRightIcon, FileTextIcon, LayersIcon, SettingsIcon, ReceiptIcon,
-  BarChartIcon, MessageCircleIcon, HardHatIcon, XIcon
+  BarChartIcon, MessageCircleIcon, HardHatIcon, XIcon, EyeIcon,
+  CloudIcon, CloudCheckIcon, DownloadAppIcon, CompassIcon
 } from './components/Icons';
 
 const DEFAULT_COMPANY_SETTINGS = {
@@ -31,19 +46,19 @@ const DEFAULT_COMPANY_SETTINGS = {
   fiscalAddress: 'Carretera Nacional Km 42, Monterrey, Nuevo León',
   slogan: 'Control Inmobiliario Inteligente y Trazabilidad Financiera',
   useOfficialLogo: true,
-  logoUrl: '/assets/aistudio/app_logo_action_3fb2cecf.png',
-  bankAccounts: 'BBVA Bancomer: 0123456789 | CLABE: 012180001234567890',
+  logoUrl: '/app_logo_action.png',
+  bankAccounts: '',
   receiptDefaultFormat: 'a4',
   folioPrefix: 'REC-',
-  nextFolioNumber: 1025,
+  nextFolioNumber: 1,
   paymentLegend: 'Este comprobante acredita el abono aplicado a su estado de cuenta inmobiliario.',
   cancellationLegend: 'Cancelación sujeta a autorización administrativa y conservación de historial.',
   showLogoOnReceipts: true,
   uiDensity: 'comfortable',
   defaultLotsView: 'map',
   ambientBackgroundEnabled: true,
-  ambientBackgroundLogo: '/assets/aistudio/app_logo_action_3fb2cecf.png',
-  ambientBackgroundIntensity: 0.05
+  ambientBackgroundLogo: '/app_logo_action.png',
+  ambientBackgroundIntensity: 0.055
 };
 
 const NAV_GROUPS = [
@@ -52,6 +67,7 @@ const NAV_GROUPS = [
     items: [
       { id: 'dashboard', label: 'Dashboard', moduleCode: MODULES.DASHBOARD, icon: BarChartIcon, accent: 'var(--accent-cyan)' },
       { id: 'projects', label: 'Desarrollos', moduleCode: MODULES.COMPANY_PROJECTS, icon: BuildingIcon, accent: 'var(--accent-cyan)' },
+      { id: 'blueprints', label: 'Planos CAD / PDF', moduleCode: MODULES.BLUEPRINTS || MODULES.COMPANY_PROJECTS, adminOnly: true, icon: CompassIcon, accent: 'var(--accent-purple)' },
       { id: 'map', label: 'Lotificación', moduleCode: MODULES.STAGES_BLOCKS_MAP, icon: MapIcon, accent: 'var(--accent-cyan)' },
       { id: 'lots', label: 'Inventario', moduleCode: MODULES.LOTS_INVENTORY, icon: LayersIcon, accent: 'var(--accent-green)' }
     ]
@@ -85,13 +101,14 @@ const NAV_GROUPS = [
       { id: 'documents', label: 'Documentos', moduleCode: MODULES.DOCUMENTS, icon: FileTextIcon, accent: 'var(--accent-cyan)' },
       { id: 'reports', label: 'Reportes', moduleCode: MODULES.REPORTS, icon: BarChartIcon, accent: 'var(--accent-purple)' },
       { id: 'marketing', label: 'Marketing', moduleCode: MODULES.CATALOGS, icon: SparklesIcon, accent: 'var(--accent-purple)' },
-      { id: 'chat', label: 'Chat Equipo', moduleCode: MODULES.AGENDA_ALERTS, icon: MessageCircleIcon, accent: 'var(--accent-green)' },
+      { id: 'chat', label: 'Espacio y Chat', moduleCode: MODULES.AGENDA_ALERTS, icon: MessageCircleIcon, accent: 'var(--accent-green)' },
       { id: 'ai', label: 'Asistente IA', moduleCode: MODULES.AI_ASSISTANT, icon: SparklesIcon, accent: 'var(--accent-purple)' }
     ]
   },
   {
     group: 'Administración',
     items: [
+      { id: 'usage', label: 'Uso de Funciones', moduleCode: MODULES.USAGE_ANALYTICS || MODULES.DASHBOARD, icon: BarChartIcon, accent: 'var(--accent-cyan)' },
       { id: 'users_permissions', label: 'Usuarios y Permisos', moduleCode: MODULES.USERS_ROLES_SECURITY, icon: ShieldLockIcon, accent: 'var(--accent-purple)' },
       { id: 'audit', label: 'Log / Auditoría', moduleCode: MODULES.USERS_ROLES_SECURITY, adminOnly: true, icon: ShieldLockIcon, accent: 'var(--accent-cyan)' },
       { id: 'settings', label: 'Configuración', moduleCode: MODULES.SYSTEM_SETTINGS, icon: SettingsIcon, accent: 'var(--accent-cyan)' }
@@ -111,6 +128,7 @@ export default function App() {
     } catch { return null; }
   });
 
+  const [previewRole, setPreviewRole] = useState(null);
   const [currentView, setCurrentView] = useState(() => {
     try { return sessionStorage.getItem('ar_active_view') || 'dashboard'; } catch { return 'dashboard'; }
   });
@@ -125,22 +143,50 @@ export default function App() {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [activeReceiptData, setActiveReceiptData] = useState(null);
+  const [showDevReportModal, setShowDevReportModal] = useState(false);
 
   const [projects, setProjects] = useState([]);
   const [currentProject, setCurrentProject] = useState(() => {
-    try { return localStorage.getItem('ar_active_project') || 'Residencial Campestre Los Encinos'; } catch { return 'Residencial Campestre Los Encinos'; }
+    try { return localStorage.getItem('ar_active_project') || ''; } catch { return ''; }
   });
   const [lots, setLots] = useState([]);
   const [clients, setClients] = useState([]);
-  const [connectionStatus, setConnectionStatus] = useState({ online: navigator.onLine, mode: 'synced' });
+  const [connectionStatus, setConnectionStatus] = useState({ online: navigator.onLine && !ErpService.getManualOfflineMode(), mode: ErpService.getManualOfflineMode() ? 'offline' : 'synced' });
+  const [manualOffline, setManualOffline] = useState(() => ErpService.getManualOfflineMode());
+  const [pendingSyncCount, setPendingSyncCount] = useState(() => ErpService.getPendingSyncCount());
+  const [syncingCloud, setSyncingCloud] = useState(false);
+  const [showInstallModal, setShowInstallModal] = useState(false);
+  const pwa = usePwaInstall();
+
   const [companySettings, setCompanySettings] = useState(() => {
     try {
       const saved = localStorage.getItem('ar_company_settings');
-      return saved ? { ...DEFAULT_COMPANY_SETTINGS, ...JSON.parse(saved) } : DEFAULT_COMPANY_SETTINGS;
+      if (!saved) return DEFAULT_COMPANY_SETTINGS;
+      const parsed = JSON.parse(saved);
+      const fixLogo = (u) => (!u || String(u).includes('app_logo_action_3fb2cecf')) ? '/app_logo_action.png' : u;
+      return {
+        ...DEFAULT_COMPANY_SETTINGS,
+        ...parsed,
+        logoUrl: fixLogo(parsed.logoUrl),
+        ambientBackgroundLogo: fixLogo(parsed.ambientBackgroundLogo)
+      };
     } catch {
       return DEFAULT_COMPANY_SETTINGS;
     }
   });
+
+  const effectiveUser = useMemo(() => {
+    if (!currentUser) return null;
+    if (previewRole && canPreviewRoles(currentUser)) {
+      return {
+        ...currentUser,
+        role: previewRole,
+        _isPreview: true,
+        _realRole: normalizeRoleCode(currentUser.role)
+      };
+    }
+    return currentUser;
+  }, [currentUser, previewRole]);
 
   useEffect(() => {
     const theme = isDarkMode ? 'dark' : 'light';
@@ -159,7 +205,7 @@ export default function App() {
   }, [currentView]);
 
   useEffect(() => {
-    try { localStorage.setItem('ar_active_project', currentProject); } catch { /* ignore */ }
+    try { localStorage.setItem('ar_active_project', currentProject || ''); } catch { /* ignore */ }
   }, [currentProject]);
 
   useEffect(() => {
@@ -182,26 +228,40 @@ export default function App() {
 
   useEffect(() => {
     const verifyConnection = async () => {
+      if (ErpService.getManualOfflineMode()) {
+        setConnectionStatus({ online: false, mode: 'offline' });
+        setPendingSyncCount(ErpService.getPendingSyncCount());
+        return;
+      }
       const status = await DataService.checkSupabaseHealth();
       setConnectionStatus(status);
+      setPendingSyncCount(ErpService.getPendingSyncCount());
     };
     verifyConnection();
 
-    const handleOnline = () => {
-      verifyConnection();
-      showToast('Conexión restablecida. Sincronizando con Supabase.', 'success');
+    const handleOnline = async () => {
+      if (!ErpService.getManualOfflineMode()) {
+        await ErpService.syncPendingOperations();
+        verifyConnection();
+        showToast('Conexión restablecida. Sincronizando con la Nube.', 'success');
+      }
     };
     const handleOffline = () => {
       setConnectionStatus({ online: false, mode: 'offline' });
       showToast('Sin conexión a internet. Operando en modo respaldo local.', 'error');
     };
+    const handleQueueUpdate = () => {
+      setPendingSyncCount(ErpService.getPendingSyncCount());
+    };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
-    const interval = setInterval(verifyConnection, 45000);
+    window.addEventListener('ar_sync_queue_updated', handleQueueUpdate);
+    const interval = setInterval(verifyConnection, 30000);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('ar_sync_queue_updated', handleQueueUpdate);
       clearInterval(interval);
     };
   }, []);
@@ -213,19 +273,76 @@ export default function App() {
         DataService.getLots(),
         DataService.getClients()
       ]);
-      setProjects(projData);
-      if (projData.length > 0 && !projData.some(p => p.name === currentProject)) {
-        setCurrentProject(projData[0].name);
+      const validProjects = Array.isArray(projData) ? projData : [];
+      setProjects(validProjects);
+      const resolvedScope = resolveEffectiveProjectScope(effectiveUser, validProjects, currentProject);
+      if (resolvedScope !== currentProject) {
+        setCurrentProject(resolvedScope);
       }
-      setLots(lotsData);
-      setClients(clientsData);
+      setLots(Array.isArray(lotsData) ? lotsData : []);
+      setClients(Array.isArray(clientsData) ? clientsData : []);
     };
     loadShared();
-  }, [currentView]);
+  }, [currentView, currentUser, previewRole]);
 
   const showToast = (message, type = 'info') => {
     setNotification({ message, type });
     setTimeout(() => setNotification(null), 3800);
+  };
+
+  const handleToggleOfflineMode = async () => {
+    const nextOffline = !manualOffline;
+    ErpService.setManualOfflineMode(nextOffline);
+    setManualOffline(nextOffline);
+    if (!nextOffline) {
+      if (!navigator.onLine) {
+        setConnectionStatus({ online: false, mode: 'offline' });
+        showToast('Tu dispositivo no tiene red física en este momento. Se sincronizará al detectar señal.', 'info');
+        return;
+      }
+      setSyncingCloud(true);
+      try {
+        await ErpService.syncPendingOperations();
+        const status = await DataService.checkSupabaseHealth();
+        setConnectionStatus(status);
+        setPendingSyncCount(ErpService.getPendingSyncCount());
+        showToast('Modo En Línea activado. Nube sincronizada.', 'success');
+      } finally {
+        setSyncingCloud(false);
+      }
+    } else {
+      setConnectionStatus({ online: false, mode: 'offline' });
+      showToast('Modo Offline activado. Los cambios se respaldarán localmente.', 'info');
+    }
+  };
+
+  const handleCloudBackupSync = async () => {
+    if (manualOffline || !navigator.onLine) {
+      showToast('Activa el modo Online y verifica tu internet para sincronizar con la Nube.', 'error');
+      return;
+    }
+    setSyncingCloud(true);
+    try {
+      await ErpService.syncPendingOperations();
+      await ErpService.createCloudBackupSnapshot(effectiveUser);
+      const status = await DataService.checkSupabaseHealth();
+      setConnectionStatus(status);
+      setPendingSyncCount(ErpService.getPendingSyncCount());
+      showToast('Respaldo en la Nube verificado y sincronizado correctamente.', 'success');
+    } finally {
+      setSyncingCloud(false);
+    }
+  };
+
+  const handleTriggerPwaInstall = async () => {
+    if (pwa.canNativePrompt) {
+      const res = await pwa.promptInstall();
+      if (res?.outcome === 'accepted') {
+        showToast('AR CONTROL LOTES instalada como aplicación.', 'success');
+        return;
+      }
+    }
+    setShowInstallModal(true);
   };
 
   const handleIntroFinished = () => {
@@ -235,13 +352,14 @@ export default function App() {
 
   const handleLoginSuccess = (user, source) => {
     setCurrentUser(user);
+    setPreviewRole(null);
     setCurrentView('dashboard');
     try { localStorage.setItem('ar_control_user', JSON.stringify(user)); } catch { /* ignore */ }
     ErpService.logAuditAction({
       user,
       action: 'INICIO_SESION',
       module: 'Seguridad y Sesión',
-      details: `Inicio de sesión de ${user.email} (${user.role}) vía ${source === 'supabase' ? 'Supabase Auth' : 'Respaldo Local'}.`
+      details: `Inicio de sesión de ${user.email} (${user.role}) vía ${source === 'supabase' ? 'Autenticación en la Nube' : 'Respaldo Local'}.`
     });
     showToast(`Bienvenido ${user.name} (${user.role})${source === 'local' ? ' — Modo Local' : ''}`, 'success');
   };
@@ -256,6 +374,7 @@ export default function App() {
         details: `Cierre de sesión voluntario de ${prevUser.email} (${prevUser.role}).`
       });
     }
+    setPreviewRole(null);
     setCurrentUser(null);
     try { localStorage.removeItem('ar_control_user'); } catch { /* ignore */ }
   };
@@ -264,15 +383,15 @@ export default function App() {
     const allItems = NAV_GROUPS.flatMap(g => g.items);
     const targetItem = allItems.find(i => i.id === viewId);
     const modCode = moduleCodeOverride || targetItem?.moduleCode;
-    const roleCode = normalizeRoleCode(currentUser?.role);
+    const roleCode = normalizeRoleCode(effectiveUser?.role);
 
     if (targetItem?.adminOnly && roleCode !== ROLES.SUPERADMIN && roleCode !== ROLES.ADMINISTRADOR) {
       showToast('Acceso restringido: solo SUPERADMIN y ADMINISTRADOR pueden consultar el Visor de Auditoría.', 'error');
       return;
     }
 
-    if (modCode && currentUser && !canPerformAction(currentUser, modCode, 'view')) {
-      showToast(`Acceso restringido: tu rol (${roleCode}) no tiene permiso para ver este módulo.`, 'error');
+    if (modCode && effectiveUser && !canPerformAction(effectiveUser, modCode, 'view')) {
+      showToast(`Acceso restringido: el rol (${roleCode}) no tiene permiso para ver este módulo.`, 'error');
       return;
     }
 
@@ -281,29 +400,56 @@ export default function App() {
   };
 
   const visibleGroups = useMemo(() => {
-    const roleCode = normalizeRoleCode(currentUser?.role);
-    const isAdminOrSuper = roleCode === ROLES.SUPERADMIN || roleCode === ROLES.ADMINISTRADOR;
+    const roleCode = normalizeRoleCode(effectiveUser?.role);
+    const adminScope = roleCode === ROLES.SUPERADMIN || roleCode === ROLES.ADMINISTRADOR;
     return NAV_GROUPS.map(group => ({
       ...group,
       items: group.items.filter(item => {
-        if (item.adminOnly && !isAdminOrSuper) return false;
-        return canPerformAction(currentUser, item.moduleCode, 'view');
+        if (item.adminOnly && !adminScope) return false;
+        return canPerformAction(effectiveUser, item.moduleCode, 'view');
       })
     })).filter(group => group.items.length > 0);
-  }, [currentUser]);
+  }, [effectiveUser]);
 
   if (showIntro) {
-    return <Intro onFinished={handleIntroFinished} />;
+    return (
+      <Intro
+        onFinished={handleIntroFinished}
+        companySettings={companySettings}
+        connectionStatus={connectionStatus}
+      />
+    );
   }
 
   if (!currentUser) {
-    return <Login onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <Login
+        onLoginSuccess={handleLoginSuccess}
+        companySettings={companySettings}
+        connectionStatus={connectionStatus}
+      />
+    );
   }
 
-  const userRole = normalizeRoleCode(currentUser.role);
+  const realRole = normalizeRoleCode(currentUser.role);
+  const userRole = normalizeRoleCode(effectiveUser?.role);
+  const canSwitchProjects = canSelectProjects(effectiveUser);
+  const canSeeAllProjects = canSwitchProjects;
+  const visibleProjects = canSwitchProjects
+    ? projects
+    : projects.filter(p => p.name === currentProject || p.code === currentProject);
+  const scopedLots = filterRecordsByProjectScope(lots, effectiveUser, currentProject);
+  const scopedClients = filterRecordsByProjectScope(clients, effectiveUser, currentProject);
+
   const brandLogoSrc = companySettings.useOfficialLogo
-    ? '/assets/aistudio/app_logo_action_3fb2cecf.png'
-    : (companySettings.logoUrl || '/ar_control_lotes_logo.png');
+    ? '/app_logo_action.png'
+    : (companySettings.logoUrl || '/app_logo_action.png');
+
+  const ambientLogo = companySettings.ambientBackgroundLogo || brandLogoSrc;
+  const rawIntensity = Number(companySettings.ambientBackgroundIntensity);
+  const ambientOpacity = isDarkMode
+    ? Math.max(0.04, Math.min(0.08, Number.isFinite(rawIntensity) ? rawIntensity : 0.055))
+    : Math.max(0.04, Math.min(0.07, Number.isFinite(rawIntensity) ? rawIntensity : 0.05));
 
   return (
     <div style={{
@@ -312,8 +458,27 @@ export default function App() {
       color: 'var(--text-main)',
       display: 'flex',
       flexDirection: 'column',
-      minWidth: 0
+      minWidth: 0,
+      position: 'relative'
     }}>
+      {/* Fondo ambiental sutil con el logotipo configurado */}
+      {companySettings.ambientBackgroundEnabled !== false && ambientLogo && (
+        <div className="ar-ambient-bg no-print" aria-hidden="true">
+          <img
+            src={ambientLogo}
+            alt=""
+            style={{
+              width: 'min(48vw, 420px)',
+              height: 'auto',
+              objectFit: 'contain',
+              opacity: ambientOpacity,
+              filter: isDarkMode ? 'saturate(0.85) brightness(1.1)' : 'saturate(0.75) contrast(0.95)',
+              userSelect: 'none'
+            }}
+          />
+        </div>
+      )}
+
       {notification && (
         <div
           role="status"
@@ -326,7 +491,7 @@ export default function App() {
             backgroundColor: 'var(--bg-card)',
             border: `1px solid ${notification.type === 'error' ? 'var(--accent-rose)' : notification.type === 'success' ? 'var(--accent-green)' : 'var(--accent-cyan)'}`,
             boxShadow: '0 12px 32px rgba(0, 0, 0, 0.45)',
-            borderRadius: '12px',
+            borderRadius: '14px',
             padding: '12px 18px',
             color: 'var(--text-main)',
             fontSize: '13px',
@@ -356,9 +521,41 @@ export default function App() {
           padding: '8px 20px',
           fontSize: '12px',
           fontWeight: 700,
-          textAlign: 'center'
+          textAlign: 'center',
+          position: 'relative',
+          zIndex: 110
         }}>
           ⚠️ Sin conexión a internet — Trabajando con respaldo local seguro. Los cambios se sincronizarán al reconectar.
+        </div>
+      )}
+
+      {previewRole && (
+        <div className="no-print" style={{
+          backgroundColor: 'rgba(176, 38, 255, 0.16)',
+          borderBottom: '1px solid var(--accent-purple)',
+          color: 'var(--text-main)',
+          padding: '8px 18px',
+          fontSize: '12px',
+          fontWeight: 700,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: '12px',
+          flexWrap: 'wrap',
+          position: 'relative',
+          zIndex: 110
+        }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <EyeIcon size={15} color="var(--accent-purple)" />
+            Previsualizando interfaz como <strong style={{ color: 'var(--accent-purple)' }}>{previewRole}</strong> (solo vista · sesión real: {realRole})
+          </span>
+          <button
+            type="button"
+            onClick={() => setPreviewRole(null)}
+            className="ar-btn ar-btn-sm ar-btn-purple"
+          >
+            Salir de previsualización
+          </button>
         </div>
       )}
 
@@ -413,6 +610,10 @@ export default function App() {
                 <img
                   src={brandLogoSrc}
                   alt={companySettings.name || 'AR Control Lotes'}
+                  onError={(e) => {
+                    e.currentTarget.onerror = null;
+                    e.currentTarget.src = '/ar_control_lotes_logo.png';
+                  }}
                   style={{ height: '100%', width: 'auto', maxWidth: '72px', objectFit: 'contain', display: 'block' }}
                 />
               </div>
@@ -445,59 +646,154 @@ export default function App() {
               backgroundColor: 'var(--bg-input)',
               border: '1px solid var(--border-subtle)',
               padding: '6px 12px',
-              borderRadius: '10px'
+              borderRadius: '14px'
             }}
           >
             <BuildingIcon size={15} color="var(--accent-cyan)" />
             <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-muted)' }}>Proyecto:</span>
-            <select
-              value={currentProject}
-              onChange={(e) => {
-                setCurrentProject(e.target.value);
-                showToast(`Proyecto activo: ${e.target.value}`, 'info');
-              }}
-              style={{
-                backgroundColor: 'transparent',
-                border: 'none',
-                color: 'var(--accent-cyan)',
-                fontWeight: 700,
-                fontSize: '12px',
-                outline: 'none',
-                cursor: 'pointer'
-              }}
-            >
-              {(projects.length > 0 ? projects : [{ name: 'Residencial Campestre Los Encinos' }]).map(proj => (
-                <option key={proj.code || proj.name} value={proj.name} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-main)' }}>
-                  {proj.name}
-                </option>
-              ))}
-            </select>
+            {!canSwitchProjects ? (
+              <span
+                title="Proyecto asignado a tu perfil (solo SUPERADMIN/ADMINISTRADOR pueden cambiar de proyecto)"
+                style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-cyan)' }}
+              >
+                {currentProject || 'Sin proyecto asignado'}
+              </span>
+            ) : projects.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => handleNavigate('projects')}
+                style={{ background: 'none', border: 'none', color: 'var(--accent-amber)', fontWeight: 800, fontSize: '12px', cursor: 'pointer', padding: 0 }}
+              >
+                Sin desarrollos (+ Crear)
+              </button>
+            ) : (
+              <select
+                value={currentProject}
+                onChange={(e) => {
+                  setCurrentProject(e.target.value);
+                  showToast(
+                    e.target.value === '__ALL__' ? 'Vista consolidada de todos los proyectos.' : `Proyecto activo: ${e.target.value}`,
+                    'info'
+                  );
+                }}
+                style={{
+                  backgroundColor: 'transparent',
+                  border: 'none',
+                  color: 'var(--accent-cyan)',
+                  fontWeight: 700,
+                  fontSize: '12px',
+                  outline: 'none',
+                  cursor: 'pointer'
+                }}
+              >
+                {canSeeAllProjects && (
+                  <option value="__ALL__" style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-main)' }}>
+                    Todos los proyectos
+                  </option>
+                )}
+                {visibleProjects.map(proj => (
+                  <option key={proj.code || proj.name} value={proj.name} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-main)' }}>
+                    {proj.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <div
-              className="ar-desktop-sidebar"
-              title="Estado de conexión con Supabase PostgreSQL"
-              style={{
-                alignItems: 'center',
-                gap: '6px',
-                padding: '6px 12px',
-                borderRadius: '999px',
-                fontSize: '11px',
-                fontWeight: 700,
-                backgroundColor: connectionStatus.online ? 'rgba(0, 255, 127, 0.1)' : 'rgba(249, 115, 22, 0.12)',
-                border: `1px solid ${connectionStatus.online ? 'rgba(0, 255, 127, 0.35)' : 'var(--accent-orange)'}`,
-                color: connectionStatus.online ? 'var(--accent-green)' : 'var(--accent-orange)'
-              }}
-            >
-              <span style={{
-                width: '7px',
-                height: '7px',
-                borderRadius: '50%',
-                backgroundColor: connectionStatus.online ? 'var(--accent-green)' : 'var(--accent-orange)',
-                boxShadow: connectionStatus.online ? '0 0 8px var(--accent-green)' : 'none'
-              }} />
-              {connectionStatus.online ? 'En línea / Sincronizado' : 'Modo Local (Offline)'}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            {canPreviewRoles(currentUser) && (
+              <select
+                className="ar-desktop-sidebar ar-input"
+                title="Previsualizar interfaz como otro rol (solo vista)"
+                value={previewRole || ''}
+                onChange={(e) => {
+                  const val = e.target.value || null;
+                  setPreviewRole(val);
+                  if (val) showToast(`Previsualización UI activa como ${val}.`, 'info');
+                }}
+                style={{
+                  minHeight: '36px',
+                  padding: '4px 10px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  color: previewRole ? 'var(--accent-purple)' : 'var(--text-muted)',
+                  borderRadius: '12px'
+                }}
+              >
+                <option value="">Vista Real ({realRole})</option>
+                {Object.values(ROLES).filter(r => r !== realRole).map(r => (
+                  <option key={r} value={r}>Ver como {r}</option>
+                ))}
+              </select>
+            )}
+
+            {!pwa.isStandalone && (
+              <button
+                type="button"
+                onClick={handleTriggerPwaInstall}
+                title="Instalar AR CONTROL LOTES como aplicación en este dispositivo"
+                className="ar-btn ar-btn-sm ar-btn-outline-purple"
+                style={{ minHeight: '36px', gap: '5px', padding: '0 10px' }}
+              >
+                <DownloadAppIcon size={15} />
+                <span className="ar-desktop-sidebar">Instalar App</span>
+              </button>
+            )}
+
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+              <button
+                type="button"
+                onClick={handleToggleOfflineMode}
+                title={manualOffline || !connectionStatus.online ? 'Modo Offline activo — Clic para reconectar' : 'En Línea — Clic para operar en Modo Offline'}
+                className="ar-btn ar-btn-sm"
+                style={{
+                  minHeight: '36px',
+                  padding: '0 10px',
+                  borderRadius: '999px',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  backgroundColor: !manualOffline && connectionStatus.online ? 'rgba(0, 255, 127, 0.12)' : 'rgba(249, 115, 22, 0.15)',
+                  border: `1px solid ${!manualOffline && connectionStatus.online ? 'rgba(0, 255, 127, 0.4)' : 'var(--accent-orange)'}`,
+                  color: !manualOffline && connectionStatus.online ? 'var(--accent-green)' : 'var(--accent-orange)',
+                  gap: '6px'
+                }}
+              >
+                <span style={{
+                  width: '7px',
+                  height: '7px',
+                  borderRadius: '50%',
+                  backgroundColor: !manualOffline && connectionStatus.online ? 'var(--accent-green)' : 'var(--accent-orange)',
+                  boxShadow: !manualOffline && connectionStatus.online ? '0 0 8px var(--accent-green)' : 'none'
+                }} />
+                <span>{!manualOffline && connectionStatus.online ? 'Online' : 'Offline'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCloudBackupSync}
+                disabled={syncingCloud}
+                title="Respaldo y sincronización con la Nube"
+                className="ar-btn ar-btn-sm ar-btn-secondary"
+                style={{
+                  minHeight: '36px',
+                  padding: '0 10px',
+                  borderRadius: '999px',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  borderColor: pendingSyncCount > 0 ? 'var(--accent-amber)' : 'rgba(0, 245, 255, 0.35)',
+                  color: pendingSyncCount > 0 ? 'var(--accent-amber)' : 'var(--accent-cyan)',
+                  gap: '5px'
+                }}
+              >
+                {pendingSyncCount === 0 && !syncingCloud ? (
+                  <CloudCheckIcon size={16} color="var(--accent-cyan)" />
+                ) : (
+                  <CloudIcon size={16} color="var(--accent-amber)" />
+                )}
+                <span className="ar-desktop-sidebar">
+                  {syncingCloud ? 'Sincronizando...' : pendingSyncCount > 0 ? `${pendingSyncCount} pend.` : 'Sincronizado'}
+                </span>
+              </button>
             </div>
 
             <button
@@ -526,7 +822,7 @@ export default function App() {
               padding: '4px 10px',
               backgroundColor: 'var(--bg-input)',
               border: '1px solid var(--border-subtle)',
-              borderRadius: '10px'
+              borderRadius: '14px'
             }}>
               <div style={{
                 width: '30px',
@@ -564,7 +860,7 @@ export default function App() {
         </div>
       </header>
 
-      <div style={{ display: 'flex', flex: 1, minWidth: 0 }}>
+      <div style={{ display: 'flex', flex: 1, minWidth: 0, position: 'relative', zIndex: 1 }}>
         <aside
           className="ar-desktop-sidebar no-print"
           style={{
@@ -573,7 +869,7 @@ export default function App() {
             backgroundColor: 'var(--sidebar-bg)',
             borderRight: '1px solid var(--border-subtle)',
             flexDirection: 'column',
-            padding: '16px 10px',
+            padding: '16px 10px 76px 10px',
             gap: '16px',
             overflowY: 'auto',
             maxHeight: 'calc(100dvh - 64px)',
@@ -613,9 +909,9 @@ export default function App() {
                         gap: '10px',
                         minHeight: '40px',
                         padding: sidebarCollapsed ? '10px' : '9px 12px',
-                        borderRadius: '10px',
+                        borderRadius: '14px',
                         border: active ? `1px solid ${item.accent}` : '1px solid transparent',
-                        backgroundColor: active ? 'rgba(0, 245, 255, 0.08)' : 'transparent',
+                        backgroundColor: active ? 'rgba(0, 245, 255, 0.09)' : 'transparent',
                         color: active ? item.accent : 'var(--text-muted)',
                         fontSize: '13px',
                         fontWeight: active ? 700 : 600,
@@ -654,7 +950,7 @@ export default function App() {
                 height: '100dvh',
                 backgroundColor: 'var(--sidebar-bg)',
                 borderRight: '1px solid var(--border-subtle)',
-                padding: '18px 14px 28px 14px',
+                padding: '18px 14px 80px 14px',
                 overflowY: 'auto',
                 display: 'flex',
                 flexDirection: 'column',
@@ -676,23 +972,38 @@ export default function App() {
                 </button>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px', borderRadius: '10px', backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', padding: '10px', borderRadius: '14px', backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-subtle)' }}>
                 <span style={{ fontSize: '10px', fontWeight: 800, textTransform: 'uppercase', color: 'var(--text-muted)' }}>Proyecto Activo</span>
-                <select
-                  className="ar-input"
-                  value={currentProject}
-                  onChange={(e) => {
-                    setCurrentProject(e.target.value);
-                    showToast(`Proyecto activo: ${e.target.value}`, 'info');
-                  }}
-                  style={{ width: '100%', padding: '6px 10px', minHeight: '36px', fontWeight: 700, color: 'var(--accent-cyan)' }}
-                >
-                  {(projects.length > 0 ? projects : [{ name: 'Residencial Campestre Los Encinos' }]).map(proj => (
-                    <option key={proj.code || proj.name} value={proj.name}>
-                      {proj.name}
-                    </option>
-                  ))}
-                </select>
+                {!canSwitchProjects ? (
+                  <div style={{ fontWeight: 800, fontSize: '13px', color: 'var(--accent-cyan)' }}>
+                    {currentProject || 'Sin proyecto asignado'}
+                  </div>
+                ) : projects.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => handleNavigate('projects')}
+                    className="ar-btn ar-btn-sm ar-btn-outline-amber"
+                  >
+                    + Crear primer desarrollo
+                  </button>
+                ) : (
+                  <select
+                    className="ar-input"
+                    value={currentProject}
+                    onChange={(e) => {
+                      setCurrentProject(e.target.value);
+                      showToast(e.target.value === '__ALL__' ? 'Todos los proyectos.' : `Proyecto activo: ${e.target.value}`, 'info');
+                    }}
+                    style={{ width: '100%', padding: '6px 10px', minHeight: '36px', fontWeight: 700, color: 'var(--accent-cyan)' }}
+                  >
+                    {canSeeAllProjects && <option value="__ALL__">Todos los proyectos</option>}
+                    {visibleProjects.map(proj => (
+                      <option key={proj.code || proj.name} value={proj.name}>
+                        {proj.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               {visibleGroups.map(group => (
@@ -715,7 +1026,7 @@ export default function App() {
                             gap: '10px',
                             minHeight: '42px',
                             padding: '10px 12px',
-                            borderRadius: '10px',
+                            borderRadius: '14px',
                             border: active ? `1px solid ${item.accent}` : '1px solid transparent',
                             backgroundColor: active ? 'rgba(0, 245, 255, 0.08)' : 'transparent',
                             color: active ? item.accent : 'var(--text-muted)',
@@ -737,23 +1048,23 @@ export default function App() {
           </div>
         )}
 
-        {/* Active View Content + In-Flow Official Pill Footer */}
+        {/* Active View Content + Always-Visible Pill Footer */}
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-          <main style={{ flex: 1, minWidth: 0, overflowX: 'hidden', paddingBottom: '12px' }}>
+          <main className="ar-app-main" style={{ flex: 1, minWidth: 0, overflowX: 'hidden' }}>
             {currentView === 'dashboard' && (
               <Dashboard
-                user={currentUser}
+                user={effectiveUser}
                 onNavigate={handleNavigate}
                 currentProject={currentProject}
-                projectsList={projects}
-                onProjectChange={setCurrentProject}
+                projectsList={visibleProjects}
+                onProjectChange={canSwitchProjects ? setCurrentProject : undefined}
                 companySettings={companySettings}
               />
             )}
 
             {['map', 'mapa', 'lots', 'reserve'].includes(currentView) && (
               <LotMap
-                user={currentUser}
+                user={effectiveUser}
                 onNavigate={handleNavigate}
                 currentProject={currentProject}
                 viewMode={currentView === 'lots' ? 'table' : (companySettings.defaultLotsView || 'map')}
@@ -762,27 +1073,27 @@ export default function App() {
             )}
 
             {['crm', 'clients'].includes(currentView) && (
-              <CRM user={currentUser} onNavigate={handleNavigate} />
+              <CRM user={effectiveUser} currentProject={currentProject} onNavigate={handleNavigate} onToast={showToast} />
             )}
 
             {currentView === 'marketing' && (
               <Marketing
                 currentProject={currentProject}
-                projects={projects.map(p => p.name)}
-                onProjectChange={setCurrentProject}
+                projects={visibleProjects.map(p => p.name)}
+                onProjectChange={canSwitchProjects ? setCurrentProject : undefined}
               />
             )}
 
             {currentView === 'audit' && (
-              <AuditLog user={currentUser} companySettings={companySettings} onToast={showToast} />
+              <AuditLog user={effectiveUser} companySettings={companySettings} onToast={showToast} />
             )}
 
             {currentView === 'usage' && (
-              <UsageAnalytics user={currentUser} onNavigate={handleNavigate} onToast={showToast} />
+              <UsageAnalytics user={effectiveUser} onNavigate={handleNavigate} onToast={showToast} companySettings={companySettings} />
             )}
 
             {currentView === 'chat' && (
-              <TeamChat user={currentUser} />
+              <TeamChat user={effectiveUser} currentProject={currentProject} onToast={showToast} />
             )}
 
             {['settings', 'users_permissions'].includes(currentView) && (
@@ -796,6 +1107,7 @@ export default function App() {
                 }}
                 currentUser={currentUser}
                 initialTab={currentView === 'users_permissions' ? 'permissions' : 'company'}
+                onOpenDeveloperReport={() => setShowDevReportModal(true)}
                 onToast={showToast}
               />
             )}
@@ -803,13 +1115,15 @@ export default function App() {
             {!['dashboard', 'map', 'mapa', 'lots', 'reserve', 'crm', 'clients', 'marketing', 'audit', 'usage', 'chat', 'settings', 'users_permissions'].includes(currentView) && (
               <OperationalModuleView
                 viewId={currentView}
-                user={currentUser}
-                lots={lots}
-                clients={clients}
-                projects={projects}
+                user={effectiveUser}
+                lots={scopedLots}
+                clients={scopedClients}
+                projects={visibleProjects}
                 currentProject={currentProject}
                 companySettings={companySettings}
                 onNavigate={handleNavigate}
+                onProjectChange={canSwitchProjects ? setCurrentProject : undefined}
+                onProjectsUpdated={(nextList) => setProjects(nextList || [])}
                 onOpenReceipt={(receiptPayload) => {
                   setActiveReceiptData(receiptPayload || null);
                   setShowReceiptModal(true);
@@ -822,16 +1136,18 @@ export default function App() {
           <FloatingMenu
             currentView={currentView}
             onNavigate={handleNavigate}
-            currentUser={currentUser}
-            projects={projects}
+            currentUser={effectiveUser}
+            projects={visibleProjects}
             currentProject={currentProject}
-            onProjectChange={setCurrentProject}
+            onProjectChange={canSwitchProjects ? setCurrentProject : undefined}
+            onOpenDeveloperReport={() => setShowDevReportModal(true)}
           />
 
           <Footer
             companySettings={companySettings}
             connectionStatus={connectionStatus}
             userRole={userRole}
+            onOpenDeveloperReport={() => setShowDevReportModal(true)}
           />
         </div>
       </div>
@@ -839,8 +1155,8 @@ export default function App() {
       <GlobalSearchModal
         isOpen={isSearchOpen}
         onClose={() => setIsSearchOpen(false)}
-        lots={lots}
-        clients={clients}
+        lots={scopedLots}
+        clients={scopedClients}
         onNavigate={(view) => {
           handleNavigate(view);
           setIsSearchOpen(false);
@@ -851,9 +1167,24 @@ export default function App() {
         isOpen={showReceiptModal}
         paymentData={activeReceiptData}
         companySettings={companySettings}
-        user={currentUser}
+        user={effectiveUser}
         onToast={showToast}
         onClose={() => setShowReceiptModal(false)}
+      />
+
+      <DeveloperReportModal
+        isOpen={showDevReportModal}
+        onClose={() => setShowDevReportModal(false)}
+        user={currentUser}
+        connectionStatus={connectionStatus}
+        companySettings={companySettings}
+        onToast={showToast}
+      />
+
+      <PwaInstallModal
+        isOpen={showInstallModal}
+        onClose={() => setShowInstallModal(false)}
+        pwa={pwa}
       />
     </div>
   );

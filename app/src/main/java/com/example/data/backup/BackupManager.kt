@@ -25,7 +25,7 @@ object BackupManager {
         val metadata = JSONObject().apply {
             put("ecosystem", "AR CONTROL INTELIGENTE")
             put("product", "AR CONTROL LOTES")
-            put("author", "ChrisRey91")
+            put("author", "AR CONTROL INTELIGENTE")
             put("officialWebsite", "www.arcontrolinteligente.com")
             put("version", "1.0")
             put("timestamp", System.currentTimeMillis())

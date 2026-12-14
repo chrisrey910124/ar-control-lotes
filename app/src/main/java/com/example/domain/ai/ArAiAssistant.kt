@@ -142,7 +142,7 @@ object ArAiAssistant {
                 }
             }
 
-            query.contains("comision") || query.contains("comisión") || query.contains("chrisrey91") || query.contains("asesor") -> {
+            query.contains("comision") || query.contains("comisión") || query.contains("asesor") -> {
                 if (!RbacManager.canPerformAction(role, ErpModule.COMMISSIONS, ErpAction.VIEW)) {
                     return "🔒 Acceso denegado: el rol ${role.displayName} no tiene acceso a comisiones."
                 }
@@ -177,20 +177,32 @@ object ArAiAssistant {
                 val availableCount = lots.count { it.status == LotStatus.AVAILABLE }
                 val totalCount = lots.size
 
-                """
-                🤖 ASISTENTE AR AI (Datos reales — ${role.displayName}):
-                
-                • Disponibilidad General: $availableCount de $totalCount lotes disponibles.
-                • Clientes Registrados en CRM: ${clients.size} expedientes.
-                • Cotizaciones Guardadas: ${quotes.size}
-                • Apartados Vigentes: ${reservations.count { it.status == "ACTIVA" }}
-                
-                Consultas sugeridas:
-                - "¿Cuántos lotes disponibles quedan en la Manzana A?"
-                - "¿Cuál es el total vendido y la cobranza?"
-                - "¿Cuál es el lote más económico disponible?"
-                - "¿Cómo van las comisiones?"
-                """.trimIndent()
+                if (totalCount == 0 && clients.isEmpty()) {
+                    """
+                    🤖 ASISTENTE AR AI (Datos reales — ${role.displayName}):
+                    
+                    • Inventario actual: 0 lotes registrados.
+                    • Clientes en CRM: 0 expedientes.
+                    • Cotizaciones: 0 • Apartados: 0
+                    
+                    Crea tu primer proyecto o importa lotes para comenzar a consultar métricas reales.
+                    """.trimIndent()
+                } else {
+                    """
+                    🤖 ASISTENTE AR AI (Datos reales — ${role.displayName}):
+                    
+                    • Disponibilidad General: $availableCount de $totalCount lotes disponibles.
+                    • Clientes Registrados en CRM: ${clients.size} expedientes.
+                    • Cotizaciones Guardadas: ${quotes.size}
+                    • Apartados Vigentes: ${reservations.count { it.status == "ACTIVA" }}
+                    
+                    Consultas sugeridas:
+                    - "¿Cuántos lotes disponibles quedan en la Manzana A?"
+                    - "¿Cuál es el total vendido y la cobranza?"
+                    - "¿Cuál es el lote más económico disponible?"
+                    - "¿Cómo van las comisiones?"
+                    """.trimIndent()
+                }
             }
         }
     }

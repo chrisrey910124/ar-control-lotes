@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { XIcon, PenToolIcon, PrinterIcon, DownloadIcon, ShareIcon, CheckCircleIcon } from './Icons';
+import { XIcon, PenToolIcon, PrinterIcon, DownloadIcon, ShareIcon, CheckCircleIcon, AlertCircleIcon, MailIcon } from './Icons';
 import { ActionSpinner } from './UIPrimitives';
 import { formatMXN } from '../lib/financialEngine';
 import { ErpService } from '../lib/erpService';
-import { buildReceiptPdf, downloadBlobFile, shareOrDownloadPdf } from '../lib/pdfGenerator';
+import { buildReceiptPdf, buildCommissionReceiptPdf, downloadBlobFile, shareOrDownloadPdf } from '../lib/pdfGenerator';
 import { SignaturePadModal } from './SignaturePadModal';
 
 export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, user, onToast }) => {
@@ -17,65 +17,97 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
   const [signature, setSignature] = useState(null);
   const [showSignPad, setShowSignPad] = useState(false);
   const [savingNote, setSavingNote] = useState(false);
+  const [showEmailBox, setShowEmailBox] = useState(false);
+  const [emailTo, setEmailTo] = useState('');
+  const [sendingEmail, setSendingEmail] = useState(false);
 
-  const folioPrefix = companySettings?.folioPrefix || 'REC-';
-  const receipt = paymentData || {
-    folio: `${folioPrefix}${companySettings?.nextFolioNumber || 1024}`,
-    date: new Date().toLocaleString('es-MX'),
-    clientName: 'Lic. Fernando Garza',
-    lotNumber: 'MZA-A Lote 07',
-    projectName: 'Residencial Campestre Los Encinos',
-    amount: 10356.16,
-    moratoryPaid: 0,
-    method: 'Transferencia Bancaria SPEI',
-    reference: 'SPEI-889120',
-    concept: 'Pago de Mensualidad 01/24',
-    previousBalance: 195356.16,
-    balanceRemaining: 185000.00,
-    cashierName: 'Ana Sofía Caja'
-  };
+  const receipt = paymentData || null;
+  const isCommission = receipt?.receiptType === 'COMMISSION';
 
   useEffect(() => {
-    if (isOpen) {
-      setReceiptFormat(defaultFmt);
+    if (isOpen && receipt?.folio) {
+      setReceiptFormat(isCommission ? 'a4' : defaultFmt);
       const savedNote = ErpService.getDocumentNotes(receipt.folio);
       setNotes(savedNote?.notes || '');
       const savedSig = ErpService.getDigitalSignatureStamp(receipt.folio);
       setSignature(savedSig || null);
     }
-  }, [isOpen, defaultFmt, receipt.folio]);
+  }, [isOpen, defaultFmt, receipt?.folio, isCommission]);
 
   if (!isOpen) return null;
 
-  const isTicket = receiptFormat === 'pos80' || receiptFormat === 'pos58';
+  if (!receipt) {
+    return (
+      <div className="ar-modal-backdrop" onClick={onClose}>
+        <div className="ar-card ar-modal-panel" onClick={e => e.stopPropagation()} style={{ maxWidth: '440px', padding: '24px', textAlign: 'center' }}>
+          <AlertCircleIcon size={34} color="var(--accent-amber)" />
+          <h3 style={{ margin: '10px 0 6px 0', fontSize: '18px', fontWeight: 800 }}>Sin comprobante seleccionado</h3>
+          <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '16px' }}>
+            Registra un cobro real en Caja o selecciona un pago o comisión liquidada del historial para emitir su recibo oficial.
+          </p>
+          <button type="button" onClick={onClose} className="ar-btn ar-btn-primary">Entendido</button>
+        </div>
+      </div>
+    );
+  }
+
+  const validation = ErpService.validateReceiptPreEmission({ receipt, companySettings });
+
+  const isTicket = !isCommission && (receiptFormat === 'pos80' || receiptFormat === 'pos58');
   const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
   const brandRfc = companySettings?.rfc || 'ACI261019HDR';
-  const brandAddress = companySettings?.fiscalAddress || 'Carretera Nacional Km 42, Monterrey, Nuevo León';
-  const brandRegime = companySettings?.fiscalRegime || '601 - General de Ley Personas Morales';
-  const brandSlogan = companySettings?.slogan || 'Control Inmobiliario Inteligente y Trazabilidad Financiera';
+  const brandAddress = companySettings?.fiscalAddress || '';
+  const brandRegime = companySettings?.fiscalRegime || '';
+  const brandSlogan = companySettings?.slogan || 'Control Inmobiliario Inteligente';
   const paymentLegend = companySettings?.paymentLegend || 'Este comprobante acredita el abono aplicado a su estado de cuenta inmobiliario.';
   const showLogo = companySettings?.showLogoOnReceipts !== false;
   const logoSrc = companySettings?.useOfficialLogo !== false
-    ? '/assets/aistudio/app_logo_action_3fb2cecf.png'
+    ? '/app_logo_action.png'
     : (companySettings?.logoUrl || '/ar_control_lotes_logo.png');
 
   const handleSaveNotes = async () => {
     setSavingNote(true);
     try {
-      await ErpService.saveDocumentNotes({ docType: 'RECIBO', folio: receipt.folio, notes, user });
+      await ErpService.saveDocumentNotes({
+        docType: isCommission ? 'RECIBO_COMISION' : 'RECIBO',
+        folio: receipt.folio,
+        notes,
+        user
+      });
       onToast && onToast(`✅ Nota auditada guardada en recibo ${receipt.folio}.`, 'success');
     } finally {
       setSavingNote(false);
     }
   };
 
-  const buildPdf = () => buildReceiptPdf({
-    receipt,
-    format: receiptFormat,
-    companySettings,
-    notes,
-    signature
-  });
+  const buildPdf = () => {
+    if (isCommission) {
+      return buildCommissionReceiptPdf({
+        commission: {
+          folio: receipt.folio,
+          id: receipt.folio,
+          advisor_name: receipt.clientName,
+          sale_id: receipt.reference,
+          lot_label: receipt.lotNumber,
+          project_name: receipt.projectName,
+          status: receipt.status || 'PENDIENTE',
+          rate_pct: receipt.ratePct || 0,
+          base_amount: receipt.baseAmount || 0,
+          commission_amount: receipt.amount
+        },
+        companySettings,
+        notes,
+        signature
+      });
+    }
+    return buildReceiptPdf({
+      receipt,
+      format: receiptFormat,
+      companySettings,
+      notes,
+      signature
+    });
+  };
 
   const pdfFileName = `AR_CONTROL_${receipt.folio}_${receiptFormat.toUpperCase()}.pdf`;
 
@@ -111,47 +143,73 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
           <XIcon size={17} />
         </button>
 
-        {/* Format Switcher */}
-        <div className="ar-toolbar no-print" style={{ justifyContent: 'center', marginBottom: '18px', paddingRight: '32px' }}>
-          {[
-            { id: 'a4', label: 'Carta / A4 (Oficial)' },
-            { id: 'pos80', label: 'Ticket 80mm' },
-            { id: 'pos58', label: 'Ticket 58mm' }
-          ].map(f => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setReceiptFormat(f.id)}
-              className={`ar-btn ar-btn-sm ${receiptFormat === f.id ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
-              style={receiptFormat === f.id ? { backgroundColor: '#0284C7', color: '#FFF' } : undefined}
-            >
-              {f.label}
-            </button>
-          ))}
+        {/* Validation banner */}
+        <div
+          className="no-print"
+          style={{
+            marginBottom: '12px',
+            marginRight: '38px',
+            padding: '8px 12px',
+            borderRadius: '10px',
+            fontSize: '12px',
+            fontWeight: 700,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            backgroundColor: validation.valid ? 'rgba(5, 150, 105, 0.12)' : 'rgba(220, 38, 38, 0.14)',
+            color: validation.valid ? (isTicket ? '#34D399' : '#047857') : '#DC2626',
+            border: `1px solid ${validation.valid ? 'rgba(5,150,105,0.4)' : '#DC2626'}`
+          }}
+        >
+          {validation.valid ? <CheckCircleIcon size={15} /> : <AlertCircleIcon size={15} />}
+          <span>
+            {validation.valid
+              ? `Validación previa aprobada (${isCommission ? 'Comprobante de Comisión' : 'Comprobante Oficial'})`
+              : validation.error}
+          </span>
         </div>
+
+        {/* Format Switcher */}
+        {!isCommission && (
+          <div className="ar-toolbar no-print" style={{ justifyContent: 'center', marginBottom: '16px' }}>
+            {[
+              { id: 'a4', label: 'Carta / A4 (Oficial)' },
+              { id: 'pos80', label: 'Ticket 80mm' },
+              { id: 'pos58', label: 'Ticket 58mm' }
+            ].map(f => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setReceiptFormat(f.id)}
+                className={`ar-btn ar-btn-sm ${receiptFormat === f.id ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
+                style={receiptFormat === f.id ? { backgroundColor: '#0284C7', color: '#FFF' } : { color: isTicket ? '#E2E8F0' : '#0F172A', backgroundColor: isTicket ? '#334155' : '#E2E8F0' }}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Printable Sheet */}
         <div className={receiptFormat === 'pos58' ? 'ar-print-58mm' : receiptFormat === 'pos80' ? 'ar-print-80mm' : 'ar-print-a4'}>
-          {receiptFormat === 'a4' ? (
+          {!isTicket ? (
             <div style={{ padding: '20px', border: '1px solid #CBD5E1', borderRadius: '12px', backgroundColor: '#FFF', color: '#0F172A' }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px', borderBottom: '2px solid #0284C7', paddingBottom: '14px', marginBottom: '18px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                   {showLogo && (
-                    <img
-                      src={logoSrc}
-                      alt={brandName}
-                      style={{ height: '48px', width: 'auto', maxWidth: '110px', objectFit: 'contain' }}
-                    />
+                    <img src={logoSrc} alt={brandName} style={{ height: '48px', width: 'auto', maxWidth: '110px', objectFit: 'contain' }} />
                   )}
                   <div>
                     <h2 style={{ fontSize: '18px', fontWeight: 800, margin: 0 }}>{brandName}</h2>
                     <p style={{ fontSize: '10.5px', color: '#0284C7', fontWeight: 700, margin: '2px 0 0 0' }}>{brandSlogan}</p>
-                    <p style={{ fontSize: '11px', color: '#475569', margin: '3px 0 0 0' }}>RFC: {brandRfc} • {brandRegime}</p>
-                    <p style={{ fontSize: '10.5px', color: '#64748B', margin: '1px 0 0 0' }}>{brandAddress} • Cajero: {receipt.cashierName || 'Caja Central'}</p>
+                    <p style={{ fontSize: '11px', color: '#475569', margin: '3px 0 0 0' }}>RFC: {brandRfc}{brandRegime ? ` • ${brandRegime}` : ''}</p>
+                    <p style={{ fontSize: '10.5px', color: '#64748B', margin: '1px 0 0 0' }}>{brandAddress ? `${brandAddress} • ` : ''}Emitió: {receipt.cashierName || user?.name || 'Caja Central'}</p>
                   </div>
                 </div>
                 <div style={{ textAlign: 'right' }}>
-                  <div style={{ fontSize: '15px', fontWeight: 800, color: '#0284C7' }}>RECIBO OFICIAL DE PAGO</div>
+                  <div style={{ fontSize: '15px', fontWeight: 800, color: isCommission ? '#7C3AED' : '#0284C7' }}>
+                    {isCommission ? 'RECIBO DE COMISIÓN' : 'RECIBO OFICIAL DE PAGO'}
+                  </div>
                   <div className="tabular-nums" style={{ fontSize: '14px', fontWeight: 800, marginTop: '3px' }}>Folio: {receipt.folio}</div>
                   <div className="tabular-nums" style={{ fontSize: '11px', color: '#475569' }}>{receipt.date}</div>
                 </div>
@@ -159,10 +217,10 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
 
               <div style={{ marginBottom: '16px', backgroundColor: '#F8FAFC', padding: '14px', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px', fontSize: '12px' }}>
-                  <div><strong>Cliente:</strong> {receipt.clientName}</div>
-                  <div><strong>Proyecto:</strong> {receipt.projectName}</div>
+                  <div><strong>{isCommission ? 'Asesor:' : 'Cliente:'}</strong> {receipt.clientName}</div>
+                  <div><strong>Proyecto:</strong> {receipt.projectName || brandName}</div>
                   <div><strong>Lote:</strong> {receipt.lotNumber}</div>
-                  <div><strong>Método de Pago:</strong> {receipt.method}</div>
+                  <div><strong>Método:</strong> {receipt.method}</div>
                   <div><strong>Referencia:</strong> {receipt.reference || 'N/A'}</div>
                 </div>
               </div>
@@ -193,15 +251,15 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '16px' }}>
                 <div className="tabular-nums" style={{ width: '100%', maxWidth: '280px', backgroundColor: '#F8FAFC', padding: '12px', borderRadius: '8px', border: '1px solid #E2E8F0', fontSize: '12px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px', color: '#475569' }}>
-                    <span>Saldo Anterior:</span>
-                    <span>${formatMXN(receipt.previousBalance ?? (receipt.balanceRemaining + receipt.amount))} MXN</span>
+                    <span>{isCommission ? 'Monto Base Venta:' : 'Saldo Anterior:'}</span>
+                    <span>${formatMXN(isCommission ? (receipt.baseAmount || receipt.amount) : (receipt.previousBalance ?? (receipt.balanceRemaining + receipt.amount)))} MXN</span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, color: '#0284C7', marginBottom: '4px' }}>
-                    <span>Monto Pagado:</span>
-                    <span>-${formatMXN(receipt.amount)} MXN</span>
+                    <span>{isCommission ? 'Comisión Neta:' : 'Monto Pagado:'}</span>
+                    <span>${formatMXN(receipt.amount)} MXN</span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, color: '#059669', borderTop: '1px solid #CBD5E1', paddingTop: '6px' }}>
-                    <span>Saldo Nuevo:</span>
+                    <span>{isCommission ? 'Saldo Comisión:' : 'Saldo Nuevo:'}</span>
                     <span>${formatMXN(receipt.balanceRemaining)} MXN</span>
                   </div>
                 </div>
@@ -240,7 +298,7 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
                 <div style={{ fontSize: receiptFormat === 'pos58' ? '13px' : '15px', fontWeight: 800, color: '#00F5FF' }}>{brandName}</div>
                 <div style={{ fontSize: '10px', color: '#CBD5E1' }}>{brandSlogan}</div>
                 <div style={{ fontSize: '10px', color: '#94A3B8' }}>RFC: {brandRfc}</div>
-                <div style={{ fontSize: '10px', color: '#94A3B8' }}>{receipt.projectName}</div>
+                <div style={{ fontSize: '10px', color: '#94A3B8' }}>{receipt.projectName || brandName}</div>
                 <div style={{ margin: '8px 0', borderBottom: '1px dashed #64748B' }} />
                 <div style={{ fontWeight: 800, fontSize: receiptFormat === 'pos58' ? '12px' : '13px' }}>FOLIO: {receipt.folio}</div>
                 <div style={{ fontSize: '10px', color: '#94A3B8' }}>{receipt.date}</div>
@@ -299,7 +357,7 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
         <div className="no-print" style={{ marginTop: '14px', padding: '10px 12px', borderRadius: '10px', backgroundColor: isTicket ? '#0F172A' : '#F8FAFC', border: '1px solid #475569' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '8px', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '11px', fontWeight: 700, color: isTicket ? '#00F5FF' : '#0284C7' }}>Observaciones / Notas del Recibo</span>
-            <button type="button" onClick={handleSaveNotes} disabled={savingNote} className="ar-btn ar-btn-sm ar-btn-outline-purple">
+            <button type="button" onClick={handleSaveNotes} disabled={savingNote} className="ar-btn ar-btn-sm ar-btn-outline-purple" style={{ color: isTicket ? '#E9D5FF' : '#6D28D9' }}>
               {savingNote ? <ActionSpinner size={12} /> : <CheckCircleIcon size={12} />}
               Guardar Nota
             </button>
@@ -308,7 +366,7 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
             rows={2}
             value={notes}
             onChange={e => setNotes(e.target.value)}
-            placeholder="Notas aclaratorias o referencia de caja..."
+            placeholder="Notas aclaratorias o referencia..."
             style={{
               width: '100%', padding: '8px', borderRadius: '8px', fontSize: '12px',
               backgroundColor: isTicket ? '#1E293B' : '#FFFFFF',
@@ -320,14 +378,15 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
 
         {/* Output Actions */}
         <div className="ar-toolbar no-print" style={{ marginTop: '14px' }}>
-          <button type="button" onClick={() => setShowSignPad(true)} className="ar-btn ar-btn-sm ar-btn-outline-cyan" style={{ flex: '1 1 130px' }}>
+          <button type="button" onClick={() => setShowSignPad(true)} className="ar-btn ar-btn-sm ar-btn-outline-cyan" style={{ flex: '1 1 130px', color: isTicket ? '#67E8F9' : '#0369A1' }}>
             <PenToolIcon size={14} /> {signature ? 'Re-firmar' : 'Firmar'}
           </button>
-          <button type="button" onClick={() => window.print()} className="ar-btn ar-btn-sm ar-btn-secondary" style={{ flex: '1 1 130px' }}>
+          <button type="button" onClick={() => window.print()} disabled={!validation.valid} className="ar-btn ar-btn-sm ar-btn-secondary" style={{ flex: '1 1 130px', color: isTicket ? '#F8FAFC' : '#0F172A', backgroundColor: isTicket ? '#334155' : '#E2E8F0' }}>
             <PrinterIcon size={14} /> Imprimir ({receiptFormat.toUpperCase()})
           </button>
           <button
             type="button"
+            disabled={!validation.valid}
             onClick={() => {
               downloadBlobFile(buildPdf(), pdfFileName);
               onToast && onToast(`✅ PDF "${pdfFileName}" descargado.`, 'success');
@@ -339,6 +398,7 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
           </button>
           <button
             type="button"
+            disabled={!validation.valid}
             onClick={() => shareOrDownloadPdf({
               blob: buildPdf(),
               fileName: pdfFileName,
@@ -347,17 +407,73 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
               onToast
             })}
             className="ar-btn ar-btn-sm ar-btn-success"
-            style={{ flex: '1 1 130px' }}
+            style={{ flex: '1 1 120px' }}
           >
             <ShareIcon size={14} /> Compartir
           </button>
+          <button
+            type="button"
+            disabled={!validation.valid}
+            onClick={() => setShowEmailBox(v => !v)}
+            className="ar-btn ar-btn-sm ar-btn-outline-purple"
+            style={{ flex: '1 1 120px', color: isTicket ? '#E9D5FF' : '#6D28D9' }}
+          >
+            <MailIcon size={14} /> Enviar Correo
+          </button>
         </div>
+
+        {showEmailBox && (
+          <form
+            className="no-print"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!emailTo.trim() || sendingEmail) return;
+              setSendingEmail(true);
+              try {
+                const res = await ErpService.sendInstitutionalEmail({
+                  to: emailTo.trim(),
+                  subject: `${isCommission ? 'Recibo de Comisión' : 'Recibo de Pago'} ${receipt.folio} — ${brandName}`,
+                  textBody: `Estimado(a) ${receipt.clientName},\n\nCompartimos su ${isCommission ? 'recibo de comisión' : 'comprobante oficial de pago'} con folio ${receipt.folio}.\nImporte: $${formatMXN(receipt.amount)} MXN\nConcepto: ${receipt.concept}\nSaldo restante: $${formatMXN(receipt.balanceRemaining)} MXN.`,
+                  attachmentName: pdfFileName,
+                  docType: isCommission ? 'RECIBO_COMISION' : 'RECIBO_PAGO',
+                  folio: receipt.folio,
+                  user
+                });
+                if (!res.success) {
+                  onToast && onToast(res.error || 'Error enviando correo.', 'error');
+                  return;
+                }
+                if (res.deliveryStatus === 'LISTO_CORREO_LOCAL' && res.mailtoUrl) {
+                  window.open(res.mailtoUrl, '_blank');
+                }
+                setShowEmailBox(false);
+                onToast && onToast(`✅ Recibo ${receipt.folio} despachado por correo a ${emailTo}.`, 'success');
+              } finally {
+                setSendingEmail(false);
+              }
+            }}
+            style={{ marginTop: '10px', display: 'flex', gap: '8px', flexWrap: 'wrap', padding: '10px', borderRadius: '10px', backgroundColor: isTicket ? '#0F172A' : '#F8FAFC', border: '1px solid #7C3AED' }}
+          >
+            <input
+              type="email"
+              required
+              placeholder="correo@cliente.com"
+              value={emailTo}
+              onChange={e => setEmailTo(e.target.value)}
+              style={{ flex: '1 1 200px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #64748B', fontSize: '12px', backgroundColor: isTicket ? '#1E293B' : '#FFF', color: isTicket ? '#FFF' : '#0F172A' }}
+            />
+            <button type="submit" disabled={sendingEmail} className="ar-btn ar-btn-sm ar-btn-purple">
+              {sendingEmail ? <ActionSpinner size={12} /> : <MailIcon size={13} />}
+              {sendingEmail ? 'Enviando...' : 'Despachar'}
+            </button>
+          </form>
+        )}
       </div>
 
       <SignaturePadModal
         isOpen={showSignPad}
         onClose={() => setShowSignPad(false)}
-        docType="RECIBO"
+        docType={isCommission ? 'RECIBO_COMISION' : 'RECIBO'}
         folio={receipt.folio}
         defaultSignerName={receipt.clientName}
         user={user}

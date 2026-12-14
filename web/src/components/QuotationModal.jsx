@@ -3,7 +3,7 @@ import { XIcon, CheckCircleIcon, PrinterIcon } from './Icons';
 import { ActionSpinner, ResponsiveActionGroup } from './UIPrimitives';
 import { calculateAmortization, PAYMENT_FREQUENCIES, formatMXN } from '../lib/financialEngine';
 import { ErpService } from '../lib/erpService';
-import { canPerformAction, MODULES } from '../lib/permissions';
+import { canPerformAction, canEditInterestRate, MODULES } from '../lib/permissions';
 import { DocumentOutputCenterModal } from './DocumentOutputCenterModal';
 import { buildQuotePdf } from '../lib/pdfGenerator';
 
@@ -31,6 +31,7 @@ export const QuotationModal = ({
   const [showOutputCenter, setShowOutputCenter] = useState(false);
 
   const canAuthorizeDiscount = canPerformAction(user, MODULES.QUOTATIONS, 'authorize');
+  const canChangeInterest = canEditInterestRate(user);
 
   const calc = useMemo(() => {
     if (!lot) return null;
@@ -68,7 +69,7 @@ export const QuotationModal = ({
         user
       });
       setSavedFolio(saved.folio);
-      onToast && onToast(`Cotización ${saved.folio} guardada en Supabase.`, 'success');
+      onToast && onToast(`Cotización ${saved.folio} guardada en la Nube.`, 'success');
       return saved;
     } finally {
       setSaving(false);
@@ -77,7 +78,7 @@ export const QuotationModal = ({
 
   const handleWhatsAppShare = () => {
     const text = `*COTIZACIÓN OFICIAL - AR CONTROL INTELIGENTE*%0A%0A` +
-      `🏢 *Proyecto:* ${lot.project_name || 'Residencial Campestre Los Encinos'}%0A` +
+      `🏢 *Proyecto:* ${lot.project_name || 'Sin proyecto asignado'}%0A` +
       `📍 *Ubicación:* ${lot.block} - Lote ${lot.lot_number}%0A` +
       `📐 *Superficie:* ${areaVal} m²%0A` +
       `💰 *Precio Final:* $${formatMXN(calc.finalPrice)} MXN%0A` +
@@ -238,14 +239,17 @@ export const QuotationModal = ({
               />
             </div>
             <div>
-              <label style={{ fontSize: '11px', fontWeight: 700, color: '#475569' }}>Tasa Anual (%)</label>
+              <label style={{ fontSize: '11px', fontWeight: 700, color: '#475569' }}>
+                Tasa Anual (%) {!canChangeInterest && '🔒 Solo Admin'}
+              </label>
               <input
                 type="number"
                 min="0"
                 step="0.5"
+                disabled={!canChangeInterest}
                 value={annualRate}
-                onChange={(e) => setAnnualRate(Number(e.target.value) || 0)}
-                style={{ width: '100%', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '12px' }}
+                onChange={(e) => canChangeInterest && setAnnualRate(Number(e.target.value) || 0)}
+                style={{ width: '100%', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '12px', backgroundColor: canChangeInterest ? '#FFF' : '#E2E8F0' }}
               />
             </div>
           </div>
@@ -262,7 +266,7 @@ export const QuotationModal = ({
             <div style={{ fontSize: '12px', fontWeight: 800, color: '#0F172A', marginBottom: '6px' }}>FICHA TÉCNICA DEL LOTE</div>
             <div style={{ fontSize: '12px', color: '#334155', display: 'flex', flexDirection: 'column', gap: '4px' }}>
               <div><strong>Cliente:</strong> {clientName || 'Prospecto General'}</div>
-              <div><strong>Desarrollo:</strong> {lot.project_name || 'Residencial Campestre Los Encinos'}</div>
+              <div><strong>Desarrollo:</strong> {lot.project_name || 'Sin proyecto asignado'}</div>
               <div><strong>Ubicación:</strong> {lot.block} • Lote {lot.lot_number} ({lot.stage || 'Etapa 1'})</div>
               <div className="tabular-nums"><strong>Superficie:</strong> {areaVal} m² ({lot.frontage || 10}m × {lot.depth || 20}m)</div>
             </div>
@@ -338,7 +342,7 @@ export const QuotationModal = ({
             actions={[
               {
                 key: 'save',
-                label: saving ? 'Guardando...' : savedFolio ? `Guardada (${savedFolio})` : 'Guardar en Supabase',
+                label: saving ? 'Guardando...' : savedFolio ? `Guardada (${savedFolio})` : 'Guardar Cotización',
                 variant: 'ar-btn-primary',
                 disabled: isBusy,
                 icon: saving ? <ActionSpinner /> : <CheckCircleIcon size={15} />,
@@ -402,7 +406,7 @@ export const QuotationModal = ({
             <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '2px solid #0284C7', paddingBottom: '8px', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
               <div>
                 <div style={{ fontSize: '15px', fontWeight: 800 }}>AR CONTROL INTELIGENTE</div>
-                <div style={{ fontSize: '11px', color: '#475569' }}>Cotización Oficial • {lot.project_name || 'Residencial Campestre Los Encinos'}</div>
+                <div style={{ fontSize: '11px', color: '#475569' }}>Cotización Oficial • {lot.project_name || 'Sin proyecto asignado'}</div>
               </div>
               <div style={{ textAlign: 'right' }}>
                 <div style={{ fontWeight: 800, color: '#0284C7' }}>{savedFolio || 'PRELIMINAR'}</div>

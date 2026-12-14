@@ -18,6 +18,7 @@ export const ROLE_LABELS = {
 export const MODULES = {
   DASHBOARD: 'dashboard',
   COMPANY_PROJECTS: 'company_projects',
+  BLUEPRINTS: 'blueprints',
   STAGES_BLOCKS_MAP: 'stages_blocks_map',
   LOTS_INVENTORY: 'lots_inventory',
   CRM_PROSPECTS: 'crm_prospects',
@@ -38,6 +39,7 @@ export const MODULES = {
   REPORTS: 'reports',
   AI_ASSISTANT: 'ai_assistant',
   AGENDA_ALERTS: 'agenda_alerts',
+  USAGE_ANALYTICS: 'usage_analytics',
   USERS_ROLES_SECURITY: 'users_roles_security',
   SYSTEM_SETTINGS: 'system_settings'
 };
@@ -45,6 +47,7 @@ export const MODULES = {
 export const MODULE_LIST = [
   { code: 'dashboard', name: 'Dashboard Ejecutivo', category: 'Operación' },
   { code: 'company_projects', name: 'Empresa y Proyectos', category: 'Operación' },
+  { code: 'blueprints', name: 'Planos CAD / PDF', category: 'Operación' },
   { code: 'stages_blocks_map', name: 'Lotificación Visual', category: 'Operación' },
   { code: 'lots_inventory', name: 'Inventario de Lotes', category: 'Operación' },
   { code: 'crm_prospects', name: 'CRM y Prospectos', category: 'Comercial' },
@@ -61,10 +64,30 @@ export const MODULE_LIST = [
   { code: 'deeding_delivery', name: 'Escrituración y Entregas', category: 'Gestión' },
   { code: 'documents', name: 'Documentos y Contratos', category: 'Gestión' },
   { code: 'reports', name: 'Reportes PDF/Excel', category: 'Gestión' },
-  { code: 'ai_assistant', name: 'Asistente de IA', category: 'Gestión' },
+  { code: 'ai_assistant', name: 'Asistente IA AR Control Lotes', category: 'Gestión' },
+  { code: 'agenda_alerts', name: 'Espacio de Usuario y Chat', category: 'Gestión' },
+  { code: 'usage_analytics', name: 'Uso y Analítica Funcional', category: 'Gestión' },
   { code: 'users_roles_security', name: 'Usuarios y Permisos', category: 'Administración' },
   { code: 'system_settings', name: 'Configuración del Sistema', category: 'Administración' }
 ];
+
+export const GERENTE_SCOPES = [
+  { key: 'approve_special_discounts', label: 'Autorizar descuentos especiales' },
+  { key: 'approve_cancellations', label: 'Aprobar cancelaciones y reversiones' },
+  { key: 'global_projects_access', label: 'Supervisión de cartera global (todos los proyectos)' },
+  { key: 'view_net_costs_profit', label: 'Visibilidad de costos y utilidades netas' },
+  { key: 'reassign_clients', label: 'Reasignar prospectos y clientes entre asesores' },
+  { key: 'view_consolidated_audit', label: 'Consultar auditoría consolidada operativa' }
+];
+
+export const DEFAULT_GERENTE_SCOPES = {
+  approve_special_discounts: true,
+  approve_cancellations: true,
+  global_projects_access: true,
+  view_net_costs_profit: true,
+  reassign_clients: true,
+  view_consolidated_audit: false
+};
 
 export const ACTION_KEYS = [
   { key: 'view', dbKey: 'can_view', label: 'Ver' },
@@ -99,6 +122,7 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     documents: { view: true, create: false, edit: false, authorize: false, cancel: false, export: true },
     reports: { view: true, create: false, edit: false, authorize: false, cancel: false, export: true },
     ai_assistant: { view: true, create: true, edit: false, authorize: false, cancel: false, export: true },
+    usage_analytics: { view: true, create: false, edit: false, authorize: false, cancel: false, export: true },
     agenda_alerts: { view: true, create: true, edit: true, authorize: false, cancel: false, export: true },
     users_roles_security: { view: false, create: false, edit: false, authorize: false, cancel: false, export: false },
     system_settings: { view: false, create: false, edit: false, authorize: false, cancel: false, export: false },
@@ -110,8 +134,9 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     financing: { view: true, create: false, edit: false, authorize: false, cancel: false, export: false },
     cash_register: { view: true, create: true, edit: true, authorize: false, cancel: false, export: true },
     accounts_receivable: { view: true, create: false, edit: true, authorize: false, cancel: false, export: true },
-    documents: { view: true, create: true, edit: false, authorize: false, cancel: false, export: false },
-    agenda_alerts: { view: true, create: false, edit: false, authorize: false, cancel: false, export: false },
+    documents: { view: true, create: false, edit: false, authorize: false, cancel: false, export: true },
+    usage_analytics: { view: true, create: false, edit: false, authorize: false, cancel: false, export: true },
+    agenda_alerts: { view: true, create: true, edit: true, authorize: false, cancel: false, export: true },
     default: { view: false, create: false, edit: false, authorize: false, cancel: false, export: false }
   },
   ASESOR: {
@@ -127,7 +152,9 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     sales: { view: true, create: false, edit: false, authorize: false, cancel: false, export: false },
     financing: { view: true, create: false, edit: false, authorize: false, cancel: false, export: false },
     commissions: { view: true, create: false, edit: false, authorize: false, cancel: false, export: false },
-    agenda_alerts: { view: true, create: true, edit: true, authorize: false, cancel: false, export: false },
+    documents: { view: true, create: false, edit: false, authorize: false, cancel: false, export: true },
+    usage_analytics: { view: true, create: false, edit: false, authorize: false, cancel: false, export: true },
+    agenda_alerts: { view: true, create: true, edit: true, authorize: false, cancel: false, export: true },
     default: { view: false, create: false, edit: false, authorize: false, cancel: false, export: false }
   }
 };
@@ -140,6 +167,74 @@ export function normalizeRoleCode(role) {
   if (upper === 'GERENTE' || upper.includes('GERENTE')) return ROLES.GERENTE;
   if (upper === 'CAJA' || upper.includes('CAJA')) return ROLES.CAJA;
   return ROLES.ASESOR;
+}
+
+export function isAdminOrSuper(user) {
+  if (!user) return false;
+  const roleCode = normalizeRoleCode(user.role);
+  return roleCode === ROLES.SUPERADMIN || roleCode === ROLES.ADMINISTRADOR;
+}
+
+export function canPreviewRoles(user) {
+  return isAdminOrSuper(user);
+}
+
+export function canEditInterestRate(user) {
+  return isAdminOrSuper(user);
+}
+
+export function canManageContractTemplates(user) {
+  return isAdminOrSuper(user);
+}
+
+export function canSelectProjects(user) {
+  return isAdminOrSuper(user);
+}
+
+export function canUploadBlueprints(user) {
+  return isAdminOrSuper(user);
+}
+
+export function resolveEffectiveProjectScope(user, requestedProject = '__ALL__') {
+  if (!user) return '__NONE__';
+  if (isAdminOrSuper(user)) {
+    return requestedProject || '__ALL__';
+  }
+  return user.assignedProject || '__ALL__';
+}
+
+export function filterRecordsByProjectScope(records = [], user, requestedProject = '__ALL__') {
+  if (!Array.isArray(records)) return [];
+  const scope = resolveEffectiveProjectScope(user, requestedProject);
+  if (scope === '__ALL__') return records;
+  const cleanScope = String(scope || '').trim().toLowerCase();
+  return records.filter((item) => {
+    const pName = String(item?.project_name || item?.project || item?.projectName || '').trim().toLowerCase();
+    const pId = String(item?.project_id || item?.projectId || '').trim().toLowerCase();
+    return !pName && !pId ? true : (pName === cleanScope || pId === cleanScope);
+  });
+}
+
+export function getSavedGerenteScopes() {
+  try {
+    const raw = typeof localStorage !== 'undefined' && localStorage.getItem('ar_gerente_role_scopes');
+    return raw ? { ...DEFAULT_GERENTE_SCOPES, ...JSON.parse(raw) } : { ...DEFAULT_GERENTE_SCOPES };
+  } catch {
+    return { ...DEFAULT_GERENTE_SCOPES };
+  }
+}
+
+export function hasGerenteScope(user, scopeKey) {
+  if (!user) return false;
+  if (isAdminOrSuper(user)) return true;
+  const roleCode = normalizeRoleCode(user.role);
+  if (roleCode !== ROLES.GERENTE) return false;
+  const userScopes = user.gerenteScopes || {};
+  if (userScopes[scopeKey] !== undefined && userScopes[scopeKey] !== null) {
+    return Boolean(userScopes[scopeKey]);
+  }
+  const roleScopes = getSavedGerenteScopes();
+  return Boolean(roleScopes[scopeKey]);
 }
 
 /**

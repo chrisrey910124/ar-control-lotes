@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { DataService, isSupabaseConfigured } from '../lib/supabaseClient';
 import { ErpService } from '../lib/erpService';
-import { canPerformAction, MODULES } from '../lib/permissions';
+import { canEditInterestRate, canPerformAction, hasGerenteScope, MODULES } from '../lib/permissions';
 import { calculateAmortization, formatMXN } from '../lib/financialEngine';
 import { LOT_STATUS_META, normalizeLotStatus, LotStatusBadge, SkeletonTable, EmptyState, ActionSpinner, ResponsiveActionGroup } from '../components/UIPrimitives';
-import { MapIcon, SearchIcon, RefreshIcon, SparklesIcon, XIcon, EyeIcon } from '../components/Icons';
+import { MapIcon, SearchIcon, RefreshIcon, SparklesIcon, XIcon, EyeIcon, CubeIcon, MapPinIcon } from '../components/Icons';
 import { QuotationModal } from '../components/QuotationModal';
 import { ProjectImporterModal } from '../components/ProjectImporterModal';
 import { MapBuilderModal } from '../components/MapBuilderModal';
@@ -16,17 +16,19 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
   })();
 
   const [lots, setLots] = useState([]);
+  const [projects, setProjects] = useState([]);
   const [clients, setClients] = useState([]);
   const [lotDocs, setLotDocs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedLot, setSelectedLot] = useState(null);
-  const [displayMode, setDisplayMode] = useState(savedState.displayMode || initialMode);
+  const [displayMode, setDisplayMode] = useState(savedState.displayMode || initialMode); // 'map' | '3d' | 'table'
   const [filterBlock, setFilterBlock] = useState(savedState.filterBlock || 'ALL');
   const [filterStatus, setFilterStatus] = useState(savedState.filterStatus || 'ALL');
   const [searchTerm, setSearchTerm] = useState(savedState.searchTerm || '');
   const [zoomLevel, setZoomLevel] = useState(savedState.zoomLevel || 1);
+  const [tiltAngle, setTiltAngle] = useState(savedState.tiltAngle ?? 52);
+  const [rotateAngle, setRotateAngle] = useState(savedState.rotateAngle ?? -24);
 
-  // Modales operativos encadenados
   const [showReservationModal, setShowReservationModal] = useState(false);
   const [showSaleModal, setShowSaleModal] = useState(false);
   const [showQuotationModal, setShowQuotationModal] = useState(false);
@@ -38,7 +40,6 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
   const [editPriceM2, setEditPriceM2] = useState('');
   const [editPriceReason, setEditPriceReason] = useState('');
 
-  // Parámetros de apartado / venta / cotizador
   const [selectedClientId, setSelectedClientId] = useState('');
   const [reservationClient, setReservationClient] = useState('');
   const [reservationDeposit, setReservationDeposit] = useState(15000);
@@ -56,11 +57,12 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
   const [previewDoc, setPreviewDoc] = useState(null);
 
   const canReserve = canPerformAction(user, MODULES.RESERVATIONS, 'create');
-  const canCancelReserve = canPerformAction(user, MODULES.RESERVATIONS, 'cancel');
+  const canCancelReserve = canPerformAction(user, MODULES.RESERVATIONS, 'cancel') || hasGerenteScope(user, 'approve_cancellations');
   const canSell = canPerformAction(user, MODULES.SALES, 'create');
   const canQuote = canPerformAction(user, MODULES.QUOTATIONS, 'create');
   const canEditMap = canPerformAction(user, MODULES.STAGES_BLOCKS_MAP, 'edit');
   const canImportLots = canPerformAction(user, MODULES.LOTS_INVENTORY, 'create');
+  const canEditRate = canEditInterestRate(user);
 
   useEffect(() => {
     setDisplayMode(initialMode);
@@ -69,15 +71,11 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
   useEffect(() => {
     try {
       sessionStorage.setItem('ar_lotmap_state', JSON.stringify({
-        displayMode,
-        filterBlock,
-        filterStatus,
-        searchTerm,
-        zoomLevel,
+        displayMode, filterBlock, filterStatus, searchTerm, zoomLevel, tiltAngle, rotateAngle,
         selectedLotId: selectedLot?.id || null
       }));
     } catch { /* ignore */ }
-  }, [displayMode, filterBlock, filterStatus, searchTerm, zoomLevel, selectedLot?.id]);
+  }, [displayMode, filterBlock, filterStatus, searchTerm, zoomLevel, tiltAngle, rotateAngle, selectedLot?.id]);
 
   useEffect(() => {
     loadData();
@@ -93,14 +91,16 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
 
   const loadData = async () => {
     setLoading(true);
-    const [lotsData, clientsData] = await Promise.all([
+    const [lotsData, clientsData, projData] = await Promise.all([
       DataService.getLots(),
-      DataService.getClients()
+      DataService.getClients(),
+      DataService.getProjects()
     ]);
-    setLots(lotsData);
-    setClients(clientsData);
+    setLots(lotsData || []);
+    setClients(clientsData || []);
+    setProjects(projData || []);
     if (!selectedLot && savedState.selectedLotId) {
-      const restored = lotsData.find(l => l.id === savedState.selectedLotId);
+      const restored = (lotsData || []).find(l => l.id === savedState.selectedLotId);
       if (restored) setSelectedLot(restored);
     }
     setLoading(false);
@@ -109,6 +109,16 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
   const notify = (msg, type = 'success') => {
     if (onToast) onToast(msg, type);
   };
+
+  const projectLots = lots.filter(l => {
+    if (!currentProject || currentProject === '__ALL__') return true;
+    return !l.project_name || l.project_name === currentProject;
+  });
+
+  const activeProjObj = projects.find(p => p.name === currentProject) || projects[0] || null;
+  const activeProjGps = activeProjObj && (activeProjObj.gps_lat != null || activeProjObj.latitude != null)
+    ? { lat: activeProjObj.gps_lat ?? activeProjObj.latitude, lng: activeProjObj.gps_lng ?? activeProjObj.longitude }
+    : null;
 
   const handleConfirmCancelRelease = async (e) => {
     e.preventDefault();
@@ -165,11 +175,11 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
     if (!existingClient) {
       const updatedClients = await DataService.addClient({
         full_name: reservationClient.trim(),
-        phone: '+52 55 0000 0000',
-        email: `${reservationClient.trim().toLowerCase().replace(/\s+/g, '.')}@cliente.com`,
-        advisor_name: user?.name || 'ChrisRey91',
+        phone: '',
+        email: '',
+        advisor_name: user?.name || '',
         status: 'Apartado',
-        interested_lot: `${selectedLot.id} (${selectedLot.block}-${selectedLot.lot_number})`,
+        interested_lot: `${selectedLot.block}-${selectedLot.lot_number}`,
         budget: `$${formatMXN(selectedLot.total_price)} MXN`,
         notes: reservationNotes
       });
@@ -208,7 +218,10 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
     setProcessingTx(true);
 
     const existingClient = clients.find(c => c.id === selectedClientId);
-    const clientObj = existingClient || { id: `CLI-${Date.now().toString().slice(-4)}`, full_name: reservationClient.trim() || selectedLot.client_name || 'Comprador Directo' };
+    const clientObj = existingClient || {
+      id: `CLI-${Date.now().toString().slice(-4)}`,
+      full_name: reservationClient.trim() || selectedLot.client_name || 'Comprador Directo'
+    };
 
     const downAmt = ((selectedLot.total_price - saleDiscount) * quoteDownPaymentPercent) / 100;
     const res = await ErpService.createSaleAtomic({
@@ -236,9 +249,9 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
     notify(`🎉 Venta ${res.sale.folio} formalizada: ${res.installments.length} cuotas y comisión generadas (${res.source.toUpperCase()}).`);
   };
 
-  const blocks = ['ALL', ...Array.from(new Set(lots.map(l => l.block).filter(Boolean)))];
+  const blocks = ['ALL', ...Array.from(new Set(projectLots.map(l => l.block).filter(Boolean)))];
 
-  const filteredLots = lots.filter(lot => {
+  const filteredLots = projectLots.filter(lot => {
     const normStatus = normalizeLotStatus(lot.status);
     const matchesBlock = filterBlock === 'ALL' || lot.block === filterBlock;
     const matchesStatus = filterStatus === 'ALL' || normStatus === filterStatus;
@@ -256,23 +269,24 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
     if (lot.block === 'MZA-A') {
       const col = (num - 1) % 5;
       const row = num <= 5 ? 0 : 1;
-      return { x: 80 + col * 74, y: 130 + row * 95, width: 70, height: 90 };
+      return { x: 80 + col * 88, y: 120 + row * 102, width: 78, height: 92 };
     } else if (lot.block === 'MZA-B') {
       const col = (num - 1) % 5;
       const row = num <= 5 ? 0 : 1;
-      return { x: 530 + col * 74, y: 130 + row * 95, width: 70, height: 90 };
-    } else {
-      const col = (num - 1) % 5;
-      const row = Math.floor((num - 1) / 5) % 2;
-      return { x: 230 + col * 92, y: 470 + row * 105, width: 88, height: 100 };
+      return { x: 540 + col * 88, y: 120 + row * 102, width: 78, height: 92 };
     }
+    const blockNames = blocks.filter(b => b !== 'ALL');
+    const bIdx = Math.max(0, blockNames.indexOf(lot.block));
+    const col = idx % 6;
+    const row = Math.floor(idx / 6);
+    return { x: 80 + col * 150, y: 110 + (row + (bIdx > 1 ? 0 : 2)) * 112, width: 132, height: 96 };
   };
 
   const drawerCalc = selectedLot
     ? calculateAmortization({
-        areaM2: selectedLot.area || 200,
-        pricePerM2: selectedLot.price_per_m2 || 1250,
-        listPrice: selectedLot.total_price,
+        areaM2: selectedLot.area || selectedLot.area_m2 || 0,
+        pricePerM2: selectedLot.price_per_m2 || 0,
+        listPrice: selectedLot.total_price || 0,
         downPaymentPercent: quoteDownPaymentPercent,
         termCount: quoteMonths,
         annualRate: quoteInterestRate
@@ -282,21 +296,37 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
   return (
     <div style={{ maxWidth: '1600px', margin: '0 auto', padding: '24px 20px', color: 'var(--text-main)' }}>
       {/* Header */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '14px', marginBottom: '18px' }}>
+      <div className="ar-section-header" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '14px', marginBottom: '18px' }}>
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '4px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '4px', flexWrap: 'wrap' }}>
             <MapIcon size={22} color="var(--accent-cyan)" />
-            <h1 style={{ fontSize: '24px', fontWeight: 800, margin: 0 }}>Lotificación Visual e Inventario</h1>
+            <h1 style={{ fontSize: '24px', fontWeight: 800, margin: 0 }}>Lotificación Visual 2D / 3D e Inventario</h1>
             <span style={{
               backgroundColor: 'rgba(0, 255, 127, 0.12)', color: 'var(--accent-green)',
               border: '1px solid rgba(0,255,127,0.35)', padding: '2px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 800
             }}>
-              {isSupabaseConfigured() ? 'SUPABASE LIVE' : 'LOCAL CACHE'}
+              {isSupabaseConfigured() ? 'NUBE ACTIVA' : 'MODO LOCAL'}
             </span>
           </div>
-          <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-muted)' }}>
-            Desarrollo activo: <strong style={{ color: 'var(--text-main)' }}>{currentProject || 'Residencial Campestre Los Encinos'}</strong>
-          </p>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', fontSize: '13px', color: 'var(--text-muted)' }}>
+            <span>
+              Desarrollo activo:{' '}
+              <strong style={{ color: 'var(--text-main)' }}>
+                {currentProject === '__ALL__' ? 'Todos los Desarrollos' : (currentProject || activeProjObj?.name || 'Sin desarrollo seleccionado')}
+              </strong>
+            </span>
+            {activeProjGps && (
+              <a
+                href={`https://www.google.com/maps?q=${activeProjGps.lat},${activeProjGps.lng}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+                style={{ minHeight: '28px', padding: '2px 10px', fontSize: '11px' }}
+              >
+                <MapPinIcon size={12} /> Google Maps ({activeProjGps.lat}, {activeProjGps.lng})
+              </a>
+            )}
+          </div>
         </div>
 
         <div className="ar-toolbar">
@@ -307,7 +337,15 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
               className={`ar-btn ar-btn-sm ${displayMode === 'map' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
               style={{ borderRadius: 0, border: 'none' }}
             >
-              Plano Visual
+              Plano 2D
+            </button>
+            <button
+              type="button"
+              onClick={() => setDisplayMode('3d')}
+              className={`ar-btn ar-btn-sm ${displayMode === '3d' ? 'ar-btn-purple' : 'ar-btn-secondary'}`}
+              style={{ borderRadius: 0, border: 'none' }}
+            >
+              <CubeIcon size={14} /> Vista 3D
             </button>
             <button
               type="button"
@@ -315,7 +353,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
               className={`ar-btn ar-btn-sm ${displayMode === 'table' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
               style={{ borderRadius: 0, border: 'none' }}
             >
-              Inventario Tabla
+              Tabla
             </button>
           </div>
           <ResponsiveActionGroup
@@ -337,7 +375,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
               },
               canEditMap && {
                 key: 'builder',
-                label: 'Editor Plano / Polígonos',
+                label: 'Editor CAD/GeoJSON',
                 variant: 'ar-btn-outline-purple',
                 onClick: () => setShowMapBuilderModal(true)
               }
@@ -357,10 +395,10 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
               border: '1px solid var(--border-subtle)', padding: '6px 12px', borderRadius: '999px', fontSize: '12px', fontWeight: 700, cursor: 'pointer'
             }}
           >
-            Todos ({lots.length})
+            Todos ({projectLots.length})
           </button>
           {Object.entries(LOT_STATUS_META).map(([key, meta]) => {
-            const count = lots.filter(l => normalizeLotStatus(l.status) === key).length;
+            const count = projectLots.filter(l => normalizeLotStatus(l.status) === key).length;
             const active = filterStatus === key;
             return (
               <button
@@ -397,19 +435,26 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
             />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <button onClick={() => setZoomLevel(z => Math.max(0.7, z - 0.15))} className="ar-input" style={{ padding: '6px 10px', cursor: 'pointer' }}>-</button>
+            <button onClick={() => setZoomLevel(z => Math.max(0.65, Number((z - 0.15).toFixed(2))))} className="ar-input" style={{ padding: '6px 10px', cursor: 'pointer' }}>-</button>
             <span className="tabular-nums" style={{ fontSize: '12px', minWidth: '42px', textAlign: 'center' }}>{Math.round(zoomLevel * 100)}%</span>
-            <button onClick={() => setZoomLevel(z => Math.min(1.6, z + 0.15))} className="ar-input" style={{ padding: '6px 10px', cursor: 'pointer' }}>+</button>
+            <button onClick={() => setZoomLevel(z => Math.min(1.6, Number((z + 0.15).toFixed(2))))} className="ar-input" style={{ padding: '6px 10px', cursor: 'pointer' }}>+</button>
           </div>
         </div>
       </div>
 
       {loading ? (
         <SkeletonTable rows={6} />
+      ) : projectLots.length === 0 ? (
+        <EmptyState
+          title="Sin lotes cargados en este desarrollo"
+          description="El inventario inicia vacío para garantizar cero datos ficticios. Importa tus lotes desde Excel/CSV o configura polígonos en el Editor."
+          actionLabel={canImportLots ? 'Importar Lotes Excel / CSV' : 'Ir a Proyectos'}
+          onAction={canImportLots ? () => setShowImporterModal(true) : () => onNavigate('projects')}
+        />
       ) : filteredLots.length === 0 ? (
         <EmptyState
           title="No hay lotes coincidentes"
-          description="Ajusta el filtro de estatus o importa nuevos lotes desde Excel."
+          description="Ajusta el filtro de estatus, manzana o búsqueda."
           actionLabel="Restablecer Filtros"
           onAction={() => { setFilterBlock('ALL'); setFilterStatus('ALL'); setSearchTerm(''); }}
         />
@@ -421,7 +466,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                 <thead>
                   <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
                     <th style={{ padding: '10px' }}>Lote</th>
-                    <th style={{ padding: '10px' }}>Etapa / Mza</th>
+                    <th style={{ padding: '10px' }}>Proyecto / Etapa</th>
                     <th style={{ padding: '10px' }}>Superficie</th>
                     <th style={{ padding: '10px' }}>Medidas</th>
                     <th style={{ padding: '10px' }}>Precio Total</th>
@@ -443,9 +488,9 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                         }}
                       >
                         <td style={{ padding: '10px', fontWeight: 800, color: 'var(--accent-cyan)' }}>{lot.block}-{lot.lot_number}</td>
-                        <td style={{ padding: '10px' }}>{lot.stage || 'Etapa 1'}</td>
-                        <td style={{ padding: '10px' }}>{lot.area} m²</td>
-                        <td style={{ padding: '10px' }}>{lot.frontage || 10}m × {lot.depth || 20}m</td>
+                        <td style={{ padding: '10px' }}>{lot.project_name || '—'} · {lot.stage || 'Etapa 1'}</td>
+                        <td style={{ padding: '10px' }}>{lot.area || lot.area_m2 || 0} m²</td>
+                        <td style={{ padding: '10px' }}>{lot.frontage || 0}m × {lot.depth || 0}m</td>
                         <td style={{ padding: '10px', fontWeight: 700 }}>${formatMXN(lot.total_price)}</td>
                         <td style={{ padding: '10px' }}><LotStatusBadge status={lot.status} /></td>
                         <td style={{ padding: '10px', color: 'var(--text-muted)' }}>{lot.client_name || '—'}</td>
@@ -455,67 +500,132 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                 </tbody>
               </table>
             </div>
-          ) : (
-          <div className="ar-card" style={{ flex: '2 1 560px', minWidth: 0, padding: '16px', overflow: 'auto', minHeight: '420px', maxHeight: '72dvh', backgroundColor: '#050811' }}>
-            <div style={{ transform: `scale(${zoomLevel})`, transformOrigin: 'top left', transition: 'transform 0.15s ease' }}>
-              <svg width="1060" height="680" viewBox="0 0 1060 680" style={{ display: 'block' }}>
-                <rect x="20" y="20" width="1020" height="640" rx="20" fill="#070B14" stroke="#1E293B" strokeWidth="2" />
-                <rect x="40" y="360" width="980" height="60" fill="#0C1322" stroke="#1F2937" strokeWidth="1.5" />
-                <text x="530" y="395" fill="#64748B" fontSize="12" fontWeight="700" textAnchor="middle" letterSpacing="3">
-                  AVENIDA CAMPESTRE PRINCIPAL
-                </text>
-                <rect x="475" y="40" width="45" height="320" fill="#0C1322" stroke="#1F2937" strokeWidth="1.5" />
-                <rect x="915" y="80" width="100" height="260" rx="14" fill="#061B14" stroke="#00FF7F" strokeWidth="1.5" strokeDasharray="4 3" />
-                <text x="965" y="210" fill="#00FF7F" fontSize="10" fontWeight="800" textAnchor="middle">CASA CLUB</text>
-                <rect x="50" y="470" width="160" height="180" rx="14" fill="#061B14" stroke="#00FF7F" strokeWidth="1.5" strokeDasharray="4 3" />
-                <text x="130" y="560" fill="#00FF7F" fontSize="11" fontWeight="800" textAnchor="middle">PARQUE LINEAL</text>
+          ) : displayMode === '3d' ? (
+            <div className="ar-card" style={{ flex: '2 1 560px', minWidth: 0, padding: '16px', overflow: 'hidden', minHeight: '460px', backgroundColor: '#050811' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '12px', padding: '10px 14px', borderRadius: '12px', backgroundColor: 'rgba(15,23,42,0.75)', border: '1px solid rgba(176,38,255,0.35)' }}>
+                <span style={{ fontSize: '12px', fontWeight: 800, color: '#00F5FF', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  <CubeIcon size={15} /> Maqueta Volumétrica 3D Interactiva ({projectLots.length} lotes reales)
+                </span>
+                <div style={{ display: 'flex', gap: '14px', alignItems: 'center', flexWrap: 'wrap', fontSize: '11px', color: '#CBD5E1' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    Inclinación ({tiltAngle}°)
+                    <input type="range" min="25" max="68" value={tiltAngle} onChange={e => setTiltAngle(Number(e.target.value))} />
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    Rotación ({rotateAngle}°)
+                    <input type="range" min="-55" max="55" value={rotateAngle} onChange={e => setRotateAngle(Number(e.target.value))} />
+                  </label>
+                </div>
+              </div>
 
-                {lots.map((lot, idx) => {
-                  const statusKey = normalizeLotStatus(lot.status);
-                  const meta = LOT_STATUS_META[statusKey] || LOT_STATUS_META.disponible;
-                  const isSelected = selectedLot?.id === lot.id;
-                  const isFiltered = filteredLots.some(fl => fl.id === lot.id);
-                  const coords = getLotCoordinates(lot, idx);
-
-                  return (
-                    <g
-                      key={lot.id}
-                      onClick={() => setSelectedLot(lot)}
-                      style={{ cursor: 'pointer', opacity: isFiltered ? 1 : 0.22, transition: 'opacity 0.2s' }}
-                    >
-                      {lot.polygon_geojson?.coordinates?.[0] ? (
-                        <polygon
-                          points={lot.polygon_geojson.coordinates[0].map(c => `${c[0]},${c[1]}`).join(' ')}
-                          fill={isSelected ? '#111C2E' : meta.bg}
-                          stroke={isSelected ? '#00F5FF' : meta.color}
-                          strokeWidth={isSelected ? 3.5 : 2}
-                        />
-                      ) : (
-                        <>
-                          <rect
-                            x={coords.x} y={coords.y} width={coords.width} height={coords.height} rx="6"
-                            fill={isSelected ? '#111C2E' : '#0B0F19'}
-                            stroke={isSelected ? '#00F5FF' : meta.color}
-                            strokeWidth={isSelected ? 3.5 : 1.8}
-                          />
-                          <rect x={coords.x + 4} y={coords.y + 4} width={coords.width - 8} height={6} rx="3" fill={meta.color} />
-                          <text x={coords.x + coords.width / 2} y={coords.y + 36} fill="#FFFFFF" fontSize="14" fontWeight="800" textAnchor="middle">
-                            {lot.lot_number}
-                          </text>
-                          <text x={coords.x + coords.width / 2} y={coords.y + 53} fill="#9CA3AF" fontSize="9" fontWeight="600" textAnchor="middle">
-                            {lot.block}
-                          </text>
-                          <text x={coords.x + coords.width / 2} y={coords.y + 70} fill={meta.color} fontSize="10" fontWeight="700" textAnchor="middle">
-                            {lot.area} m²
-                          </text>
-                        </>
-                      )}
-                    </g>
-                  );
-                })}
-              </svg>
+              <div style={{ overflow: 'auto', minHeight: '400px', maxHeight: '66dvh', display: 'flex', justifyContent: 'center', alignItems: 'center', perspective: '1100px' }}>
+                <div
+                  style={{
+                    transform: `scale(${zoomLevel}) rotateX(${tiltAngle}deg) rotateZ(${rotateAngle}deg)`,
+                    transformStyle: 'preserve-3d',
+                    transition: 'transform 0.25s ease',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(108px, 1fr))',
+                    gap: '14px',
+                    width: '880px',
+                    padding: '28px',
+                    borderRadius: '20px',
+                    background: 'radial-gradient(circle at center, #0F172A 0%, #050811 100%)',
+                    border: '2px solid rgba(0,245,255,0.28)',
+                    boxShadow: '0 26px 60px rgba(0,0,0,0.75)'
+                  }}
+                >
+                  {projectLots.map((lot) => {
+                    const statusKey = normalizeLotStatus(lot.status);
+                    const meta = LOT_STATUS_META[statusKey] || LOT_STATUS_META.disponible;
+                    const isSelected = selectedLot?.id === lot.id;
+                    const isFiltered = filteredLots.some(fl => fl.id === lot.id);
+                    const extrudeZ = statusKey === 'vendido' ? 22 : statusKey === 'apartado' || statusKey === 'reservado' ? 16 : 10;
+                    return (
+                      <button
+                        key={lot.id}
+                        type="button"
+                        onClick={() => setSelectedLot(lot)}
+                        style={{
+                          cursor: 'pointer',
+                          opacity: isFiltered ? 1 : 0.25,
+                          transform: `translateZ(${isSelected ? extrudeZ + 12 : extrudeZ}px)`,
+                          transformStyle: 'preserve-3d',
+                          padding: '10px 8px',
+                          borderRadius: '10px',
+                          backgroundColor: isSelected ? '#172554' : '#0B1120',
+                          border: `2px solid ${isSelected ? '#00F5FF' : meta.color}`,
+                          boxShadow: `0 ${extrudeZ}px 0 ${meta.color}44, 0 ${extrudeZ + 8}px 16px rgba(0,0,0,0.55)`,
+                          color: '#F8FAFC',
+                          textAlign: 'center',
+                          transition: 'transform 0.2s ease, opacity 0.2s ease'
+                        }}
+                      >
+                        <div style={{ fontSize: '9px', fontWeight: 800, color: meta.color }}>{lot.block}</div>
+                        <div style={{ fontSize: '15px', fontWeight: 900, margin: '2px 0' }}>{lot.lot_number}</div>
+                        <div className="tabular-nums" style={{ fontSize: '10px', color: '#CBD5E1' }}>{lot.area || lot.area_m2 || 0} m²</div>
+                        <div style={{ fontSize: '9px', fontWeight: 700, color: meta.color, marginTop: '3px' }}>{meta.label}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="ar-card" style={{ flex: '2 1 560px', minWidth: 0, padding: '16px', overflow: 'auto', minHeight: '420px', maxHeight: '72dvh', backgroundColor: '#050811' }}>
+              <div style={{ transform: `scale(${zoomLevel})`, transformOrigin: 'top left', transition: 'transform 0.15s ease' }}>
+                <svg width="1060" height="680" viewBox="0 0 1060 680" style={{ display: 'block' }}>
+                  <rect x="20" y="20" width="1020" height="640" rx="20" fill="#070B14" stroke="#1E293B" strokeWidth="2" />
+                  <text x="530" y="54" fill="#94A3B8" fontSize="13" fontWeight="800" textAnchor="middle" letterSpacing="2">
+                    {(currentProject && currentProject !== '__ALL__' ? currentProject : (activeProjObj?.name || 'PLANO DE LOTIFICACIÓN')).toUpperCase()}
+                  </text>
+
+                  {projectLots.map((lot, idx) => {
+                    const statusKey = normalizeLotStatus(lot.status);
+                    const meta = LOT_STATUS_META[statusKey] || LOT_STATUS_META.disponible;
+                    const isSelected = selectedLot?.id === lot.id;
+                    const isFiltered = filteredLots.some(fl => fl.id === lot.id);
+                    const coords = getLotCoordinates(lot, idx);
+
+                    return (
+                      <g
+                        key={lot.id}
+                        onClick={() => setSelectedLot(lot)}
+                        style={{ cursor: 'pointer', opacity: isFiltered ? 1 : 0.22, transition: 'opacity 0.2s' }}
+                      >
+                        {lot.polygon_geojson?.coordinates?.[0] ? (
+                          <polygon
+                            points={lot.polygon_geojson.coordinates[0].map(c => `${c[0]},${c[1]}`).join(' ')}
+                            fill={isSelected ? '#111C2E' : meta.bg}
+                            stroke={isSelected ? '#00F5FF' : meta.color}
+                            strokeWidth={isSelected ? 3.5 : 2}
+                          />
+                        ) : (
+                          <>
+                            <rect
+                              x={coords.x} y={coords.y} width={coords.width} height={coords.height} rx="8"
+                              fill={isSelected ? '#111C2E' : '#0B0F19'}
+                              stroke={isSelected ? '#00F5FF' : meta.color}
+                              strokeWidth={isSelected ? 3.5 : 1.8}
+                            />
+                            <rect x={coords.x + 4} y={coords.y + 4} width={coords.width - 8} height={6} rx="3" fill={meta.color} />
+                            <text x={coords.x + coords.width / 2} y={coords.y + 38} fill="#FFFFFF" fontSize="14" fontWeight="800" textAnchor="middle">
+                              {lot.lot_number}
+                            </text>
+                            <text x={coords.x + coords.width / 2} y={coords.y + 56} fill="#9CA3AF" fontSize="9.5" fontWeight="600" textAnchor="middle">
+                              {lot.block}
+                            </text>
+                            <text x={coords.x + coords.width / 2} y={coords.y + 74} fill={meta.color} fontSize="10" fontWeight="700" textAnchor="middle">
+                              {lot.area || lot.area_m2 || 0} m²
+                            </text>
+                          </>
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            </div>
           )}
 
           {/* Lot Technical Drawer */}
@@ -537,11 +647,11 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '14px' }}>
                   <div style={{ backgroundColor: 'var(--bg-surface)', padding: '10px', borderRadius: '10px', border: '1px solid var(--border-subtle)' }}>
                     <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Superficie</div>
-                    <div className="tabular-nums" style={{ fontSize: '15px', fontWeight: 800, color: 'var(--accent-cyan)' }}>{selectedLot.area} m²</div>
+                    <div className="tabular-nums" style={{ fontSize: '15px', fontWeight: 800, color: 'var(--accent-cyan)' }}>{selectedLot.area || selectedLot.area_m2 || 0} m²</div>
                   </div>
                   <div style={{ backgroundColor: 'var(--bg-surface)', padding: '10px', borderRadius: '10px', border: '1px solid var(--border-subtle)' }}>
                     <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Dimensiones</div>
-                    <div className="tabular-nums" style={{ fontSize: '14px', fontWeight: 700 }}>{selectedLot.frontage || 10}m × {selectedLot.depth || 20}m</div>
+                    <div className="tabular-nums" style={{ fontSize: '14px', fontWeight: 700 }}>{selectedLot.frontage || 0}m × {selectedLot.depth || 0}m</div>
                   </div>
                   <div style={{ backgroundColor: 'var(--bg-surface)', padding: '10px', borderRadius: '10px', border: '1px solid var(--border-subtle)' }}>
                     <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Precio / m²</div>
@@ -555,7 +665,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
 
                 <div style={{ backgroundColor: 'var(--bg-surface)', padding: '10px 12px', borderRadius: '10px', border: '1px solid var(--border-subtle)', marginBottom: '12px', fontSize: '12px' }}>
                   <div style={{ color: 'var(--text-muted)', fontSize: '11px' }}>Colindancias y Orientación ({selectedLot.stage || 'Etapa 1'})</div>
-                  <div style={{ fontWeight: 600, marginTop: '2px' }}>{selectedLot.boundaries || selectedLot.boundaries_text || selectedLot.orientation || 'Norte 10m Calle Principal; Sur 10m Colindante'}</div>
+                  <div style={{ fontWeight: 600, marginTop: '2px' }}>{selectedLot.boundaries || selectedLot.boundaries_text || selectedLot.orientation || 'Sin colindancias capturadas aún.'}</div>
                 </div>
 
                 {selectedLot.client_name && (
@@ -611,12 +721,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                           <span style={{ color: 'var(--accent-cyan)', fontWeight: 600, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             • {d.title || d.file_name} <small style={{ color: 'var(--accent-purple)' }}>({d.version_label || `v${d.version || 1}`})</small>
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => setPreviewDoc(d)}
-                            className="ar-btn ar-btn-sm ar-btn-outline-purple"
-                            style={{ minHeight: '30px', padding: '4px 8px' }}
-                          >
+                          <button type="button" onClick={() => setPreviewDoc(d)} className="ar-btn ar-btn-sm ar-btn-outline-purple" style={{ minHeight: '30px', padding: '4px 8px' }}>
                             <EyeIcon size={13} /> Ver
                           </button>
                         </div>
@@ -629,7 +734,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                 {drawerCalc && (
                   <div style={{ backgroundColor: 'var(--bg-surface)', padding: '14px', borderRadius: '12px', border: '1px solid var(--border-subtle)', marginBottom: '14px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '10px', fontSize: '12px', fontWeight: 700, color: 'var(--accent-purple)' }}>
-                      <SparklesIcon size={15} /> Simulador Rápido ({quoteMonths}M • {quoteInterestRate}% anual)
+                      <SparklesIcon size={15} /> Simulador ({quoteMonths}M • {quoteInterestRate}% anual {!canEditRate ? '· Fija' : ''})
                     </div>
                     <div style={{ display: 'flex', gap: '6px', marginBottom: '10px', flexWrap: 'wrap' }}>
                       {[10, 20, 30].map(pct => (
@@ -664,24 +769,15 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                   </div>
                 )}
 
-                {/* Chained Action Buttons respecting RBAC */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   {canQuote && (
-                    <button
-                      onClick={() => setShowQuotationModal(true)}
-                      className="ar-btn ar-btn-outline-cyan"
-                      style={{ width: '100%' }}
-                    >
+                    <button onClick={() => setShowQuotationModal(true)} className="ar-btn ar-btn-outline-cyan" style={{ width: '100%' }}>
                       📄 Cotizar y Tabla de Amortización
                     </button>
                   )}
 
                   {normalizeLotStatus(selectedLot.status) === 'disponible' && canReserve && (
-                    <button
-                      onClick={() => { setShowReservationModal(true); }}
-                      className="ar-btn ar-btn-amber"
-                      style={{ width: '100%' }}
-                    >
+                    <button onClick={() => setShowReservationModal(true)} className="ar-btn ar-btn-amber" style={{ width: '100%' }}>
                       🟡 Apartar Lote (Atómico)
                     </button>
                   )}
@@ -705,7 +801,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
 
                   {canEditMap && normalizeLotStatus(selectedLot.status) === 'disponible' && (
                     <button
-                      onClick={() => { setEditPriceM2(String(selectedLot.price_per_m2 || 1250)); setShowPriceModal(true); }}
+                      onClick={() => { setEditPriceM2(String(selectedLot.price_per_m2 || 0)); setShowPriceModal(true); }}
                       className="ar-btn ar-btn-sm ar-btn-secondary"
                       style={{ width: '100%' }}
                     >
@@ -714,11 +810,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                   )}
 
                   {['apartado', 'reservado', 'bloqueado', 'en_proceso'].includes(normalizeLotStatus(selectedLot.status)) && canCancelReserve && (
-                    <button
-                      onClick={() => setShowCancelModal(true)}
-                      className="ar-btn ar-btn-sm ar-btn-outline-green"
-                      style={{ width: '100%' }}
-                    >
+                    <button onClick={() => setShowCancelModal(true)} className="ar-btn ar-btn-sm ar-btn-outline-green" style={{ width: '100%' }}>
                       🔓 Cancelar / Liberar a Disponible (Con Motivo)
                     </button>
                   )}
@@ -728,7 +820,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
               <div style={{ textAlign: 'center', padding: '40px 12px', color: 'var(--text-muted)' }}>
                 <MapIcon size={42} color="var(--text-subtle)" />
                 <h3 style={{ fontSize: '16px', color: 'var(--text-main)', margin: '12px 0 6px 0' }}>Selecciona un Lote</h3>
-                <p style={{ fontSize: '13px' }}>Haz clic sobre cualquier parcela en el plano interactivo para ver su ficha técnica, cotizar, apartar o vender.</p>
+                <p style={{ fontSize: '13px' }}>Haz clic sobre cualquier parcela en vista 2D, 3D o Tabla para consultar su ficha técnica y operar.</p>
               </div>
             )}
           </div>
@@ -791,16 +883,24 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
                 <div>
-                  <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Tasa Anual (%)</label>
-                  <input type="number" min="0" step="0.5" className="ar-input tabular-nums" style={{ width: '100%' }} value={quoteInterestRate} onChange={(e) => setQuoteInterestRate(Number(e.target.value) || 0)} />
+                  <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                    Tasa Anual (%) {!canEditRate && '🔒'}
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    disabled={!canEditRate}
+                    className="ar-input tabular-nums"
+                    style={{ width: '100%', opacity: canEditRate ? 1 : 0.7 }}
+                    value={quoteInterestRate}
+                    onChange={(e) => canEditRate && setQuoteInterestRate(Number(e.target.value) || 0)}
+                  />
                 </div>
                 <div>
                   <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Descuento (MXN)</label>
                   <input type="number" min="0" step="1000" className="ar-input tabular-nums" style={{ width: '100%' }} value={saleDiscount} onChange={(e) => setSaleDiscount(Number(e.target.value) || 0)} />
                 </div>
-              </div>
-              <div style={{ fontSize: '12px', color: 'var(--text-muted)', backgroundColor: 'var(--bg-surface)', padding: '10px', borderRadius: '8px' }}>
-                Se ejecutará <strong>create_sale_atomic</strong> generando cuotas en <code>sale_installments</code>, comisión en <code>advisor_commissions</code> y entrega en <code>deeding_deliveries</code>.
               </div>
               <button type="submit" disabled={processingTx} className="ar-btn ar-btn-danger-solid" style={{ width: '100%' }}>
                 {processingTx && <ActionSpinner />}
@@ -811,7 +911,6 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
         </div>
       )}
 
-      {/* Chained Quotation Modal */}
       <QuotationModal
         isOpen={showQuotationModal}
         onClose={() => setShowQuotationModal(false)}
@@ -842,7 +941,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
       <ProjectImporterModal
         isOpen={showImporterModal}
         onClose={() => setShowImporterModal(false)}
-        projectName={currentProject}
+        projectName={currentProject === '__ALL__' ? (activeProjObj?.name || '') : currentProject}
         user={user}
         onToast={onToast}
         onImported={(updatedLots) => setLots(updatedLots)}
@@ -851,14 +950,13 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
       <MapBuilderModal
         isOpen={showMapBuilderModal}
         onClose={() => setShowMapBuilderModal(false)}
-        projectName={currentProject}
-        lots={lots}
+        projectName={currentProject === '__ALL__' ? (activeProjObj?.name || '') : currentProject}
+        lots={projectLots}
         user={user}
         onToast={onToast}
         onSaved={(updatedLots) => setLots(updatedLots)}
       />
 
-      {/* Modal Cancelación / Liberación con Motivo Obligatorio */}
       {showCancelModal && selectedLot && (
         <div className="ar-modal-backdrop">
           <div className="ar-card ar-modal-panel" style={{ maxWidth: '440px', padding: '24px', border: '1px solid var(--accent-green)' }}>
@@ -878,7 +976,6 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
         </div>
       )}
 
-      {/* Modal Cambio de Precio Auditado */}
       {showPriceModal && selectedLot && (
         <div className="ar-modal-backdrop">
           <div className="ar-card ar-modal-panel" style={{ maxWidth: '440px', padding: '24px', border: '1px solid var(--accent-cyan)' }}>
@@ -897,10 +994,12 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
           </div>
         </div>
       )}
+
       <DocumentPreviewModal
         isOpen={Boolean(previewDoc)}
         onClose={() => setPreviewDoc(null)}
         doc={previewDoc}
+        user={user}
         allVersions={previewDoc ? lotDocs.filter(x =>
           (x.doc_group || x.title || x.file_name) === (previewDoc.doc_group || previewDoc.title || previewDoc.file_name)
         ) : []}

@@ -2,71 +2,23 @@ import React, { useState, useEffect } from 'react';
 import { PlusIcon, XIcon } from '../components/Icons';
 import { ActionSpinner } from '../components/UIPrimitives';
 
+const MARKETING_STORAGE_KEY = 'ar_marketing_media_v1';
+
 export const Marketing = ({ currentProject }) => {
   const [selectedCategory, setSelectedCategory] = useState(() => {
     try { return sessionStorage.getItem('ar_marketing_cat') || 'all'; } catch { return 'all'; }
   });
-  const [mediaList, setMediaList] = useState([
-    {
-      id: 1,
-      title: 'Brochure Comercial Oficial 2026',
-      category: 'brochure',
-      project: 'Residencial Campestre Los Encinos',
-      type: 'PDF',
-      size: '14.2 MB',
-      date: '15 Oct 2026',
-      thumbnail: '📖',
-      url: '#'
-    },
-    {
-      id: 2,
-      title: 'Render 3D Ingreso Principal y Amenidades',
-      category: 'render',
-      project: 'Residencial Campestre Los Encinos',
-      type: 'PNG / HD',
-      size: '8.5 MB',
-      date: '14 Oct 2026',
-      thumbnail: '🖼️',
-      url: '#'
-    },
-    {
-      id: 3,
-      title: 'Flyer Publicitario Preventa Fase 1',
-      category: 'flyer',
-      project: 'Torres del Sol',
-      type: 'JPG',
-      size: '4.1 MB',
-      date: '12 Oct 2026',
-      thumbnail: '📄',
-      url: '#'
-    },
-    {
-      id: 4,
-      title: 'Video Recorrido Aéreo con Dron (4K)',
-      category: 'video',
-      project: 'Residencial Las Palmas',
-      type: 'MP4',
-      size: '128.0 MB',
-      date: '10 Oct 2026',
-      thumbnail: '🎬',
-      url: '#'
-    },
-    {
-      id: 5,
-      title: 'Plano Topográfico General Autocad/PDF',
-      category: 'plano',
-      project: 'Residencial Campestre Los Encinos',
-      type: 'PDF',
-      size: '22.0 MB',
-      date: '08 Oct 2026',
-      thumbnail: '🗺️',
-      url: '#'
-    }
-  ]);
+  const [mediaList, setMediaList] = useState(() => {
+    try {
+      const saved = localStorage.getItem(MARKETING_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : [];
+    } catch { return []; }
+  });
 
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState('flyer');
+  const [selectedFile, setSelectedFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [toast, setToast] = useState(null);
 
@@ -74,36 +26,49 @@ export const Marketing = ({ currentProject }) => {
     try { sessionStorage.setItem('ar_marketing_cat', selectedCategory); } catch { /* ignore */ }
   }, [selectedCategory]);
 
+  useEffect(() => {
+    try { localStorage.setItem(MARKETING_STORAGE_KEY, JSON.stringify(mediaList)); } catch { /* ignore */ }
+  }, [mediaList]);
+
   const notify = (msg) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3200);
   };
 
   const filteredMedia = mediaList.filter(item => {
-    const matchesProject = !currentProject || item.project === currentProject;
+    const matchesProject = !currentProject || currentProject === '__ALL__' || item.project === currentProject;
     const matchesCategory = selectedCategory === 'all' || item.category === selectedCategory;
     return matchesProject && matchesCategory;
   });
 
   const handleUpload = async (e) => {
     e.preventDefault();
-    if (!newTitle.trim() || uploading) return;
+    if (!newTitle.trim() || !selectedFile || uploading) return;
     setUploading(true);
     try {
-      await new Promise(resolve => setTimeout(resolve, 120));
+      const dataUrl = await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(selectedFile);
+      });
+      const sizeMb = `${Math.max(0.01, selectedFile.size / (1024 * 1024)).toFixed(2)} MB`;
+      const ext = (selectedFile.name.split('.').pop() || 'FILE').toUpperCase();
       const newItem = {
         id: Date.now(),
         title: newTitle.trim(),
+        fileName: selectedFile.name,
         category: newCategory,
-        project: currentProject || 'Residencial Campestre Los Encinos',
-        type: 'PDF/IMG',
-        size: '5.0 MB',
+        project: currentProject && currentProject !== '__ALL__' ? currentProject : 'General',
+        type: ext,
+        size: sizeMb,
         date: new Date().toLocaleDateString('es-MX'),
         thumbnail: newCategory === 'video' ? '🎬' : newCategory === 'render' ? '🖼️' : '📄',
-        url: '#'
+        url: dataUrl
       };
       setMediaList(prev => [newItem, ...prev]);
       setNewTitle('');
+      setSelectedFile(null);
       setIsUploadOpen(false);
       notify(`Material "${newItem.title}" publicado.`);
     } finally {
@@ -238,17 +203,38 @@ export const Marketing = ({ currentProject }) => {
               </div>
 
               <div className="ar-toolbar" style={{ marginTop: '16px' }}>
+                {item.url ? (
+                  <a
+                    href={item.url}
+                    download={item.fileName || `${item.title}.${(item.type || 'file').toLowerCase()}`}
+                    onClick={() => notify(`Descargando archivo: "${item.title}" (${item.size})`)}
+                    className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+                    style={{ flex: 1, textDecoration: 'none' }}
+                  >
+                    Descargar
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    className="ar-btn ar-btn-sm ar-btn-secondary"
+                    style={{ flex: 1 }}
+                  >
+                    Sin archivo adjunto
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => notify(`Descargando archivo oficial: "${item.title}" (${item.size})`)}
-                  className="ar-btn ar-btn-sm ar-btn-outline-cyan"
-                  style={{ flex: 1 }}
-                >
-                  Descargar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => notify(`Enlace de marketing copiado para: ${item.title}`)}
+                  onClick={async () => {
+                    try {
+                      if (navigator.clipboard && item.url) {
+                        await navigator.clipboard.writeText(item.fileName || item.title);
+                      }
+                      notify(`Referencia de "${item.title}" lista para compartir.`);
+                    } catch {
+                      notify(`Material "${item.title}" listo para compartir.`);
+                    }
+                  }}
                   className="ar-btn ar-btn-sm ar-btn-outline-purple"
                   title="Compartir con Cliente"
                 >
@@ -265,16 +251,23 @@ export const Marketing = ({ currentProject }) => {
           <p style={{ fontSize: '16px', fontWeight: 700, color: 'var(--text-main)', marginBottom: '6px' }}>
             No hay material multimedia en esta categoría para el proyecto actual.
           </p>
-          <p style={{ fontSize: '13px', margin: 0 }}>
-            Selecciona otra categoría o sube un nuevo archivo usando el botón superior.
+          <p style={{ fontSize: '13px', margin: '0 0 14px 0' }}>
+            Selecciona otra categoría o sube un archivo real (imagen, PDF, plano o video) usando el botón superior.
           </p>
+          <button
+            type="button"
+            onClick={() => setIsUploadOpen(true)}
+            className="ar-btn ar-btn-primary"
+          >
+            <PlusIcon size={15} color="#030712" /> Subir Primer Material
+          </button>
         </div>
       )}
 
       {/* Upload Modal */}
       {isUploadOpen && (
-        <div className="ar-modal-backdrop">
-          <div className="ar-card ar-modal-panel" style={{
+        <div className="ar-modal-backdrop" onClick={() => setIsUploadOpen(false)}>
+          <div className="ar-card ar-modal-panel" onClick={e => e.stopPropagation()} style={{
             border: '1px solid var(--accent-cyan)',
             maxWidth: '500px',
             padding: '26px'
@@ -284,6 +277,7 @@ export const Marketing = ({ currentProject }) => {
                 Subir Nuevo Material Multimedia
               </h2>
               <button
+                type="button"
                 onClick={() => setIsUploadOpen(false)}
                 className="ar-btn ar-btn-sm ar-btn-secondary"
                 style={{ width: '34px', padding: 0 }}
@@ -329,11 +323,25 @@ export const Marketing = ({ currentProject }) => {
 
               <div>
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '6px' }}>
+                  Archivo Multimedia Real (PDF / Imagen / Video / Plano) *
+                </label>
+                <input
+                  type="file"
+                  required
+                  accept="image/*,video/*,.pdf,.dwg,.dxf,.svg"
+                  onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                  className="ar-input"
+                  style={{ width: '100%', padding: '8px' }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '6px' }}>
                   Proyecto Asociado
                 </label>
                 <input
                   type="text"
-                  value={currentProject}
+                  value={currentProject && currentProject !== '__ALL__' ? currentProject : 'General / Todos'}
                   disabled
                   className="ar-input"
                   style={{ width: '100%', color: 'var(--accent-cyan)', fontWeight: 700 }}
@@ -351,7 +359,7 @@ export const Marketing = ({ currentProject }) => {
                 </button>
                 <button
                   type="submit"
-                  disabled={uploading}
+                  disabled={uploading || !selectedFile}
                   className="ar-btn ar-btn-primary"
                   style={{ flex: 1 }}
                 >

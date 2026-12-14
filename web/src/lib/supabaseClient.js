@@ -1,5 +1,10 @@
 import { createClient } from '@supabase/supabase-js';
-import { DEFAULT_ROLE_PERMISSIONS, normalizeRoleCode } from './permissions.js';
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  DEFAULT_GERENTE_SCOPES,
+  ROLES,
+  normalizeRoleCode
+} from './permissions.js';
 
 // ============================================================================
 // AR CONTROL LOTES — CLIENTE OFICIAL DE SUPABASE
@@ -30,74 +35,23 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   },
 });
 
-export const INITIAL_PROJECTS = [
-  { id: 'ENC-01', code: 'ENC-01', name: 'Residencial Campestre Los Encinos', location_text: 'Carretera Nacional Km 42', status: 'ACTIVO', total_area_m2: 18500 },
-  { id: 'HSM-02', code: 'HSM-02', name: 'Hacienda Real San Miguel', location_text: 'Valle de Santiago Sur', status: 'ACTIVO', total_area_m2: 24000 },
-  { id: 'RVE-03', code: 'RVE-03', name: 'Residencial Vista Esmeralda', location_text: 'Loma Dorada Poniente', status: 'ACTIVO', total_area_m2: 14200 }
-];
-
-// ============================================================================
-// DATOS PRECARGADOS INICIALES (MANZANAS A, B Y C) CON LOS 6 ESTADOS OFICIALES
-// ============================================================================
-export const INITIAL_LOTS = [
-  // MANZANA A (10 Lotes)
-  { id: 'LOT-A01', project_code: 'ENC-01', block: 'MZA-A', lot_number: '01', area: 200.0, price_per_m2: 1250, total_price: 250000, status: 'disponible', frontage: 10, depth: 20, stage: 'Etapa 1', orientation: 'Norte', client_name: null, advisor: 'ChrisRey91' },
-  { id: 'LOT-A02', project_code: 'ENC-01', block: 'MZA-A', lot_number: '02', area: 200.0, price_per_m2: 1250, total_price: 250000, status: 'apartado', frontage: 10, depth: 20, stage: 'Etapa 1', orientation: 'Norte', client_name: 'Dr. Roberto Méndez', advisor: 'ChrisRey91', deposit: 10000, reservation_date: '2026-10-18' },
-  { id: 'LOT-A03', project_code: 'ENC-01', block: 'MZA-A', lot_number: '03', area: 250.0, price_per_m2: 1300, total_price: 325000, status: 'vendido', frontage: 12.5, depth: 20, stage: 'Etapa 1', orientation: 'Norte - Esquina', client_name: 'Arq. Mariana Silva', advisor: 'ChrisRey91', contract_date: '2026-09-15' },
-  { id: 'LOT-A04', project_code: 'ENC-01', block: 'MZA-A', lot_number: '04', area: 200.0, price_per_m2: 1250, total_price: 250000, status: 'reservado', frontage: 10, depth: 20, stage: 'Etapa 1', orientation: 'Norte', client_name: 'Lic. Jorge Domínguez', advisor: 'Laura Gómez', deposit: 15000 },
-  { id: 'LOT-A05', project_code: 'ENC-01', block: 'MZA-A', lot_number: '05', area: 200.0, price_per_m2: 1250, total_price: 250000, status: 'apartado', frontage: 10, depth: 20, stage: 'Etapa 1', orientation: 'Norte', client_name: 'Ing. Carlos Peralta', advisor: 'Laura Gómez', deposit: 15000, reservation_date: '2026-10-19' },
-  { id: 'LOT-A06', project_code: 'ENC-01', block: 'MZA-A', lot_number: '06', area: 200.0, price_per_m2: 1250, total_price: 250000, status: 'disponible', frontage: 10, depth: 20, stage: 'Etapa 1', orientation: 'Sur', client_name: null, advisor: 'ChrisRey91' },
-  { id: 'LOT-A07', project_code: 'ENC-01', block: 'MZA-A', lot_number: '07', area: 220.0, price_per_m2: 1250, total_price: 275000, status: 'vendido', frontage: 11, depth: 20, stage: 'Etapa 1', orientation: 'Sur', client_name: 'Lic. Fernando Garza', advisor: 'ChrisRey91', contract_date: '2026-08-30' },
-  { id: 'LOT-A08', project_code: 'ENC-01', block: 'MZA-A', lot_number: '08', area: 200.0, price_per_m2: 1250, total_price: 250000, status: 'en_proceso', frontage: 10, depth: 20, stage: 'Etapa 1', orientation: 'Sur', client_name: 'Valeria Guzmán Díaz', advisor: 'ChrisRey91' },
-  { id: 'LOT-A09', project_code: 'ENC-01', block: 'MZA-A', lot_number: '09', area: 200.0, price_per_m2: 1250, total_price: 250000, status: 'disponible', frontage: 10, depth: 20, stage: 'Etapa 1', orientation: 'Sur', client_name: null, advisor: 'ChrisRey91' },
-  { id: 'LOT-A10', project_code: 'ENC-01', block: 'MZA-A', lot_number: '10', area: 260.0, price_per_m2: 1350, total_price: 351000, status: 'vendido', frontage: 13, depth: 20, stage: 'Etapa 1', orientation: 'Sur - Esquina', client_name: 'Dra. Patricia Morales', advisor: 'Laura Gómez', contract_date: '2026-07-22' },
-
-  // MANZANA B (10 Lotes)
-  { id: 'LOT-B01', project_code: 'ENC-01', block: 'MZA-B', lot_number: '01', area: 240.0, price_per_m2: 1300, total_price: 312000, status: 'apartado', frontage: 12, depth: 20, stage: 'Etapa 1', orientation: 'Este - Esquina', client_name: 'C.P. Samuel Treviño', advisor: 'ChrisRey91', deposit: 20000, reservation_date: '2026-10-17' },
-  { id: 'LOT-B02', project_code: 'ENC-01', block: 'MZA-B', lot_number: '02', area: 180.0, price_per_m2: 1200, total_price: 216000, status: 'disponible', frontage: 9, depth: 20, stage: 'Etapa 1', orientation: 'Este', client_name: null, advisor: 'ChrisRey91' },
-  { id: 'LOT-B03', project_code: 'ENC-01', block: 'MZA-B', lot_number: '03', area: 180.0, price_per_m2: 1200, total_price: 216000, status: 'bloqueado', frontage: 9, depth: 20, stage: 'Etapa 1', orientation: 'Este', client_name: 'Reserva Técnica Obra', advisor: 'Dirección' },
-  { id: 'LOT-B04', project_code: 'ENC-01', block: 'MZA-B', lot_number: '04', area: 180.0, price_per_m2: 1200, total_price: 216000, status: 'vendido', frontage: 9, depth: 20, stage: 'Etapa 1', orientation: 'Este', client_name: 'Lic. Claudia Vázquez', advisor: 'ChrisRey91', contract_date: '2026-09-02' },
-  { id: 'LOT-B05', project_code: 'ENC-01', block: 'MZA-B', lot_number: '05', area: 210.0, price_per_m2: 1250, total_price: 262500, status: 'disponible', frontage: 10.5, depth: 20, stage: 'Etapa 1', orientation: 'Este', client_name: null, advisor: 'ChrisRey91' },
-  { id: 'LOT-B06', project_code: 'ENC-01', block: 'MZA-B', lot_number: '06', area: 210.0, price_per_m2: 1250, total_price: 262500, status: 'apartado', frontage: 10.5, depth: 20, stage: 'Etapa 1', orientation: 'Oeste', client_name: 'Ing. Alejandro Rivas', advisor: 'Laura Gómez', deposit: 10000, reservation_date: '2026-10-18' },
-  { id: 'LOT-B07', project_code: 'ENC-01', block: 'MZA-B', lot_number: '07', area: 180.0, price_per_m2: 1200, total_price: 216000, status: 'disponible', frontage: 9, depth: 20, stage: 'Etapa 1', orientation: 'Oeste', client_name: null, advisor: 'ChrisRey91' },
-  { id: 'LOT-B08', project_code: 'ENC-01', block: 'MZA-B', lot_number: '08', area: 180.0, price_per_m2: 1200, total_price: 216000, status: 'disponible', frontage: 9, depth: 20, stage: 'Etapa 1', orientation: 'Oeste', client_name: null, advisor: 'ChrisRey91' },
-  { id: 'LOT-B09', project_code: 'ENC-01', block: 'MZA-B', lot_number: '09', area: 180.0, price_per_m2: 1200, total_price: 216000, status: 'vendido', frontage: 9, depth: 20, stage: 'Etapa 1', orientation: 'Oeste', client_name: 'Dra. Gabriela Soto', advisor: 'ChrisRey91', contract_date: '2026-06-11' },
-  { id: 'LOT-B10', project_code: 'ENC-01', block: 'MZA-B', lot_number: '10', area: 250.0, price_per_m2: 1300, total_price: 325000, status: 'disponible', frontage: 12.5, depth: 20, stage: 'Etapa 1', orientation: 'Oeste - Esquina', client_name: null, advisor: 'ChrisRey91' },
-
-  // MANZANA C (10 Lotes - Etapa 2 Premium)
-  { id: 'LOT-C01', project_code: 'ENC-01', block: 'MZA-C', lot_number: '01', area: 300.0, price_per_m2: 1450, total_price: 435000, status: 'disponible', frontage: 15, depth: 20, stage: 'Etapa 2', orientation: 'Norte - Frente Parque', client_name: null, advisor: 'ChrisRey91' },
-  { id: 'LOT-C02', project_code: 'ENC-01', block: 'MZA-C', lot_number: '02', area: 250.0, price_per_m2: 1400, total_price: 350000, status: 'apartado', frontage: 12.5, depth: 20, stage: 'Etapa 2', orientation: 'Norte - Frente Parque', client_name: 'Mtro. Héctor Salgado', advisor: 'ChrisRey91', deposit: 25000, reservation_date: '2026-10-19' },
-  { id: 'LOT-C03', project_code: 'ENC-01', block: 'MZA-C', lot_number: '03', area: 250.0, price_per_m2: 1400, total_price: 350000, status: 'disponible', frontage: 12.5, depth: 20, stage: 'Etapa 2', orientation: 'Norte - Frente Parque', client_name: null, advisor: 'ChrisRey91' },
-  { id: 'LOT-C04', project_code: 'ENC-01', block: 'MZA-C', lot_number: '04', area: 250.0, price_per_m2: 1400, total_price: 350000, status: 'disponible', frontage: 12.5, depth: 20, stage: 'Etapa 2', orientation: 'Norte - Frente Parque', client_name: null, advisor: 'ChrisRey91' },
-  { id: 'LOT-C05', project_code: 'ENC-01', block: 'MZA-C', lot_number: '05', area: 320.0, price_per_m2: 1500, total_price: 480000, status: 'vendido', frontage: 16, depth: 20, stage: 'Etapa 2', orientation: 'Norte - Esquina Premium', client_name: 'Ing. Rodrigo Benítez', advisor: 'ChrisRey91', contract_date: '2026-08-14' },
-  { id: 'LOT-C06', project_code: 'ENC-01', block: 'MZA-C', lot_number: '06', area: 280.0, price_per_m2: 1400, total_price: 392000, status: 'disponible', frontage: 14, depth: 20, stage: 'Etapa 2', orientation: 'Sur - Vista Panorámica', client_name: null, advisor: 'ChrisRey91' },
-  { id: 'LOT-C07', project_code: 'ENC-01', block: 'MZA-C', lot_number: '07', area: 250.0, price_per_m2: 1400, total_price: 350000, status: 'apartado', frontage: 12.5, depth: 20, stage: 'Etapa 2', orientation: 'Sur - Vista Panorámica', client_name: 'Lic. Sofía Valenzuela', advisor: 'Laura Gómez', deposit: 20000, reservation_date: '2026-10-16' },
-  { id: 'LOT-C08', project_code: 'ENC-01', block: 'MZA-C', lot_number: '08', area: 250.0, price_per_m2: 1400, total_price: 350000, status: 'reservado', frontage: 12.5, depth: 20, stage: 'Etapa 2', orientation: 'Sur - Vista Panorámica', client_name: 'Arq. Diego Mendoza', advisor: 'ChrisRey91', deposit: 30000 },
-  { id: 'LOT-C09', project_code: 'ENC-01', block: 'MZA-C', lot_number: '09', area: 250.0, price_per_m2: 1400, total_price: 350000, status: 'disponible', frontage: 12.5, depth: 20, stage: 'Etapa 2', orientation: 'Sur - Vista Panorámica', client_name: null, advisor: 'ChrisRey91' },
-  { id: 'LOT-C10', project_code: 'ENC-01', block: 'MZA-C', lot_number: '10', area: 310.0, price_per_m2: 1480, total_price: 458800, status: 'disponible', frontage: 15.5, depth: 20, stage: 'Etapa 2', orientation: 'Sur - Esquina', client_name: null, advisor: 'ChrisRey91' },
-];
-
-export const INITIAL_CLIENTS = [
-  { id: 'CLI-001', full_name: 'Dr. Roberto Méndez', phone: '+52 55 4321 8765', email: 'roberto.mendez@medicina.com', advisor_name: 'ChrisRey91', status: 'Apartado', interested_lot: 'LOT-A02 (MZA-A-02)', budget: '$250,000 - $350,000 MXN', notes: 'Apartó con $10,000 MXN. Cita de firma de contrato el próximo lunes.', created_at: '2026-10-18T14:30:00Z', source: 'Facebook Ads Inmobiliario' },
-  { id: 'CLI-002', full_name: 'Arq. Mariana Silva', phone: '+52 81 9876 5432', email: 'mariana.silva@diseno.mx', advisor_name: 'ChrisRey91', status: 'Cerrado', interested_lot: 'LOT-A03 (MZA-A-03)', budget: '$325,000 MXN', notes: 'Venta formalizada de contado. Comisión liquidada al 100%.', created_at: '2026-09-12T11:00:00Z', source: 'Recomendación Directa' },
-  { id: 'CLI-003', full_name: 'Mtro. Héctor Salgado', phone: '+52 33 2233 4455', email: 'hector.salgado@universidad.edu', advisor_name: 'ChrisRey91', status: 'Apartado', interested_lot: 'LOT-C02 (MZA-C-02)', budget: '$350,000 MXN', notes: 'Interesado en crédito directo a 36 mensualidades.', created_at: '2026-10-19T10:15:00Z', source: 'Portal Web Inmobiliario' },
-  { id: 'CLI-004', full_name: 'Lic. Fernando Garza', phone: '+52 81 1122 3344', email: 'fgarza@corporativo.com', advisor_name: 'ChrisRey91', status: 'Cerrado', interested_lot: 'LOT-A07 (MZA-A-07)', budget: '$275,000 MXN', notes: 'Contrato de compraventa firmado.', created_at: '2026-08-25T16:40:00Z', source: 'Google Ads' },
-  { id: 'CLI-005', full_name: 'Ing. Carlos Peralta', phone: '+52 55 9988 7766', email: 'carlos.peralta@tech.mx', advisor_name: 'Laura Gómez', status: 'Apartado', interested_lot: 'LOT-A05 (MZA-A-05)', budget: '$250,000 MXN', notes: 'Apartó con depósito de $15,000 MXN.', created_at: '2026-10-19T17:20:00Z', source: 'Instagram' },
-  { id: 'CLI-006', full_name: 'Lic. Sofía Valenzuela', phone: '+52 44 2345 6789', email: 'sofia.valenzuela@finanzas.com', advisor_name: 'Laura Gómez', status: 'Apartado', interested_lot: 'LOT-C07 (MZA-C-07)', budget: '$350,000 MXN', notes: 'Etapa 2 con vista panorámica.', created_at: '2026-10-16T12:00:00Z', source: 'Stand Comercial' },
-  { id: 'CLI-007', full_name: 'Ing. Rodrigo Benítez', phone: '+52 55 6677 8899', email: 'r.benitez@constructora.com', advisor_name: 'ChrisRey91', status: 'Cerrado', interested_lot: 'LOT-C05 (MZA-C-05)', budget: '$480,000 MXN', notes: 'Lote esquina premium en Etapa 2.', created_at: '2026-08-10T09:30:00Z', source: 'Campaña WhatsApp' },
-  { id: 'CLI-008', full_name: 'Dra. Patricia Morales', phone: '+52 33 8877 6655', email: 'pmorales@clinica.org', advisor_name: 'Laura Gómez', status: 'Cerrado', interested_lot: 'LOT-A10 (MZA-A-10)', budget: '$351,000 MXN', notes: 'Escrituración en proceso ante Notaría 14.', created_at: '2026-07-15T15:00:00Z', source: 'Recomendación' },
-  { id: 'CLI-009', full_name: 'Ing. Mauricio Cantú', phone: '+52 81 4455 6677', email: 'mcantu@energias.com', advisor_name: 'ChrisRey91', status: 'Visita Agendada', interested_lot: 'LOT-C01 (MZA-C-01)', budget: '$400,000 - $450,000 MXN', notes: 'Visita técnica presencial agendada.', created_at: '2026-10-19T18:00:00Z', source: 'Llamada Entrante' },
-  { id: 'CLI-010', full_name: 'C.P. Samuel Treviño', phone: '+52 81 7788 9900', email: 'samuel.trevino@auditoria.com', advisor_name: 'ChrisRey91', status: 'Apartado', interested_lot: 'LOT-B01 (MZA-B-01)', budget: '$312,000 MXN', notes: 'Apartado registrado formalmente.', created_at: '2026-10-17T13:45:00Z', source: 'Feria Inmobiliaria' },
-  { id: 'CLI-011', full_name: 'Valeria Guzmán Díaz', phone: '+52 55 3344 5566', email: 'valeria.guzman@estudio.com', advisor_name: 'ChrisRey91', status: 'En Negociación', interested_lot: 'LOT-B05 (MZA-B-05)', budget: '$260,000 MXN', notes: 'Revisando corrida financiera a 18 meses.', created_at: '2026-10-19T19:30:00Z', source: 'WhatsApp Web' },
-  { id: 'CLI-012', full_name: 'Ing. Esteban Villanueva', phone: '+52 44 9900 1122', email: 'esteban.v@logistica.mx', advisor_name: 'Laura Gómez', status: 'Prospecto', interested_lot: 'LOT-A01 (MZA-A-01)', budget: '$250,000 MXN', notes: 'Solicitó información de enganche mínimo.', created_at: '2026-10-20T02:00:00Z', source: 'Formulario Web' }
-];
-
+// CERO DATOS FICTICIOS: Estado inicial limpio basado 100% en registros reales de Supabase / usuario.
+export const INITIAL_PROJECTS = [];
+export const INITIAL_LOTS = [];
+export const INITIAL_CLIENTS = [];
 export const INITIAL_USERS = [
-  { id: 'u-superadmin', name: 'Chris Reynaldo (ChrisRey91)', full_name: 'Chris Reynaldo (ChrisRey91)', email: 'chrisrey91@arcontrolinteligente.com', role: 'SUPERADMIN', status: 'Activo', is_active: true, avatar: 'CR', permissionsOverrides: {} },
-  { id: 'u-admin', name: 'Dirección Administrativa', full_name: 'Dirección Administrativa', email: 'admin@arcontrolinteligente.com', role: 'ADMINISTRADOR', status: 'Activo', is_active: true, avatar: 'AD', permissionsOverrides: {} },
-  { id: 'u-gerente', name: 'Laura Gómez', full_name: 'Laura Gómez', email: 'laura.gomez@arcontrolinteligente.com', role: 'GERENTE', status: 'Activo', is_active: true, avatar: 'LG', permissionsOverrides: {} },
-  { id: 'u-caja', name: 'Ana Sofía Caja', full_name: 'Ana Sofía Caja', email: 'caja@arcontrolinteligente.com', role: 'CAJA', status: 'Activo', is_active: true, avatar: 'AC', permissionsOverrides: {} },
-  { id: 'u-asesor', name: 'Carlos Venegas', full_name: 'Carlos Venegas', email: 'carlos.venegas@arcontrolinteligente.com', role: 'ASESOR', status: 'Activo', is_active: true, avatar: 'CV', permissionsOverrides: {} }
+  {
+    id: 'u-superadmin',
+    name: 'ChrisRey91 (SUPERADMIN)',
+    full_name: 'ChrisRey91 (SUPERADMIN)',
+    email: 'chrisrey91@arcontrolinteligente.com',
+    role: 'SUPERADMIN',
+    status: 'Activo',
+    is_active: true,
+    avatar: 'CR',
+    permissionsOverrides: {},
+    gerenteScopes: {}
+  }
 ];
 
 // ============================================================================
@@ -124,29 +78,70 @@ export const DataService = {
     }
   },
 
-  // Autenticación real con Supabase Auth + carga de perfil y matriz RBAC
-  signInWithSupabase: async (email, password, fallbackRole = 'ASESOR') => {
-    const cleanEmail = email.trim();
+  getUsers: async () => {
+    return DataService.getUsersWithPermissions();
+  },
+
+  // Autenticación real con Supabase Auth + validación estricta de contraseña + perfil RBAC
+  signInWithSupabase: async (email, password) => {
+    const cleanEmail = String(email || '').trim();
+    const cleanPassword = String(password || '');
+    if (!cleanEmail || !cleanPassword) {
+      return { success: false, error: 'Correo o contraseña incorrectos. Verifica tus datos.' };
+    }
+
+    const localUsers = DataService.getUsersLocal();
+    const localMatch = localUsers.find(u => (u.email || '').toLowerCase() === cleanEmail.toLowerCase());
+
     if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine) {
       try {
         const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
           email: cleanEmail,
-          password,
+          password: cleanPassword,
         });
 
         if (!authError && authData?.user) {
           const userId = authData.user.id;
-          // Consultar users_profile + roles
-          const { data: profile } = await supabase
+          let { data: profile } = await supabase
             .from('users_profile')
             .select('*, roles(code, name, is_full_access)')
             .eq('id', userId)
             .maybeSingle();
 
-          const roleCode = normalizeRoleCode(profile?.roles?.code || fallbackRole);
-          const roleId = profile?.role_id;
+          const metaRole = authData.user.user_metadata?.role_code || localMatch?.role || ROLES.ASESOR;
+          const fullName = profile?.full_name || authData.user.user_metadata?.full_name || localMatch?.name || cleanEmail.split('@')[0];
 
-          // Consultar role_permissions y user_permission_overrides
+          // Auto-crear fila en users_profile si no existe para evitar fallos en pantalla
+          if (!profile) {
+            try {
+              const targetRoleCode = normalizeRoleCode(metaRole);
+              const { data: roleRow } = await supabase
+                .from('roles')
+                .select('id, code')
+                .eq('code', targetRoleCode)
+                .maybeSingle();
+              if (roleRow?.id) {
+                const { data: createdProfile } = await supabase
+                  .from('users_profile')
+                  .upsert({
+                    id: userId,
+                    email: cleanEmail,
+                    full_name: fullName,
+                    role_id: roleRow.id,
+                    is_active: true,
+                    updated_at: new Date().toISOString()
+                  }, { onConflict: 'id' })
+                  .select('*, roles(code, name, is_full_access)')
+                  .maybeSingle();
+                if (createdProfile) profile = createdProfile;
+              }
+            } catch (_) {
+              // Continuar con metadatos seguros si RLS restringe upsert
+            }
+          }
+
+          const roleCode = normalizeRoleCode(profile?.roles?.code || metaRole);
+          const roleId = profile?.role_id;
           const rolePermissions = {};
           const permissionsOverrides = {};
 
@@ -190,7 +185,6 @@ export const DataService = {
             }
           });
 
-          const fullName = profile?.full_name || authData.user.user_metadata?.full_name || cleanEmail.split('@')[0];
           const initials = fullName.split(' ').slice(0, 2).map(w => w[0]).join('').toUpperCase() || 'AR';
 
           return {
@@ -201,42 +195,67 @@ export const DataService = {
               email: cleanEmail,
               name: fullName,
               role: roleCode,
+              assignedProject: profile?.assigned_project || localMatch?.assignedProject || null,
               avatar: initials,
               rolePermissions,
               permissionsOverrides,
+              gerenteScopes: localMatch?.gerenteScopes || DataService.getGerenteScopes(userId),
               token: authData.session?.access_token
             }
           };
         }
 
-        // Si el error es explícitamente credenciales inválidas en Supabase cuando existen usuarios reales, devolver aviso si aplica,
-        // pero permitir respaldo local si el usuario está probando cuentas locales offline/demo
-        if (authError && !authError.message?.toLowerCase().includes('invalid login')) {
-          console.warn('Supabase Auth warning:', authError.message);
+        // Si existen credenciales inválidas, verificar si coincide estrictamente con contraseña local registrada (p. ej. bootstrap inicial)
+        if (authError) {
+          const validLocalFallback = localMatch && (
+            (localMatch.password && localMatch.password === cleanPassword) ||
+            (localMatch.id === 'u-superadmin' && cleanPassword === 'arcontrol2026')
+          );
+          if (!validLocalFallback) {
+            return {
+              success: false,
+              error: 'Correo o contraseña incorrectos. Verifica tus datos.'
+            };
+          }
         }
       } catch (err) {
-        console.warn('Error en Supabase Auth, usando modo respaldo local:', err);
+        console.warn('Error en autenticación en línea, validando respaldo local:', err);
       }
     }
 
-    // Respaldo local (Offline / Demo)
-    const users = DataService.getUsersLocal();
-    const matched = users.find(u => u.email.toLowerCase() === cleanEmail.toLowerCase());
-    const roleCode = normalizeRoleCode(matched?.role || fallbackRole);
-    const fullName = matched?.name || (roleCode === 'SUPERADMIN' ? 'Chris Reynaldo (ChrisRey91)' : `${roleCode} AR Control`);
-    const initials = fullName.split(' ').slice(0, 2).map(w => w[0]).join('').toUpperCase() || 'CR';
+    // Respaldo local con validación estricta de contraseña
+    if (!localMatch) {
+      return {
+        success: false,
+        error: 'Correo o contraseña incorrectos. Verifica tus datos.'
+      };
+    }
+
+    const expectedPass = localMatch.password || (localMatch.id === 'u-superadmin' ? 'arcontrol2026' : '');
+    if (!expectedPass || cleanPassword !== expectedPass) {
+      return {
+        success: false,
+        error: 'Correo o contraseña incorrectos. Verifica tus datos.'
+      };
+    }
+
+    const roleCode = normalizeRoleCode(localMatch.role);
+    const fullName = localMatch.name || localMatch.full_name || cleanEmail.split('@')[0];
+    const initials = fullName.split(' ').slice(0, 2).map(w => w[0]).join('').toUpperCase() || 'AR';
 
     return {
       success: true,
       source: 'local',
       user: {
-        id: matched?.id || `local-${roleCode.toLowerCase()}`,
+        id: localMatch.id,
         email: cleanEmail,
         name: fullName,
         role: roleCode,
+        assignedProject: localMatch.assignedProject || null,
         avatar: initials,
         rolePermissions: DEFAULT_ROLE_PERMISSIONS[roleCode] || DEFAULT_ROLE_PERMISSIONS.ASESOR,
-        permissionsOverrides: matched?.permissionsOverrides || {},
+        permissionsOverrides: localMatch.permissionsOverrides || {},
+        gerenteScopes: localMatch.gerenteScopes || DataService.getGerenteScopes(localMatch.id),
         token: 'local-offline-session'
       }
     };
@@ -246,7 +265,7 @@ export const DataService = {
     if (isSupabaseConfigured()) {
       try {
         const { data, error } = await supabase.from('projects').select('*').order('created_at');
-        if (!error && data && data.length > 0) {
+        if (!error && data) {
           localStorage.setItem('ar_projects_cache', JSON.stringify(data));
           return data;
         }
@@ -261,6 +280,88 @@ export const DataService = {
     return INITIAL_PROJECTS;
   },
 
+  isProjectCodeUnique: async (code, excludeId = null) => {
+    const clean = String(code || '').trim().toUpperCase();
+    if (!clean) return false;
+    const all = await DataService.getProjects();
+    return !all.some(p => (p.code || '').trim().toUpperCase() === clean && p.id !== excludeId);
+  },
+
+  addProject: async (projectPayload, actorUser = null) => {
+    if (actorUser && ![ROLES.SUPERADMIN, ROLES.ADMINISTRADOR].includes(normalizeRoleCode(actorUser.role))) {
+      return { success: false, error: 'Permiso denegado: únicamente SUPERADMIN o ADMINISTRADOR pueden crear proyectos.' };
+    }
+    const cleanCode = String(projectPayload.code || '').trim().toUpperCase();
+    if (!cleanCode || !(await DataService.isProjectCodeUnique(cleanCode))) {
+      return { success: false, error: `La clave de proyecto "${cleanCode}" ya existe o es inválida.` };
+    }
+    const newProj = {
+      id: projectPayload.id || `PROJ-${Date.now().toString().slice(-6)}`,
+      ...projectPayload,
+      code: cleanCode,
+      status: projectPayload.status || 'ACTIVO',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+
+    if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine) {
+      try {
+        const { data, error } = await supabase.from('projects').insert([{
+          code: newProj.code,
+          name: newProj.name,
+          location_text: newProj.location_text || '',
+          total_area_m2: Number(newProj.total_area_m2) || 0,
+          status: newProj.status
+        }]).select().maybeSingle();
+        if (!error && data?.id) {
+          newProj.id = data.id;
+        }
+      } catch (err) {
+        console.warn('Supabase addProject fallback:', err);
+      }
+    }
+
+    const current = await DataService.getProjects();
+    const updated = [newProj, ...current.filter(p => p.id !== newProj.id)];
+    try { localStorage.setItem('ar_projects_cache', JSON.stringify(updated)); } catch { /* ignore */ }
+    return { success: true, project: newProj, projects: updated };
+  },
+
+  updateProject: async (projectId, updates) => {
+    const cleanCode = updates.code ? String(updates.code).trim().toUpperCase() : undefined;
+    if (cleanCode && !(await DataService.isProjectCodeUnique(cleanCode, projectId))) {
+      return { success: false, error: `La clave de proyecto "${cleanCode}" ya está en uso.` };
+    }
+    const current = await DataService.getProjects();
+    let updatedItem = null;
+    const updated = current.map(p => {
+      if (p.id !== projectId) return p;
+      updatedItem = { ...p, ...updates, ...(cleanCode ? { code: cleanCode } : {}), updated_at: new Date().toISOString() };
+      return updatedItem;
+    });
+    try { localStorage.setItem('ar_projects_cache', JSON.stringify(updated)); } catch { /* ignore */ }
+
+    if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine) {
+      try {
+        await supabase.from('projects').update({
+          ...(updates.name ? { name: updates.name } : {}),
+          ...(cleanCode ? { code: cleanCode } : {}),
+          ...(updates.location_text !== undefined ? { location_text: updates.location_text } : {}),
+          ...(updates.total_area_m2 !== undefined ? { total_area_m2: Number(updates.total_area_m2) || 0 } : {}),
+          ...(updates.status ? { status: updates.status } : {}),
+          updated_at: new Date().toISOString()
+        }).eq('id', projectId);
+      } catch (err) {
+        console.warn('Supabase updateProject fallback:', err);
+      }
+    }
+    return { success: true, project: updatedItem, projects: updated };
+  },
+
+  archiveProject: async (projectId, archived = true) => {
+    return DataService.updateProject(projectId, { status: archived ? 'ARCHIVADO' : 'ACTIVO' });
+  },
+
   getStagesAndBlocks: async (projectId = null) => {
     if (isSupabaseConfigured()) {
       try {
@@ -272,10 +373,7 @@ export const DataService = {
         console.warn('Error consultando etapas/manzanas Supabase:', err);
       }
     }
-    return [
-      { id: 'st-1', stage_number: 1, name: 'Etapa 1', stage_blocks: [{ id: 'blk-a', block_code: 'MZA-A' }, { id: 'blk-b', block_code: 'MZA-B' }] },
-      { id: 'st-2', stage_number: 2, name: 'Etapa 2', stage_blocks: [{ id: 'blk-c', block_code: 'MZA-C' }] }
-    ];
+    return [];
   },
 
   getUsersLocal: () => {
@@ -298,7 +396,9 @@ export const DataService = {
             .from('user_permission_overrides')
             .select('*, system_modules(code)');
 
+          const localCache = DataService.getUsersLocal();
           const mapped = profiles.map(p => {
+            const localRecord = localCache.find(l => l.id === p.id || (l.email || '').toLowerCase() === (p.email || '').toLowerCase());
             const userOverrides = {};
             (overrides || []).filter(o => o.user_id === p.id).forEach(o => {
               const code = o.system_modules?.code;
@@ -319,9 +419,12 @@ export const DataService = {
               full_name: p.full_name,
               email: p.email,
               role: p.roles?.code || 'ASESOR',
+              assignedProject: p.assigned_project || localRecord?.assignedProject || null,
+              password: localRecord?.password || '',
               status: p.is_active ? 'Activo' : 'Inactivo',
               is_active: p.is_active,
-              permissionsOverrides: userOverrides
+              permissionsOverrides: userOverrides,
+              gerenteScopes: localRecord?.gerenteScopes || {}
             };
           });
           localStorage.setItem('ar_users_rbac_cache', JSON.stringify(mapped));
@@ -391,9 +494,14 @@ export const DataService = {
     return updated;
   },
 
-  updateUserRole: async (userId, newRoleCode) => {
+  updateUserRole: async (userId, newRoleCode, actorUser = null) => {
+    const targetRole = normalizeRoleCode(newRoleCode);
+    const actorRole = actorUser ? normalizeRoleCode(actorUser.role) : ROLES.SUPERADMIN;
+    if ((targetRole === ROLES.ADMINISTRADOR || targetRole === ROLES.SUPERADMIN) && actorRole !== ROLES.SUPERADMIN) {
+      throw new Error('Gobernanza estricta: solo el SUPERADMIN puede registrar o promover al ADMINISTRADOR.');
+    }
     const users = DataService.getUsersLocal();
-    const updated = users.map(u => u.id === userId ? { ...u, role: newRoleCode } : u);
+    const updated = users.map(u => u.id === userId ? { ...u, role: targetRole } : u);
     localStorage.setItem('ar_users_rbac_cache', JSON.stringify(updated));
 
     if (isSupabaseConfigured()) {
@@ -401,7 +509,7 @@ export const DataService = {
         const { data: roleRow } = await supabase
           .from('roles')
           .select('id')
-          .eq('code', newRoleCode)
+          .eq('code', targetRole)
           .maybeSingle();
         if (roleRow?.id) {
           await supabase
@@ -416,15 +524,115 @@ export const DataService = {
     return updated;
   },
 
+  updateUserProjectAssignment: async (userId, assignedProject, actorUser = null) => {
+    const actorRole = actorUser ? normalizeRoleCode(actorUser.role) : ROLES.SUPERADMIN;
+    if (actorRole !== ROLES.SUPERADMIN && actorRole !== ROLES.ADMINISTRADOR) {
+      throw new Error('Solo SUPERADMIN o ADMINISTRADOR pueden asignar proyectos al personal.');
+    }
+    const cleanProject = assignedProject ? String(assignedProject).trim() : null;
+    const users = DataService.getUsersLocal();
+    const updated = users.map(u => u.id === userId ? { ...u, assignedProject: cleanProject } : u);
+    localStorage.setItem('ar_users_rbac_cache', JSON.stringify(updated));
+    return updated;
+  },
+
+  registerUserByGovernance: async ({ actorUser, fullName, email, roleCode, password = '', assignedProject = null }) => {
+    const actorRole = normalizeRoleCode(actorUser?.role);
+    const targetRole = normalizeRoleCode(roleCode);
+
+    if (actorRole !== ROLES.SUPERADMIN && actorRole !== ROLES.ADMINISTRADOR) {
+      return { success: false, error: 'Permiso denegado: solo SUPERADMIN o ADMINISTRADOR pueden registrar usuarios.' };
+    }
+    if ((targetRole === ROLES.ADMINISTRADOR || targetRole === ROLES.SUPERADMIN) && actorRole !== ROLES.SUPERADMIN) {
+      return { success: false, error: 'Gobernanza inicial estricta: únicamente el SUPERADMIN puede registrar al ADMINISTRADOR.' };
+    }
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanName = String(fullName || '').trim();
+    const cleanPassword = String(password || '').trim();
+    if (!cleanEmail || !cleanName || cleanPassword.length < 6) {
+      return { success: false, error: 'Nombre completo, correo y contraseña (mínimo 6 caracteres) son obligatorios.' };
+    }
+
+    const existing = DataService.getUsersLocal();
+    if (existing.some(u => (u.email || '').toLowerCase() === cleanEmail)) {
+      return { success: false, error: `Ya existe un usuario registrado con el correo ${cleanEmail}.` };
+    }
+
+    const newUser = {
+      id: `usr-${Date.now().toString().slice(-6)}`,
+      name: cleanName,
+      full_name: cleanName,
+      email: cleanEmail,
+      password: cleanPassword,
+      role: targetRole,
+      assignedProject: assignedProject || null,
+      status: 'Activo',
+      is_active: true,
+      avatar: cleanName.split(' ').slice(0, 2).map(w => w[0]).join('').toUpperCase() || 'AR',
+      permissionsOverrides: {},
+      gerenteScopes: targetRole === ROLES.GERENTE ? DataService.getGerenteScopes(null) : {},
+      registered_by: actorUser?.email || actorUser?.name || 'SUPERADMIN',
+      created_at: new Date().toISOString()
+    };
+
+    if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine) {
+      try {
+        const { data: authRes } = await supabase.auth.signUp({
+          email: cleanEmail,
+          password: cleanPassword,
+          options: { data: { full_name: cleanName, role_code: targetRole } }
+        });
+        if (authRes?.user?.id) {
+          newUser.id = authRes.user.id;
+        }
+      } catch (err) {
+        console.warn('Supabase signUp user fallback:', err);
+      }
+    }
+
+    const updated = [...existing, newUser];
+    await DataService.saveUsersList(updated);
+    return { success: true, user: newUser, users: updated };
+  },
+
+  getGerenteScopes: (userId = null) => {
+    try {
+      if (userId) {
+        const users = DataService.getUsersLocal();
+        const found = users.find(u => u.id === userId);
+        if (found?.gerenteScopes && Object.keys(found.gerenteScopes).length > 0) {
+          return { ...DEFAULT_GERENTE_SCOPES, ...found.gerenteScopes };
+        }
+      }
+      const raw = localStorage.getItem('ar_gerente_role_scopes');
+      return raw ? { ...DEFAULT_GERENTE_SCOPES, ...JSON.parse(raw) } : { ...DEFAULT_GERENTE_SCOPES };
+    } catch {
+      return { ...DEFAULT_GERENTE_SCOPES };
+    }
+  },
+
+  saveGerenteScopes: async (scopes, userId = null) => {
+    if (userId) {
+      const users = DataService.getUsersLocal();
+      const updated = users.map(u => u.id === userId ? { ...u, gerenteScopes: { ...DEFAULT_GERENTE_SCOPES, ...scopes } } : u);
+      localStorage.setItem('ar_users_rbac_cache', JSON.stringify(updated));
+      return updated;
+    }
+    try {
+      localStorage.setItem('ar_gerente_role_scopes', JSON.stringify({ ...DEFAULT_GERENTE_SCOPES, ...scopes }));
+    } catch { /* ignore */ }
+    return scopes;
+  },
+
   // Obtener todos los lotes
   getLots: async () => {
     if (isSupabaseConfigured()) {
       try {
         const { data, error } = await supabase.from('lots').select('*').order('lot_number');
-        if (!error && data && data.length > 0) {
+        if (!error && data) {
           const normalized = data.map(d => ({
             ...d,
-            area: d.area_m2 || d.area || 200,
+            area: d.area_m2 || d.area || 0,
             block: d.block_code || d.block || 'MZA-A',
             status: (d.status || 'disponible').toLowerCase()
           }));
@@ -485,7 +693,7 @@ export const DataService = {
     if (isSupabaseConfigured()) {
       try {
         const { data, error } = await supabase.from('clients').select('*').order('created_at', { ascending: false });
-        if (!error && data && data.length > 0) {
+        if (!error && data) {
           localStorage.setItem('ar_clients_cache', JSON.stringify(data));
           return data;
         }
@@ -527,7 +735,7 @@ export const DataService = {
       localStorage.setItem('ar_clients_cache', JSON.stringify(updated));
       return updated;
     } catch {
-      return [newClient, ...INITIAL_CLIENTS];
+      return [newClient];
     }
   },
 
@@ -547,7 +755,7 @@ export const DataService = {
       localStorage.setItem('ar_clients_cache', JSON.stringify(updated));
       return updated;
     } catch {
-      return INITIAL_CLIENTS;
+      return [];
     }
   },
 
@@ -595,7 +803,7 @@ export const DataService = {
       await DataService.saveLotStatus(reservationData.lotId, 'apartado', {
         client_name: reservationData.clientName || 'Cliente Asignado',
         deposit: reservationData.amount,
-        advisor: reservationData.advisorName || 'ChrisRey91',
+        advisor: reservationData.advisorName || 'Asesor',
         reservation_date: new Date().toISOString().slice(0, 10)
       });
 

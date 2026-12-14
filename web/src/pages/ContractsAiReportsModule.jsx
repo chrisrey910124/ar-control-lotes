@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { ErpService } from '../lib/erpService';
-import { canPerformAction, MODULES } from '../lib/permissions';
+import { canPerformAction, canManageContractTemplates, MODULES } from '../lib/permissions';
 import { formatMXN } from '../lib/financialEngine';
 import { buildContractPdf, buildExecutiveReportPdf } from '../lib/pdfGenerator';
 import { ActionSpinner, SkeletonTable, ResponsiveActionGroup } from '../components/UIPrimitives';
@@ -20,7 +20,15 @@ function loadSavedState() {
   }
 }
 
-export default function ContractsAiReportsModule({ viewId, user, lots = [], clients = [], companySettings, onToast }) {
+export default function ContractsAiReportsModule({
+  viewId,
+  user,
+  lots = [],
+  clients = [],
+  projects = [],
+  companySettings,
+  onToast
+}) {
   const initialSaved = loadSavedState();
   const [loading, setLoading] = useState(true);
   const [templates, setTemplates] = useState([]);
@@ -38,18 +46,19 @@ export default function ContractsAiReportsModule({ viewId, user, lots = [], clie
   const [docEntityId, setDocEntityId] = useState('');
   const [docTitle, setDocTitle] = useState('');
   const [savingTemplate, setSavingTemplate] = useState(false);
+  const [generatingClause, setGeneratingClause] = useState(false);
   const [exportingExcel, setExportingExcel] = useState(false);
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [showExecReportModal, setShowExecReportModal] = useState(false);
   const [showContractModal, setShowContractModal] = useState(false);
   const [previewDoc, setPreviewDoc] = useState(null);
 
-  // Asistente IA empresarial
+  // Asistente IA AR Control Lotes
   const [aiInput, setAiInput] = useState('');
   const [aiMessages, setAiMessages] = useState([
     {
       role: 'assistant',
-      text: 'Asistente IA AR CONTROL LOTES listo. Consulto datos reales de inventario, cobranza, cartera vencida, CRM y utilidad de Supabase (sujeto a tus permisos RBAC).'
+      text: 'Asistente IA AR Control Lotes listo. Consulto únicamente registros reales de inventario, cobranza, cartera vencida, CRM y utilidad del sistema (sujeto a tus permisos RBAC).'
     }
   ]);
   const [pendingConfirmationQuestion, setPendingConfirmationQuestion] = useState(null);
@@ -88,7 +97,12 @@ export default function ContractsAiReportsModule({ viewId, user, lots = [], clie
       setEditingBody(chosenTpl.body);
     }
     if (sls[0] && !selectedSaleId) setSelectedSaleId(sls[0].id);
-    if (lots[0] && !docEntityId) setDocEntityId(lots[0].id);
+    if (!docEntityId) {
+      if (docEntityType === 'lote' && lots[0]) setDocEntityId(lots[0].id);
+      else if (docEntityType === 'cliente' && clients[0]) setDocEntityId(clients[0].id);
+      else if (docEntityType === 'venta' && sls[0]) setDocEntityId(sls[0].id);
+      else if (docEntityType === 'proyecto' && projects[0]) setDocEntityId(projects[0].id);
+    }
     setLoading(false);
   };
 
@@ -99,9 +113,9 @@ export default function ContractsAiReportsModule({ viewId, user, lots = [], clie
   if (loading) return <SkeletonTable rows={5} />;
 
   const canExport = canPerformAction(user, MODULES.REPORTS, 'export');
-  const isAdmin = ['SUPERADMIN', 'ADMINISTRADOR'].includes((user?.role || '').toUpperCase());
+  const canEditTemplates = canManageContractTemplates(user);
 
-  // -------------------- VISTA: ASISTENTE IA EMPRESARIAL --------------------
+  // -------------------- VISTA: ASISTENTE IA AR CONTROL LOTES --------------------
   if (viewId === 'ai') {
     const sendAiQuery = async (question, confirmed = false) => {
       if (!question.trim() || aiLoading) return;
@@ -123,10 +137,10 @@ export default function ContractsAiReportsModule({ viewId, user, lots = [], clie
       <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', minWidth: 0 }}>
         <div className="ar-card" style={{ padding: '20px' }}>
           <h1 style={{ fontSize: '20px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-            <SparklesIcon size={22} color="var(--accent-purple)" /> Asistente IA Empresarial (Datos Reales + RBAC)
+            <SparklesIcon size={22} color="var(--accent-purple)" /> Asistente IA AR Control Lotes (Datos Reales + RBAC)
           </h1>
           <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '12px' }}>
-            Consulta en tiempo real sobre Supabase y caché transaccional. Nunca inventa cifras y exige confirmación humana ante mutaciones.
+            Consulta en tiempo real sobre tus registros y caché transaccional. Nunca inventa cifras y exige confirmación humana ante mutaciones.
           </p>
           <div className="ar-toolbar">
             {[
@@ -279,28 +293,34 @@ export default function ContractsAiReportsModule({ viewId, user, lots = [], clie
 
         <div className="ar-card" style={{ padding: '20px' }}>
           <h3 style={{ fontSize: '16px', fontWeight: 800, marginBottom: '10px' }}>Rendimiento por Asesor Comercial</h3>
-          <div className="ar-table-scroll">
-            <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', minWidth: '520px' }}>
-              <thead>
-                <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
-                  <th style={{ padding: '8px' }}>Asesor</th>
-                  <th style={{ padding: '8px' }}>Ventas Cerradas</th>
-                  <th style={{ padding: '8px' }}>Monto Colocado</th>
-                  <th style={{ padding: '8px' }}>Comisiones Pendientes</th>
-                </tr>
-              </thead>
-              <tbody>
-                {analytics.advisorPerformance.map(a => (
-                  <tr key={a.advisor} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                    <td style={{ padding: '8px', fontWeight: 700 }}>{a.advisor}</td>
-                    <td style={{ padding: '8px' }}>{a.salesCount}</td>
-                    <td style={{ padding: '8px', color: 'var(--accent-green)', fontWeight: 700 }}>${formatMXN(a.salesAmount)}</td>
-                    <td style={{ padding: '8px', color: 'var(--accent-amber)' }}>${formatMXN(a.pendingCommissions)}</td>
+          {analytics.advisorPerformance.length === 0 ? (
+            <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: 0 }}>
+              Sin ventas ni comisiones registradas todavía para calcular el rendimiento real por asesor.
+            </p>
+          ) : (
+            <div className="ar-table-scroll">
+              <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px', minWidth: '520px' }}>
+                <thead>
+                  <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+                    <th style={{ padding: '8px' }}>Asesor</th>
+                    <th style={{ padding: '8px' }}>Ventas Cerradas</th>
+                    <th style={{ padding: '8px' }}>Monto Colocado</th>
+                    <th style={{ padding: '8px' }}>Comisiones Pendientes</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {analytics.advisorPerformance.map(a => (
+                    <tr key={a.advisor} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                      <td style={{ padding: '8px', fontWeight: 700 }}>{a.advisor}</td>
+                      <td style={{ padding: '8px' }}>{a.salesCount}</td>
+                      <td style={{ padding: '8px', color: 'var(--accent-green)', fontWeight: 700 }}>${formatMXN(a.salesAmount)}</td>
+                      <td style={{ padding: '8px', color: 'var(--accent-amber)' }}>${formatMXN(a.pendingCommissions)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         <DocumentOutputCenterModal
@@ -357,33 +377,82 @@ export default function ContractsAiReportsModule({ viewId, user, lots = [], clie
 
   // -------------------- VISTA: CONTRATOS, ESCRITURACIÓN, ENTREGAS Y DOCUMENTOS --------------------
   const activeTemplate = templates.find(t => t.id === selectedTemplateId) || templates[0];
-  const activeSale = sales.find(s => s.id === selectedSaleId) || sales[0];
-  const matchedLot = lots.find(l => l.id === activeSale?.lot_id) || lots[0];
+  const activeSale = sales.find(s => s.id === selectedSaleId) || sales[0] || null;
+  const matchedLot = (activeSale ? lots.find(l => l.id === activeSale.lot_id) : null) || lots[0] || null;
 
   const renderContractText = (rawText) => {
+    const lotLabel = activeSale?.lot_label || (matchedLot ? `${matchedLot.block} Lote ${matchedLot.lot_number}` : '— (Sin lote seleccionado)');
     const vars = {
-      '{{empresa_nombre}}': 'AR CONTROL INTELIGENTE S.A. de C.V.',
-      '{{empresa_rfc}}': 'ACI261019HDR',
-      '{{cliente_nombre}}': activeSale?.client_name || 'Comprador',
-      '{{proyecto_nombre}}': activeSale?.project_name || 'Residencial Campestre Los Encinos',
-      '{{lote_clave}}': activeSale?.lot_label || `${matchedLot?.block || 'MZA-A'} Lote ${matchedLot?.lot_number || '01'}`,
-      '{{manzana}}': matchedLot?.block || 'MZA-A',
-      '{{lote_numero}}': matchedLot?.lot_number || '01',
-      '{{etapa}}': matchedLot?.stage || 'Etapa 1',
-      '{{superficie_m2}}': String(matchedLot?.area || 200),
-      '{{colindancias}}': matchedLot?.boundaries || 'Norte 10m Calle Principal; Sur 10m Colindante',
-      '{{precio_total}}': formatMXN(activeSale?.sale_price || matchedLot?.total_price || 250000),
-      '{{enganche}}': formatMXN(activeSale?.down_payment || 50000),
-      '{{saldo_financiar}}': formatMXN(activeSale?.financed_balance || 200000),
-      '{{plazo}}': String(activeSale?.term_months || 36),
+      '{{empresa_nombre}}': companySettings?.name || 'AR CONTROL INTELIGENTE',
+      '{{empresa_rfc}}': companySettings?.rfc || 'ACI261019HDR',
+      '{{cliente_nombre}}': activeSale?.client_name || '— (Sin venta formalizada seleccionada)',
+      '{{proyecto_nombre}}': activeSale?.project_name || matchedLot?.project_name || projects[0]?.name || '—',
+      '{{lote_clave}}': lotLabel,
+      '{{manzana}}': matchedLot?.block || '—',
+      '{{lote_numero}}': matchedLot?.lot_number || '—',
+      '{{etapa}}': matchedLot?.stage || '—',
+      '{{superficie_m2}}': String(matchedLot?.area ?? 0),
+      '{{colindancias}}': matchedLot?.boundaries || 'Sin colindancias capturadas en el lote',
+      '{{precio_total}}': formatMXN(activeSale?.sale_price ?? matchedLot?.total_price ?? 0),
+      '{{enganche}}': formatMXN(activeSale?.down_payment ?? 0),
+      '{{saldo_financiar}}': formatMXN(activeSale?.financed_balance ?? 0),
+      '{{plazo}}': String(activeSale?.term_months ?? 0),
       '{{fecha_actual}}': new Date().toLocaleDateString('es-MX'),
-      '{{asesor_nombre}}': activeSale?.advisor_name || user?.name || 'ChrisRey91'
+      '{{asesor_nombre}}': activeSale?.advisor_name || user?.name || '—'
     };
     let text = rawText || '';
     Object.entries(vars).forEach(([k, v]) => {
       text = text.split(k).join(v);
     });
     return text;
+  };
+
+  const handleImportCustomTemplate = (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !canEditTemplates) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const content = typeof reader.result === 'string' ? reader.result : '';
+      if (!content.trim()) {
+        notify('El archivo seleccionado está vacío o no contiene texto legible (.txt, .md, .html, .json).', 'error');
+        return;
+      }
+      const title = file.name.replace(/\.[^.]+$/, '');
+      const updated = await ErpService.saveContractTemplate({
+        id: `TPL-CUSTOM-${Date.now().toString().slice(-6)}`,
+        code: `CUSTOM_${Date.now().toString().slice(-4)}`,
+        title,
+        doc_type: 'CONTRATO',
+        body: content
+      }, user);
+      setTemplates(updated);
+      const created = updated[0];
+      if (created) {
+        setSelectedTemplateId(created.id);
+        setEditingBody(created.body);
+      }
+      notify(`✅ Plantilla personalizada "${title}" importada al catálogo contractual.`);
+    };
+    reader.readAsText(file);
+  };
+
+  const handleGenerateAiClause = async () => {
+    if (!canEditTemplates || generatingClause) return;
+    setGeneratingClause(true);
+    try {
+      const projName = activeSale?.project_name || matchedLot?.project_name || projects[0]?.name || 'Desarrollo Inmobiliario';
+      const clauseBlock = `\n\nCLÁUSULA ADICIONAL (SUGERENCIA ASISTIDA - REVISAR CON ASESORÍA JURÍDICA):\nLas partes convienen que el cumplimiento puntual de las amortizaciones en "${projName}" conservará vigentes los beneficios pactados y la trazabilidad digital de recibos emitidos bajo el folio de venta correspondiente.`;
+      setEditingBody(prev => `${prev || ''}${clauseBlock}`);
+      await ErpService.logAuditAction({
+        user,
+        action: 'SUGERENCIA_CLAUSULA_IA_CONTRATO',
+        module: 'Documentos y Contratos',
+        details: `Cláusula sugerida insertada en borrador de plantilla "${activeTemplate?.title || 'Personalizada'}".`
+      });
+      notify('Cláusula borrador insertada. Revisa con asesoría jurídica antes de guardar.', 'info');
+    } finally {
+      setGeneratingClause(false);
+    }
   };
 
   const handleUploadDocFile = (e) => {
@@ -404,7 +473,7 @@ export default function ContractsAiReportsModule({ viewId, user, lots = [], clie
           user
         });
         setDocTitle('');
-        notify(`✅ Documento "${file.name}" vinculado a ${docEntityType} (${docEntityId}).`);
+        notify(`✅ Documento "${file.name}" vinculado a ${docEntityType} (${docEntityId || 'GENERAL'}).`);
         await loadData();
       } finally {
         setUploadingDoc(false);
@@ -414,7 +483,7 @@ export default function ContractsAiReportsModule({ viewId, user, lots = [], clie
   };
 
   const handleSaveTemplate = async () => {
-    if (savingTemplate || !activeTemplate) return;
+    if (savingTemplate || !activeTemplate || !canEditTemplates) return;
     setSavingTemplate(true);
     try {
       await ErpService.saveContractTemplate({ ...activeTemplate, body: editingBody }, user);
@@ -423,6 +492,33 @@ export default function ContractsAiReportsModule({ viewId, user, lots = [], clie
     } finally {
       setSavingTemplate(false);
     }
+  };
+
+  const handleDownloadContractPdfDirect = async () => {
+    const folio = `CTR-${activeSale?.folio || matchedLot?.id || '001'}`;
+    const blob = buildContractPdf({
+      title: activeTemplate?.title || 'Contrato Inmobiliario',
+      bodyText: renderContractText(editingBody),
+      folio,
+      companySettings,
+      notes: '',
+      signature: null
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Contrato_${activeSale?.folio || matchedLot?.id || 'AR_Control'}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    await ErpService.logAuditAction({
+      user,
+      action: 'DESCARGA_CONTRATO_PDF',
+      module: 'Documentos y Contratos',
+      details: `Descarga directa PDF del contrato "${activeTemplate?.title || 'Contrato'}" (${folio}).`
+    });
+    notify(`✅ Contrato ${folio} descargado y registrado en auditoría.`);
   };
 
   return (
@@ -434,42 +530,79 @@ export default function ContractsAiReportsModule({ viewId, user, lots = [], clie
             <h1 style={{ fontSize: '20px', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
               <FileTextIcon size={22} color="var(--accent-cyan)" /> Contratos Legales, Escrituración y Entregas
             </h1>
-            <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Plantillas dinámicas (`contract_templates`) vinculadas a ventas y expediente digital (`deeding_deliveries`).</p>
+            <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+              {canEditTemplates
+                ? 'Carga, edita y asigna formatos de contrato vinculados a ventas, lotes y proyectos reales.'
+                : 'Visualiza y descarga en PDF los contratos asignados (auditoría registrada automáticamente).'}
+            </p>
           </div>
           <div className="ar-toolbar no-print">
             <select className="ar-input" value={selectedTemplateId} onChange={e => { setSelectedTemplateId(e.target.value); const t = templates.find(x => x.id === e.target.value); if (t) setEditingBody(t.body); }}>
               {templates.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
             </select>
             <select className="ar-input" value={selectedSaleId} onChange={e => setSelectedSaleId(e.target.value)}>
-              {sales.map(s => <option key={s.id} value={s.id}>{s.folio} — {s.client_name}</option>)}
+              {sales.length === 0 ? (
+                <option value="">Sin ventas formalizadas aún</option>
+              ) : (
+                sales.map(s => <option key={s.id} value={s.id}>{s.folio} — {s.client_name}</option>)
+              )}
             </select>
+            <button type="button" onClick={handleDownloadContractPdfDirect} className="ar-btn ar-btn-outline-green">
+              <DownloadIcon size={15} /> Descargar PDF
+            </button>
             <button type="button" onClick={() => setShowContractModal(true)} className="ar-btn ar-btn-primary">
-              <PenToolIcon size={15} /> Vista Previa / Firmar / PDF
+              <PenToolIcon size={15} /> Vista Previa / Firmar
             </button>
           </div>
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
-          {isAdmin && activeTemplate && (
-            <div className="no-print" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <label style={{ fontSize: '12px', fontWeight: 700, color: 'var(--accent-purple)' }}>Editor de Cláusulas y Variables (Administrador)</label>
-              <textarea
-                rows={12}
-                className="ar-input"
-                value={editingBody}
-                onChange={e => setEditingBody(e.target.value)}
-                style={{ width: '100%', padding: '12px', fontSize: '12px', fontFamily: 'var(--font-mono)' }}
-              />
-              <button
-                type="button"
-                disabled={savingTemplate}
-                onClick={handleSaveTemplate}
-                className="ar-btn ar-btn-purple"
-                style={{ alignSelf: 'flex-start' }}
-              >
-                {savingTemplate && <ActionSpinner />}
-                {savingTemplate ? 'Guardando...' : 'Guardar Plantilla en Supabase'}
-              </button>
+          {canEditTemplates ? (
+            activeTemplate && (
+              <div className="no-print" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <label style={{ fontSize: '12px', fontWeight: 700, color: 'var(--accent-purple)' }}>
+                    Editor de Cláusulas y Variables (Solo Administrador / Superadmin)
+                  </label>
+                  <label className="ar-btn ar-btn-sm ar-btn-outline-cyan" style={{ cursor: 'pointer' }}>
+                    Importar Formato (.txt/.md)
+                    <input type="file" accept=".txt,.md,.html,.json" onChange={handleImportCustomTemplate} style={{ display: 'none' }} />
+                  </label>
+                </div>
+                <textarea
+                  rows={12}
+                  className="ar-input"
+                  value={editingBody}
+                  onChange={e => setEditingBody(e.target.value)}
+                  style={{ width: '100%', padding: '12px', fontSize: '12px', fontFamily: 'var(--font-mono)' }}
+                />
+                <div className="ar-toolbar">
+                  <button
+                    type="button"
+                    disabled={savingTemplate}
+                    onClick={handleSaveTemplate}
+                    className="ar-btn ar-btn-purple"
+                  >
+                    {savingTemplate && <ActionSpinner />}
+                    {savingTemplate ? 'Guardando...' : 'Guardar Plantilla'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={generatingClause}
+                    onClick={handleGenerateAiClause}
+                    className="ar-btn ar-btn-outline-amber"
+                  >
+                    <SparklesIcon size={14} /> {generatingClause ? 'Insertando...' : 'Sugerir Cláusula Borrador'}
+                  </button>
+                </div>
+              </div>
+            )
+          ) : (
+            <div className="no-print" style={{ padding: '16px', borderRadius: '12px', backgroundColor: 'var(--bg-surface)', border: '1px dashed var(--border-subtle)', fontSize: '12px', color: 'var(--text-muted)', alignSelf: 'start' }}>
+              <strong style={{ color: 'var(--accent-amber)', display: 'block', marginBottom: '4px' }}>
+                Edición de Plantillas Bloqueada
+              </strong>
+              Solo los roles <strong>SUPERADMIN</strong> y <strong>ADMINISTRADOR</strong> pueden subir o modificar el texto maestro de las plantillas de contrato. Puedes seleccionar la venta real y generar o firmar el PDF con los valores reales del expediente.
             </div>
           )}
 
@@ -482,92 +615,105 @@ export default function ContractsAiReportsModule({ viewId, user, lots = [], clie
       {/* Control de Escrituración y Entrega Física */}
       <div className="ar-card" style={{ padding: '20px' }}>
         <h3 style={{ fontSize: '16px', fontWeight: 800, marginBottom: '12px' }}>Seguimiento de Escrituración y Entrega Física (`deeding_deliveries`)</h3>
-        <div className="ar-table-scroll">
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', minWidth: '680px' }}>
-            <thead>
-              <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
-                <th style={{ padding: '8px' }}>Venta / Lote</th>
-                <th style={{ padding: '8px' }}>Cliente</th>
-                <th style={{ padding: '8px' }}>Estatus Escritura</th>
-                <th style={{ padding: '8px' }}>Notaría</th>
-                <th style={{ padding: '8px' }}>Entrega Física</th>
-                <th style={{ padding: '8px' }}>Notas</th>
-              </tr>
-            </thead>
-            <tbody>
-              {deedingList.map(d => (
-                <tr key={d.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                  <td style={{ padding: '8px', fontWeight: 700, color: 'var(--accent-cyan)' }}>{d.sale_id} • {d.lot_label}</td>
-                  <td style={{ padding: '8px' }}>{d.client_name}</td>
-                  <td style={{ padding: '8px' }}>
-                    <select
-                      className="ar-input"
-                      value={d.deed_status}
-                      onChange={async (e) => {
-                        const updated = await ErpService.saveDeedingDelivery({ ...d, deed_status: e.target.value }, user);
-                        setDeedingList(updated);
-                        notify('✅ Estatus de escrituración actualizado.');
-                      }}
-                      style={{ padding: '5px 8px', minHeight: '34px' }}
-                    >
-                      <option value="PENDIENTE_LIQUIDACION">PENDIENTE_LIQUIDACION</option>
-                      <option value="EN_INTEGRACION">EN_INTEGRACION</option>
-                      <option value="EN_NOTARIA">EN_NOTARIA</option>
-                      <option value="ESCRITURADO">ESCRITURADO</option>
-                    </select>
-                  </td>
-                  <td style={{ padding: '8px' }}>{d.notary_name}</td>
-                  <td style={{ padding: '8px' }}>
-                    <select
-                      className="ar-input"
-                      value={d.delivery_status}
-                      onChange={async (e) => {
-                        const updated = await ErpService.saveDeedingDelivery({ ...d, delivery_status: e.target.value }, user);
-                        setDeedingList(updated);
-                        notify('✅ Estatus de entrega física actualizado.');
-                      }}
-                      style={{ padding: '5px 8px', minHeight: '34px' }}
-                    >
-                      <option value="PENDIENTE">PENDIENTE</option>
-                      <option value="PROGRAMADA">PROGRAMADA</option>
-                      <option value="ENTREGADO">ENTREGADO</option>
-                    </select>
-                  </td>
-                  <td style={{ padding: '8px', color: 'var(--text-muted)' }}>{d.notes}</td>
+        {deedingList.length === 0 ? (
+          <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: 0 }}>
+            Sin trámites de escrituración registrados aún. Se generan automáticamente al formalizar una venta real.
+          </p>
+        ) : (
+          <div className="ar-table-scroll">
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', minWidth: '680px' }}>
+              <thead>
+                <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+                  <th style={{ padding: '8px' }}>Venta / Lote</th>
+                  <th style={{ padding: '8px' }}>Cliente</th>
+                  <th style={{ padding: '8px' }}>Estatus Escritura</th>
+                  <th style={{ padding: '8px' }}>Notaría</th>
+                  <th style={{ padding: '8px' }}>Entrega Física</th>
+                  <th style={{ padding: '8px' }}>Notas</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {deedingList.map(d => (
+                  <tr key={d.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                    <td style={{ padding: '8px', fontWeight: 700, color: 'var(--accent-cyan)' }}>{d.sale_id} • {d.lot_label}</td>
+                    <td style={{ padding: '8px' }}>{d.client_name}</td>
+                    <td style={{ padding: '8px' }}>
+                      <select
+                        className="ar-input"
+                        value={d.deed_status}
+                        onChange={async (e) => {
+                          const updated = await ErpService.saveDeedingDelivery({ ...d, deed_status: e.target.value }, user);
+                          setDeedingList(updated);
+                          notify('✅ Estatus de escrituración actualizado.');
+                        }}
+                        style={{ padding: '5px 8px', minHeight: '34px' }}
+                      >
+                        <option value="PENDIENTE_LIQUIDACION">PENDIENTE_LIQUIDACION</option>
+                        <option value="EN_INTEGRACION">EN_INTEGRACION</option>
+                        <option value="EN_NOTARIA">EN_NOTARIA</option>
+                        <option value="ESCRITURADO">ESCRITURADO</option>
+                      </select>
+                    </td>
+                    <td style={{ padding: '8px' }}>{d.notary_name}</td>
+                    <td style={{ padding: '8px' }}>
+                      <select
+                        className="ar-input"
+                        value={d.delivery_status}
+                        onChange={async (e) => {
+                          const updated = await ErpService.saveDeedingDelivery({ ...d, delivery_status: e.target.value }, user);
+                          setDeedingList(updated);
+                          notify('✅ Estatus de entrega física actualizado.');
+                        }}
+                        style={{ padding: '5px 8px', minHeight: '34px' }}
+                      >
+                        <option value="PENDIENTE">PENDIENTE</option>
+                        <option value="PROGRAMADA">PROGRAMADA</option>
+                        <option value="ENTREGADO">ENTREGADO</option>
+                      </select>
+                    </td>
+                    <td style={{ padding: '8px', color: 'var(--text-muted)' }}>{d.notes}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Carga de Documentos y Formatos Propios de Contrato con Control de Versiones */}
       <div className="ar-card no-print" style={{ padding: '20px' }}>
         <h3 style={{ fontSize: '16px', fontWeight: 800, marginBottom: '4px' }}>Expediente Digital, Formatos Propios de Contrato y Versiones</h3>
         <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '12px' }}>
-          Adjunta PDFs, identificaciones, comprobantes de pago, planos o tus propios formatos de contrato (.pdf, .docx, .txt, imágenes). Si repites el título, se guarda automáticamente como v2, v3...
+          {canEditTemplates
+            ? 'Sube formatos oficiales de contrato, PDFs, identificaciones y anexos por proyecto, venta, lote o cliente. Todos los usuarios autorizados pueden consultar y descargar.'
+            : 'Consulta y descarga los contratos y documentos oficiales vinculados a tu operación.'}
         </p>
-        <div className="ar-toolbar" style={{ marginBottom: '14px' }}>
-          <select className="ar-input" value={docEntityType} onChange={e => { setDocEntityType(e.target.value); setDocEntityId(''); }}>
-            <option value="lote">Lote</option>
-            <option value="cliente">Cliente</option>
-            <option value="venta">Venta / Contrato</option>
-            <option value="proyecto">Proyecto</option>
-          </select>
-          <select className="ar-input" value={docEntityId} onChange={e => setDocEntityId(e.target.value)}>
-            {docEntityType === 'lote' && lots.map(l => <option key={l.id} value={l.id}>{l.block} Lote {l.lot_number}</option>)}
-            {docEntityType === 'cliente' && clients.map(c => <option key={c.id} value={c.id}>{c.full_name}</option>)}
-            {docEntityType === 'venta' && sales.map(s => <option key={s.id} value={s.id}>{s.folio} ({s.client_name})</option>)}
-            {docEntityType === 'proyecto' && <option value="ENC-01">Residencial Campestre Los Encinos</option>}
-          </select>
-          <input className="ar-input" placeholder="Título del documento (ej. Contrato Propio, INE, Plano)" value={docTitle} onChange={e => setDocTitle(e.target.value)} style={{ flex: '1 1 210px' }} />
-          <label className="ar-btn ar-btn-outline-cyan" style={{ cursor: uploadingDoc ? 'not-allowed' : 'pointer' }}>
-            {uploadingDoc && <ActionSpinner />}
-            {uploadingDoc ? 'Subiendo...' : 'Adjuntar Archivo / Contrato'}
-            <input type="file" disabled={uploadingDoc} accept=".pdf,.doc,.docx,.txt,image/*" onChange={handleUploadDocFile} style={{ display: 'none' }} />
-          </label>
-        </div>
-        {docs.length > 0 && (
+        {canEditTemplates && (
+          <div className="ar-toolbar" style={{ marginBottom: '14px' }}>
+            <select className="ar-input" value={docEntityType} onChange={e => { setDocEntityType(e.target.value); setDocEntityId(''); }}>
+              <option value="proyecto">Proyecto</option>
+              <option value="venta">Venta / Contrato</option>
+              <option value="lote">Lote</option>
+              <option value="cliente">Cliente</option>
+            </select>
+            <select className="ar-input" value={docEntityId} onChange={e => setDocEntityId(e.target.value)}>
+              <option value="">Selecciona destino...</option>
+              {docEntityType === 'lote' && lots.map(l => <option key={l.id} value={l.id}>{l.block} Lote {l.lot_number}</option>)}
+              {docEntityType === 'cliente' && clients.map(c => <option key={c.id} value={c.id}>{c.full_name}</option>)}
+              {docEntityType === 'venta' && sales.map(s => <option key={s.id} value={s.id}>{s.folio} ({s.client_name})</option>)}
+              {docEntityType === 'proyecto' && projects.map(p => <option key={p.id} value={p.id}>{p.name} ({p.code})</option>)}
+            </select>
+            <input className="ar-input" placeholder="Título del documento o contrato" value={docTitle} onChange={e => setDocTitle(e.target.value)} style={{ flex: '1 1 210px' }} />
+            <label className="ar-btn ar-btn-outline-cyan" style={{ cursor: uploadingDoc ? 'not-allowed' : 'pointer' }}>
+              {uploadingDoc && <ActionSpinner />}
+              {uploadingDoc ? 'Subiendo...' : 'Subir Contrato / Documento'}
+              <input type="file" disabled={uploadingDoc} accept=".pdf,.doc,.docx,.txt,image/*" onChange={handleUploadDocFile} style={{ display: 'none' }} />
+            </label>
+          </div>
+        )}
+        {docs.length === 0 ? (
+          <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: 0 }}>Sin documentos cargados todavía en el expediente.</p>
+        ) : (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '10px' }}>
             {docs.map(d => (
               <div key={d.id} style={{ padding: '12px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', fontSize: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
@@ -628,6 +774,7 @@ export default function ContractsAiReportsModule({ viewId, user, lots = [], clie
         isOpen={Boolean(previewDoc)}
         onClose={() => setPreviewDoc(null)}
         doc={previewDoc}
+        user={user}
         allVersions={previewDoc ? docs.filter(x =>
           x.entity_type === previewDoc.entity_type &&
           x.entity_id === previewDoc.entity_id &&

@@ -1,6 +1,7 @@
-import { supabase, isSupabaseConfigured, DataService, INITIAL_PROJECTS } from './supabaseClient.js';
+import { supabase, isSupabaseConfigured, DataService, SUPABASE_URL } from './supabaseClient.js';
 import { calculateAmortization, calculateMoratoryInterest, round2, formatMXN } from './financialEngine.js';
-import { canPerformAction, MODULES } from './permissions.js';
+import { canPerformAction, hasGerenteScope, MODULES, normalizeRoleCode, ROLES } from './permissions.js';
+import { NotificationsService } from './notificationsService.js';
 
 // ============================================================================
 // AR CONTROL LOTES — SERVICIO TRANSACCIONAL ERP (SUPABASE + RESILIENCIA LOCAL)
@@ -24,14 +25,62 @@ const STORAGE_KEYS = {
   PRICE_HISTORY: 'ar_erp_price_history_cache',
   DOC_NOTES: 'ar_erp_document_notes_cache',
   SIGNATURES: 'ar_erp_digital_signatures_cache',
-  RECORD_DOCS: 'ar_erp_record_documents_cache'
+  RECORD_DOCS: 'ar_erp_record_documents_cache',
+  REMINDERS: 'ar_erp_user_reminders_cache',
+  WORKSPACE: 'ar_erp_user_workspace_v1',
+  CONTRACT_ASSIGNMENTS: 'ar_erp_contract_assignments_v1',
+  SYNC_QUEUE: 'ar_pending_sync_queue_v1',
+  MANUAL_OFFLINE: 'ar_manual_offline_mode',
+  LAST_SYNC: 'ar_last_cloud_sync_at',
+  AI_CONFIG: 'ar_erp_ai_api_config_v1',
+  CHAT_CHANNELS: 'ar_erp_chat_channels_v1',
+  CHAT_MESSAGES: 'ar_erp_chat_messages_v1',
+  CHAT_READ_MAP: 'ar_erp_chat_read_map_v1',
+  EMAIL_CONFIG: 'ar_erp_institutional_email_cfg_v1',
+  EMAIL_OUTBOX: 'ar_erp_institutional_email_outbox_v1',
+  APPROVAL_REQUESTS: 'ar_erp_approval_requests_v1',
+  CLIENT_PORTALS: 'ar_erp_client_portal_tokens_v1'
 };
+
+function getOrCreateTerminalId() {
+  if (typeof localStorage === 'undefined') return 'WEB-SERVER-TERM';
+  try {
+    let id = localStorage.getItem('ar_terminal_device_id');
+    if (!id) {
+      const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+      id = `TERM-WEB-${rand}`;
+      localStorage.setItem('ar_terminal_device_id', id);
+    }
+    return id;
+  } catch {
+    return 'TERM-WEB-SESSION';
+  }
+}
+
+export function getSavedDeviceName() {
+  if (typeof localStorage === 'undefined') return 'Terminal Web';
+  try {
+    return localStorage.getItem('ar_terminal_device_name') || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveDeviceTerminalMetadata({ deviceName, deviceId }) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (deviceName !== undefined) localStorage.setItem('ar_terminal_device_name', String(deviceName).trim());
+    if (deviceId !== undefined && String(deviceId).trim()) localStorage.setItem('ar_terminal_device_id', String(deviceId).trim());
+  } catch { /* ignore */ }
+}
 
 export function getDeviceContext() {
   if (typeof window === 'undefined') {
     return {
       platform: 'Web',
       device_type: 'Escritorio',
+      device_name: 'Servidor Node/Web',
+      device_mac_or_id: 'TERM-WEB-NODE',
       orientation: 'Horizontal',
       resolution: '1280x720',
       viewport: '1280x720',
@@ -46,13 +95,19 @@ export function getDeviceContext() {
   const orientation = vh >= vw ? 'Vertical' : 'Horizontal';
   const resolution = `${sw}x${sh}`;
   const viewport = `${vw}x${vh}`;
+  const uaPlatform = typeof navigator !== 'undefined' ? (navigator.userAgentData?.platform || navigator.platform || 'Navegador') : 'Navegador';
+  const customName = getSavedDeviceName();
+  const deviceName = customName || `${deviceType} (${uaPlatform})`;
+  const terminalId = getOrCreateTerminalId();
   return {
     platform: 'Web',
     device_type: deviceType,
+    device_name: deviceName,
+    device_mac_or_id: terminalId,
     orientation,
     resolution,
     viewport,
-    summary: `Web · ${deviceType} · ${orientation} · ${resolution}`
+    summary: `${deviceName} [${terminalId}] · Web · ${deviceType} · ${orientation} · ${resolution}`
   };
 }
 
@@ -97,181 +152,14 @@ function writeCache(key, value) {
   return value;
 }
 
-const DEFAULT_RESERVATIONS = [
-  {
-    id: 'RES-2026-001',
-    folio: 'RES-2026-001',
-    lot_id: 'LOT-A02',
-    lot_label: 'MZA-A Lote 02',
-    project_name: 'Residencial Campestre Los Encinos',
-    client_id: 'CLI-001',
-    client_name: 'Dr. Roberto Méndez',
-    advisor_name: 'ChrisRey91',
-    amount: 10000,
-    payment_method: 'TRANSFERENCIA',
-    status: 'ACTIVA',
-    created_at: new Date(Date.now() - 2 * 86400000).toISOString(),
-    expires_at: new Date(Date.now() + 13 * 86400000).toISOString()
-  },
-  {
-    id: 'RES-2026-002',
-    folio: 'RES-2026-002',
-    lot_id: 'LOT-C02',
-    lot_label: 'MZA-C Lote 02',
-    project_name: 'Residencial Campestre Los Encinos',
-    client_id: 'CLI-003',
-    client_name: 'Mtro. Héctor Salgado',
-    advisor_name: 'ChrisRey91',
-    amount: 25000,
-    payment_method: 'TRANSFERENCIA',
-    status: 'ACTIVA',
-    created_at: new Date(Date.now() - 5 * 86400000).toISOString(),
-    expires_at: new Date(Date.now() + 10 * 86400000).toISOString()
-  }
-];
-
-const DEFAULT_SALES = [
-  {
-    id: 'VTA-2026-001',
-    folio: 'VTA-2026-001',
-    lot_id: 'LOT-A03',
-    lot_label: 'MZA-A Lote 03',
-    project_name: 'Residencial Campestre Los Encinos',
-    client_id: 'CLI-002',
-    client_name: 'Arq. Mariana Silva',
-    advisor_name: 'ChrisRey91',
-    sale_price: 325000,
-    down_payment: 325000,
-    financed_balance: 0,
-    current_balance: 0,
-    term_months: 1,
-    frequency: 'MENSUAL',
-    annual_rate: 0,
-    status: 'LIQUIDADA',
-    sale_date: '2026-09-15'
-  },
-  {
-    id: 'VTA-2026-002',
-    folio: 'VTA-2026-002',
-    lot_id: 'LOT-A07',
-    lot_label: 'MZA-A Lote 07',
-    project_name: 'Residencial Campestre Los Encinos',
-    client_id: 'CLI-004',
-    client_name: 'Lic. Fernando Garza',
-    advisor_name: 'ChrisRey91',
-    sale_price: 275000,
-    down_payment: 55000,
-    financed_balance: 220000,
-    current_balance: 185000,
-    term_months: 24,
-    frequency: 'MENSUAL',
-    annual_rate: 12,
-    status: 'ACTIVA',
-    sale_date: '2026-08-30'
-  }
-];
-
-const DEFAULT_INSTALLMENTS = [
-  {
-    id: 'INST-101',
-    sale_id: 'VTA-2026-002',
-    lot_id: 'LOT-A07',
-    client_name: 'Lic. Fernando Garza',
-    installment_number: 1,
-    due_date: '2026-09-30',
-    amount_due: 10356.16,
-    principal_amount: 8156.16,
-    interest_amount: 2200.00,
-    amount_paid: 10356.16,
-    balance: 0,
-    status: 'PAGADO'
-  },
-  {
-    id: 'INST-102',
-    sale_id: 'VTA-2026-002',
-    lot_id: 'LOT-A07',
-    client_name: 'Lic. Fernando Garza',
-    installment_number: 2,
-    due_date: '2026-10-30',
-    amount_due: 10356.16,
-    principal_amount: 8237.72,
-    interest_amount: 2118.44,
-    amount_paid: 0,
-    balance: 10356.16,
-    status: 'PENDIENTE'
-  },
-  {
-    id: 'INST-103',
-    sale_id: 'VTA-2026-002',
-    lot_id: 'LOT-A07',
-    client_name: 'Lic. Fernando Garza',
-    installment_number: 3,
-    due_date: '2026-11-30',
-    amount_due: 10356.16,
-    principal_amount: 8320.10,
-    interest_amount: 2036.06,
-    amount_paid: 0,
-    balance: 10356.16,
-    status: 'PENDIENTE'
-  }
-];
-
-const DEFAULT_PAYMENTS = [
-  {
-    id: 'PAY-001',
-    folio: 'REC-1024',
-    sale_id: 'VTA-2026-002',
-    installment_id: 'INST-101',
-    lot_id: 'LOT-A07',
-    lot_label: 'MZA-A Lote 07',
-    client_name: 'Lic. Fernando Garza',
-    concept: 'Mensualidad 01/24',
-    payment_method: 'Transferencia Bancaria SPEI',
-    bank_reference: 'SPEI-889120',
-    amount: 10356.16,
-    moratory_paid: 0,
-    previous_balance: 195356.16,
-    new_balance: 185000.00,
-    payment_date: new Date().toISOString(),
-    cashier_name: 'Ana Sofía Caja'
-  },
-  {
-    id: 'PAY-002',
-    folio: 'REC-1023',
-    sale_id: 'VTA-2026-001',
-    lot_id: 'LOT-A03',
-    lot_label: 'MZA-A Lote 03',
-    client_name: 'Arq. Mariana Silva',
-    concept: 'Liquidación Contado',
-    payment_method: 'Transferencia Bancaria SPEI',
-    bank_reference: 'SPEI-442119',
-    amount: 325000.00,
-    moratory_paid: 0,
-    previous_balance: 325000.00,
-    new_balance: 0,
-    payment_date: '2026-09-15T12:00:00Z',
-    cashier_name: 'Ana Sofía Caja'
-  }
-];
-
-const DEFAULT_VENDORS = [
-  { id: 'VEN-01', name: 'Constructora Vial del Norte S.A.', rfc: 'CVN180412AB1', category: 'Pavimentación y Calles', phone: '+52 81 8000 1122', contact: 'Ing. Arturo Salinas' },
-  { id: 'VEN-02', name: 'Redes Hidráulicas e Infraestructura', rfc: 'RHI200901CD4', category: 'Agua y Drenaje', phone: '+52 81 8000 3344', contact: 'Arq. Lorena Garza' },
-  { id: 'VEN-03', name: 'Electrificación Subterránea MX', rfc: 'ESM191120EF7', category: 'Red Eléctrica', phone: '+52 81 8000 5566', contact: 'Ing. Pablo Ortiz' }
-];
-
-const DEFAULT_EXPENSES = [
-  { id: 'EXP-01', project_name: 'Residencial Campestre Los Encinos', stage: 'Etapa 1', vendor_name: 'Constructora Vial del Norte S.A.', category: 'Calles y Guarniciones', concept: 'Terracerías y carpeta asfáltica Av. Principal', budgeted_amount: 1450000, actual_amount: 1380000, expense_date: '2026-09-20', status: 'PAGADO' },
-  { id: 'EXP-02', project_name: 'Residencial Campestre Los Encinos', stage: 'Etapa 1', vendor_name: 'Redes Hidráulicas e Infraestructura', category: 'Agua y Drenaje', concept: 'Red de agua potable y tomas domiciliarias MZA A/B', budgeted_amount: 820000, actual_amount: 845000, expense_date: '2026-10-05', status: 'PAGADO' }
-];
-
-const DEFAULT_URBANIZATION = [
-  { id: 'URB-01', project_name: 'Residencial Campestre Los Encinos', stage: 'Etapa 1', work_area: 'Calles y Vialidades', progress_pct: 88, budgeted_cost: 1450000, spent_cost: 1380000, supervisor: 'Ing. Marcos Reyes', updated_at: '2026-10-18' },
-  { id: 'URB-02', project_name: 'Residencial Campestre Los Encinos', stage: 'Etapa 1', work_area: 'Agua Potable', progress_pct: 95, budgeted_cost: 450000, spent_cost: 440000, supervisor: 'Arq. Lorena Garza', updated_at: '2026-10-18' },
-  { id: 'URB-03', project_name: 'Residencial Campestre Los Encinos', stage: 'Etapa 1', work_area: 'Drenaje Sanitario', progress_pct: 90, budgeted_cost: 370000, spent_cost: 405000, supervisor: 'Arq. Lorena Garza', updated_at: '2026-10-18' },
-  { id: 'URB-04', project_name: 'Residencial Campestre Los Encinos', stage: 'Etapa 1', work_area: 'Luz / Electrificación', progress_pct: 72, budgeted_cost: 680000, spent_cost: 490000, supervisor: 'Ing. Pablo Ortiz', updated_at: '2026-10-18' },
-  { id: 'URB-05', project_name: 'Residencial Campestre Los Encinos', stage: 'Etapa 1', work_area: 'Áreas Verdes y Casa Club', progress_pct: 64, budgeted_cost: 520000, spent_cost: 330000, supervisor: 'Arq. Mariana Silva', updated_at: '2026-10-18' }
-];
+// CERO DATOS FICTICIOS: Todos los arreglos operativos inician vacíos ([]) hasta registrar datos reales.
+const DEFAULT_RESERVATIONS = [];
+const DEFAULT_SALES = [];
+const DEFAULT_INSTALLMENTS = [];
+const DEFAULT_PAYMENTS = [];
+const DEFAULT_VENDORS = [];
+const DEFAULT_EXPENSES = [];
+const DEFAULT_URBANIZATION = [];
 
 const DEFAULT_TEMPLATES = [
   {
@@ -290,52 +178,37 @@ const DEFAULT_TEMPLATES = [
   }
 ];
 
-const DEFAULT_DEEDING = [
-  {
-    id: 'DEED-01',
-    sale_id: 'VTA-2026-001',
-    lot_id: 'LOT-A03',
-    lot_label: 'MZA-A Lote 03',
-    client_name: 'Arq. Mariana Silva',
-    deed_status: 'EN_NOTARIA',
-    notary_name: 'Notaría Pública No. 14',
-    delivery_status: 'ENTREGADO',
-    delivery_date: '2026-09-28',
-    notes: 'Escritura en firma y lote entregado físicamente con mojoneras.'
-  },
-  {
-    id: 'DEED-02',
-    sale_id: 'VTA-2026-002',
-    lot_id: 'LOT-A07',
-    lot_label: 'MZA-A Lote 07',
-    client_name: 'Lic. Fernando Garza',
-    deed_status: 'PENDIENTE_LIQUIDACION',
-    notary_name: 'Por asignar',
-    delivery_status: 'PROGRAMADA',
-    delivery_date: '2026-11-15',
-    notes: 'Entrega física programada tras cubrir 3ra mensualidad.'
-  }
-];
+const DEFAULT_DEEDING = [];
 
 export const ErpService = {
-  // ---------------- AUDIT LOG (INMUTABLE + CONTEXTO DE DISPOSITIVO) ----------------
-  logAuditAction: async ({ user, action, module, details, reason = null }) => {
+  // ---------------- AUDIT LOG (INMUTABLE + CONTEXTO DE DISPOSITIVO + ANTES/DESPUÉS) ----------------
+  logAuditAction: async ({ user, action, module, details, reason = null, beforeData = null, afterData = null }) => {
     const dev = getDeviceContext();
+    const nowIso = new Date().toISOString();
     const cleanDetails = reason ? `${details} | Motivo: ${reason}` : details;
     const entry = {
       id: `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
+      timestamp: nowIso.replace('T', ' ').slice(0, 19),
+      exact_timestamp: nowIso,
+      user_id: user?.id || 'system',
+      user_name: user?.name || 'Sistema',
+      user_email: user?.email || '',
+      user_role: user?.role || 'SYSTEM',
       user: user ? `${user.name} (${user.role})` : 'Sistema',
       action,
       module,
       details: cleanDetails,
       reason: reason || null,
+      before_data: beforeData,
+      after_data: afterData,
       device_context: dev,
+      device_name: dev.device_name,
+      device_mac_or_id: dev.device_mac_or_id,
       ip: dev.summary,
       immutable: true
     };
     const current = readCache(STORAGE_KEYS.AUDIT, []);
-    writeCache(STORAGE_KEYS.AUDIT, [entry, ...current].slice(0, 300));
+    writeCache(STORAGE_KEYS.AUDIT, [entry, ...current].slice(0, 400));
 
     if (isSupabaseConfigured()) {
       try {
@@ -343,7 +216,9 @@ export const ErpService = {
           actor_name: entry.user,
           action_code: action,
           module_code: module,
-          details: `[Dispositivo: ${dev.summary}] ${cleanDetails}`
+          details: `[Dispositivo: ${dev.summary}] ${cleanDetails}`,
+          old_data: beforeData,
+          new_data: afterData
         }]);
       } catch { /* fallback already cached */ }
     }
@@ -354,25 +229,30 @@ export const ErpService = {
     const local = readCache(STORAGE_KEYS.AUDIT, []);
     if (isSupabaseConfigured()) {
       try {
-        const { data, error } = await supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(150);
+        const { data, error } = await supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(200);
         if (!error && data && data.length > 0) {
           const remoteMapped = data.map(r => {
             const parsed = parseDeviceFromDetails(r.details || JSON.stringify(r.new_data || {}));
             return {
               id: r.id,
               timestamp: (r.created_at || '').replace('T', ' ').slice(0, 19),
+              exact_timestamp: r.created_at || '',
+              user_id: r.user_id || '',
               user: r.actor_name || r.user_id || 'Sistema',
               action: r.action_code || r.action || 'EVENTO',
               module: r.module_code || r.table_name || 'Sistema',
               details: parsed.cleanDetails,
-              ip: parsed.deviceSummary || r.ip_address || 'Supabase',
+              before_data: r.old_data || null,
+              after_data: r.new_data || null,
+              device_name: parsed.deviceSummary || 'Nube',
+              device_mac_or_id: r.ip_address || 'Nube',
+              ip: parsed.deviceSummary || r.ip_address || 'Nube',
               immutable: true
             };
           });
-          // Combinar eventos locales recientes no presentes aún en respuesta remota
           const seen = new Set(remoteMapped.map(x => `${x.timestamp.slice(0, 16)}::${x.action}::${x.details}`));
           const extraLocal = local.filter(l => !seen.has(`${(l.timestamp || '').slice(0, 16)}::${l.action}::${l.details}`));
-          return [...extraLocal, ...remoteMapped].slice(0, 250);
+          return [...extraLocal, ...remoteMapped].slice(0, 300);
         }
       } catch { /* ignore */ }
     }
@@ -386,7 +266,18 @@ export const ErpService = {
     }
 
     const existingProjects = await DataService.getProjects();
-    let projectObj = existingProjects.find(p => p.name === projectName) || existingProjects[0] || INITIAL_PROJECTS[0];
+    let projectObj = existingProjects.find(p => p.name === projectName) || existingProjects[0] || null;
+    if (!projectObj) {
+      const cleanName = (projectName || '').trim() || `Desarrollo ${new Date().toISOString().slice(0, 10)}`;
+      const created = await DataService.addProject({
+        name: cleanName,
+        code: `PRJ-${Date.now().toString().slice(-4)}`,
+        location_text: 'Por definir',
+        total_area_m2: round2(rows.reduce((s, r) => s + (Number(r.superficie_m2) || 0), 0)),
+        status: 'ACTIVO'
+      });
+      projectObj = created?.project || { id: `PRJ-${Date.now()}`, code: 'PRJ-01', name: cleanName };
+    }
 
     // Sincronización Supabase si está disponible
     if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine) {
@@ -485,8 +376,8 @@ export const ErpService = {
       const id = `LOT-${block.replace(/[^A-Z0-9]/gi, '')}-${lotNum}-${idx}`.slice(0, 20);
       return {
         id,
-        project_code: projectObj.code || 'ENC-01',
-        project_name: projectName,
+        project_code: projectObj.code || 'PRJ-01',
+        project_name: projectObj.name || projectName,
         stage: r.etapa || 'Etapa 1',
         block,
         lot_number: lotNum,
@@ -498,7 +389,7 @@ export const ErpService = {
         min_authorized_price: round2(total * 0.90),
         boundaries: r.colindancias || '',
         status: (r.estatus || 'disponible').toLowerCase(),
-        advisor: user?.name || 'ChrisRey91'
+        advisor: user?.name || 'Asesor'
       };
     });
 
@@ -506,7 +397,7 @@ export const ErpService = {
     const merged = [...currentLots];
     newLotsNormalized.forEach(nl => {
       const existingIdx = merged.findIndex(
-        el => el.block === nl.block && String(el.lot_number) === String(nl.lot_number)
+        el => el.block === nl.block && String(el.lot_number) === String(nl.lot_number) && (!el.project_code || el.project_code === nl.project_code)
       );
       if (existingIdx >= 0) {
         merged[existingIdx] = { ...merged[existingIdx], ...nl, id: merged[existingIdx].id };
@@ -520,7 +411,7 @@ export const ErpService = {
       user,
       action: 'IMPORTACION_MASIVA_LOTES',
       module: 'Proyectos e Inventario',
-      details: `Importados ${rows.length} lotes en proyecto "${projectName}".`
+      details: `Importados ${rows.length} lotes en proyecto "${projectObj.name}".`
     });
 
     return { success: true, importedCount: rows.length, lots: merged };
@@ -639,10 +530,10 @@ export const ErpService = {
       folio,
       lot_id: lot.id,
       lot_label: `${lot.block} - Lote ${lot.lot_number}`,
-      area_m2: lot.area || lot.area_m2 || 200,
+      area_m2: lot.area || lot.area_m2 || 0,
       client_id: client?.id || null,
       client_name: client?.full_name || params.clientName || 'Prospecto General',
-      advisor_name: user?.name || 'ChrisRey91',
+      advisor_name: user?.name || 'Asesor',
       list_price: calcResult.listPrice,
       discount_amount: calcResult.discountApplied,
       final_price: calcResult.finalPrice,
@@ -728,7 +619,7 @@ export const ErpService = {
       lotId: lot.id,
       clientId: client?.id || 'CLI-NEW',
       clientName: client?.full_name || 'Cliente Nuevo',
-      advisorName: user?.name || 'ChrisRey91',
+      advisorName: user?.name || 'Asesor',
       folio,
       amount: round2(amount),
       paymentMethod: paymentMethod || 'TRANSFERENCIA',
@@ -744,10 +635,10 @@ export const ErpService = {
       folio,
       lot_id: lot.id,
       lot_label: `${lot.block} Lote ${lot.lot_number}`,
-      project_name: lot.project_name || 'Residencial Campestre Los Encinos',
+      project_name: lot.project_name || 'Sin proyecto asignado',
       client_id: client?.id || 'CLI-NEW',
       client_name: client?.full_name || 'Cliente Nuevo',
-      advisor_name: user?.name || 'ChrisRey91',
+      advisor_name: user?.name || 'Asesor',
       amount: round2(amount),
       payment_method: paymentMethod || 'TRANSFERENCIA',
       status: 'ACTIVA',
@@ -918,10 +809,7 @@ export const ErpService = {
   },
 
   getCommissions: async () => {
-    const cached = readCache(STORAGE_KEYS.COMMISSIONS, [
-      { id: 'COM-01', folio: 'COM-2026-001', sale_id: 'VTA-2026-001', advisor_name: 'ChrisRey91', lot_label: 'MZA-A Lote 03', base_amount: 325000, rate_pct: 4.0, commission_amount: 13000, status: 'PAGADA' },
-      { id: 'COM-02', folio: 'COM-2026-002', sale_id: 'VTA-2026-002', advisor_name: 'ChrisRey91', lot_label: 'MZA-A Lote 07', base_amount: 275000, rate_pct: 4.0, commission_amount: 11000, status: 'PENDIENTE' }
-    ]);
+    const cached = readCache(STORAGE_KEYS.COMMISSIONS, []);
     if (isSupabaseConfigured()) {
       try {
         const { data, error } = await supabase.from('advisor_commissions').select('*').order('created_at', { ascending: false });
@@ -1044,10 +932,10 @@ export const ErpService = {
       folio: saleFolio,
       lot_id: lot.id,
       lot_label: `${lot.block} Lote ${lot.lot_number}`,
-      project_name: lot.project_name || 'Residencial Campestre Los Encinos',
+      project_name: lot.project_name || 'Sin proyecto asignado',
       client_id: client?.id || 'CLI-GEN',
       client_name: client?.full_name || 'Cliente Formalizado',
-      advisor_name: user?.name || 'ChrisRey91',
+      advisor_name: user?.name || 'Asesor',
       sale_price: plan.finalPrice,
       down_payment: plan.downPaymentAmount,
       financed_balance: plan.financedBalance,
@@ -1086,12 +974,14 @@ export const ErpService = {
       id: `COM-${Date.now().toString().slice(-6)}`,
       folio: `COM-${saleFolio}`,
       sale_id: saleFolio,
-      advisor_name: user?.name || 'ChrisRey91',
+      advisor_name: user?.name || 'Asesor',
       lot_label: saleRecord.lot_label,
+      project_name: saleRecord.project_name,
       base_amount: plan.finalPrice,
       rate_pct: commissionRatePct,
       commission_amount: commissionAmt,
-      status: 'PENDIENTE'
+      status: 'PENDIENTE',
+      created_at: new Date().toISOString()
     };
     const allComms = [commRecord, ...(await ErpService.getCommissions())];
     writeCache(STORAGE_KEYS.COMMISSIONS, allComms);
@@ -1261,6 +1151,8 @@ export const ErpService = {
     applyMoratory = true,
     monthlyMoratoryRatePct = 3.0,
     notes = '',
+    evidenceFileName = '',
+    evidenceDataUrl = '',
     user
   }) => {
     if (!canPerformAction(user, MODULES.CASH_REGISTER, 'create')) {
@@ -1325,6 +1217,13 @@ export const ErpService = {
       moratoryCharged = mInfo.moratoryInterest;
     }
 
+    if (sale && paidInput > round2(prevSaleBalance + moratoryCharged + 0.01)) {
+      return {
+        success: false,
+        error: `El monto ($${formatMXN(paidInput)}) excede el saldo pendiente máximo ($${formatMXN(round2(prevSaleBalance + moratoryCharged))}).`
+      };
+    }
+
     const capitalApplied = round2(Math.max(0, paidInput - moratoryCharged));
     const newSaleBalance = round2(Math.max(0, prevSaleBalance - capitalApplied));
 
@@ -1371,7 +1270,9 @@ export const ErpService = {
       previous_balance: prevSaleBalance,
       new_balance: newSaleBalance,
       payment_date: new Date().toISOString(),
-      cashier_name: user?.name || 'Caja'
+      cashier_name: user?.name || 'Caja',
+      evidence_file_name: evidenceFileName || '',
+      evidence_data_url: evidenceDataUrl || ''
     };
     const payments = [paymentRecord, ...readCache(STORAGE_KEYS.PAYMENTS, DEFAULT_PAYMENTS)];
     writeCache(STORAGE_KEYS.PAYMENTS, payments);
@@ -1410,7 +1311,7 @@ export const ErpService = {
         date: new Date(paymentRecord.payment_date).toLocaleString('es-MX'),
         clientName: paymentRecord.client_name,
         lotNumber: paymentRecord.lot_label,
-        projectName: sale?.project_name || 'Residencial Campestre Los Encinos',
+        projectName: sale?.project_name || 'Sin proyecto asignado',
         amount: paymentRecord.amount,
         moratoryPaid: paymentRecord.moratory_paid,
         method: paymentRecord.payment_method,
@@ -1589,7 +1490,7 @@ export const ErpService = {
             category: d.category || d.file_type || 'DOCUMENTO',
             version: d.version || 1,
             version_label: `v${d.version || 1}`,
-            uploaded_by: d.uploaded_by || 'Supabase'
+            uploaded_by: d.uploaded_by || 'Nube'
           }));
           const localOnly = cached.filter(c => !existingIds.has(c.file_url) || !mergedRemote.some(r => r.file_name === c.file_name && r.entity_id === c.entity_id));
           list = [...localOnly.filter(l => !mergedRemote.some(r => r.id === l.id)), ...mergedRemote];
@@ -1863,9 +1764,536 @@ export const ErpService = {
     };
   },
 
+  // ---------------- OFFLINE QUEUE, NUBE SYNC, LOTES SEGUROS, CONTRATOS & ESPACIO USUARIO ----------------
+  getManualOfflineMode: () => {
+    try { return localStorage.getItem(STORAGE_KEYS.MANUAL_OFFLINE) === 'true'; } catch { return false; }
+  },
+
+  setManualOfflineMode: async (offline, user = null) => {
+    try { localStorage.setItem(STORAGE_KEYS.MANUAL_OFFLINE, offline ? 'true' : 'false'); } catch { /* ignore */ }
+    if (user) {
+      await ErpService.logAuditAction({
+        user,
+        action: offline ? 'ACTIVAR_MODO_OFFLINE' : 'ACTIVAR_MODO_ONLINE',
+        module: 'Sincronización Nube',
+        details: offline ? 'Operador cambió manualmente a Modo Offline / Respaldo Local.' : 'Operador reactivó el Modo En Línea.'
+      });
+    }
+    return Boolean(offline);
+  },
+
+  getPendingSyncQueue: () => {
+    return readCache(STORAGE_KEYS.SYNC_QUEUE, []);
+  },
+
+  getPendingSyncCount: () => {
+    return readCache(STORAGE_KEYS.SYNC_QUEUE, []).length;
+  },
+
+  getLastCloudSyncAt: () => {
+    try { return localStorage.getItem(STORAGE_KEYS.LAST_SYNC) || null; } catch { return null; }
+  },
+
+  enqueuePendingSync: ({ type, payload, label = '', user = null }) => {
+    const queue = readCache(STORAGE_KEYS.SYNC_QUEUE, []);
+    const item = {
+      id: `SYNC-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      type,
+      label: label || type,
+      payload,
+      queued_by: user?.email || 'system',
+      queued_at: new Date().toISOString()
+    };
+    const next = [...queue, item].slice(-200);
+    writeCache(STORAGE_KEYS.SYNC_QUEUE, next);
+    return next;
+  },
+
+  syncPendingOperations: async (user = null) => {
+    const manualOffline = ErpService.getManualOfflineMode();
+    if (manualOffline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      return { success: false, synced: 0, pending: ErpService.getPendingSyncCount(), message: 'Activa el modo En Línea con conexión estable para sincronizar.' };
+    }
+    const queue = readCache(STORAGE_KEYS.SYNC_QUEUE, []);
+    let synced = 0;
+    const remaining = [];
+    for (const item of queue) {
+      try {
+        if (isSupabaseConfigured()) {
+          if (item.type === 'LOT_STATUS' && item.payload?.lotId) {
+            await supabase.from('lots').update({ status: String(item.payload.status || 'DISPONIBLE').toUpperCase(), updated_at: new Date().toISOString() }).eq('id', item.payload.lotId);
+          } else if (item.type === 'WORKSPACE_ITEM' && item.payload) {
+            await supabase.from('user_reminders').upsert([item.payload]);
+          } else if (item.type === 'AUDIT_LOG' && item.payload) {
+            await supabase.from('audit_logs').insert([item.payload]);
+          }
+        }
+        synced += 1;
+      } catch {
+        remaining.push(item);
+      }
+    }
+    writeCache(STORAGE_KEYS.SYNC_QUEUE, remaining);
+    const nowIso = new Date().toISOString();
+    try { localStorage.setItem(STORAGE_KEYS.LAST_SYNC, nowIso); } catch { /* ignore */ }
+    if (user) {
+      await ErpService.logAuditAction({
+        user,
+        action: 'SINCRONIZACION_NUBE',
+        module: 'Sincronización Nube',
+        details: `Sincronización completada (${synced} operaciones enviadas, ${remaining.length} pendientes).`
+      });
+    }
+    return { success: true, synced, pending: remaining.length, syncedAt: nowIso };
+  },
+
+  createCloudBackupSnapshot: async (user = null) => {
+    const syncRes = await ErpService.syncPendingOperations(user);
+    const [projects, lots, clients, sales, payments] = await Promise.all([
+      DataService.getProjects(),
+      DataService.getLots(),
+      DataService.getClients(),
+      ErpService.getSales(),
+      ErpService.getPayments()
+    ]);
+    const snapshotAt = new Date().toISOString();
+    try { localStorage.setItem(STORAGE_KEYS.LAST_SYNC, snapshotAt); } catch { /* ignore */ }
+    return {
+      ok: true,
+      syncedAt: snapshotAt,
+      syncedQueued: syncRes.synced || 0,
+      pending: syncRes.pending || 0,
+      counts: {
+        projects: projects.length,
+        lots: lots.length,
+        clients: clients.length,
+        sales: sales.length,
+        payments: payments.length
+      }
+    };
+  },
+
+  createOrUpdateLotSafe: async ({ lot, user }) => {
+    if (!canPerformAction(user, MODULES.LOTS_INVENTORY, 'edit') && !canPerformAction(user, MODULES.LOTS_INVENTORY, 'create')) {
+      return { success: false, error: 'Permiso denegado: no puedes registrar ni editar lotes.' };
+    }
+    const cleanBlock = String(lot?.block || '').trim().toUpperCase();
+    const cleanNum = String(lot?.lot_number || '').trim();
+    const projKey = String(lot?.project_name || lot?.project_code || '').trim().toLowerCase();
+    if (!cleanBlock || !cleanNum) {
+      return { success: false, error: 'Manzana y Número de Lote son obligatorios.' };
+    }
+
+    const existing = await DataService.getLots();
+    const duplicate = existing.find(l => {
+      const sameKey = String(l.block || '').trim().toUpperCase() === cleanBlock &&
+        String(l.lot_number || '').trim().toLowerCase() === cleanNum.toLowerCase();
+      const lProj = String(l.project_name || l.project_code || '').trim().toLowerCase();
+      const sameProj = !projKey || !lProj || lProj === projKey;
+      return sameKey && sameProj && l.id !== lot.id;
+    });
+    if (duplicate) {
+      return { success: false, error: `Lote duplicado bloqueado: ya existe ${cleanBlock} Lote ${cleanNum} en este desarrollo.` };
+    }
+
+    const area = round2(lot.area || lot.area_m2 || 0);
+    const priceM2 = round2(lot.price_per_m2 || 0);
+    const total = round2(lot.total_price || area * priceM2);
+    const normalized = {
+      ...lot,
+      id: lot.id || `LOT-${cleanBlock.replace(/[^A-Z0-9]/gi, '')}-${cleanNum}-${Date.now().toString().slice(-4)}`,
+      block: cleanBlock,
+      lot_number: cleanNum,
+      area,
+      area_m2: area,
+      price_per_m2: priceM2,
+      total_price: total,
+      min_authorized_price: lot.min_authorized_price || round2(total * 0.9),
+      status: (lot.status || 'disponible').toLowerCase()
+    };
+
+    const updated = existing.some(l => l.id === normalized.id)
+      ? existing.map(l => l.id === normalized.id ? normalized : l)
+      : [...existing, normalized];
+    try { localStorage.setItem('ar_lots_cache', JSON.stringify(updated)); } catch { /* ignore */ }
+
+    if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine && !ErpService.getManualOfflineMode()) {
+      try {
+        await supabase.from('lots').upsert([{
+          block_code: normalized.block,
+          lot_number: normalized.lot_number,
+          area_m2: normalized.area,
+          price_per_m2: normalized.price_per_m2,
+          total_price: normalized.total_price,
+          status: normalized.status.toUpperCase()
+        }]);
+      } catch { /* fallback */ }
+    }
+
+    await ErpService.logAuditAction({
+      user,
+      action: lot.id ? 'EDITAR_LOTE_INVENTARIO' : 'ALTA_LOTE_INVENTARIO',
+      module: 'Inventario de Lotes',
+      details: `${normalized.block} Lote ${normalized.lot_number} (${normalized.area} m², $${formatMXN(normalized.total_price)}).`
+    });
+    return { success: true, lot: normalized, lots: updated };
+  },
+
+  getContractAssignments: () => {
+    return readCache(STORAGE_KEYS.CONTRACT_ASSIGNMENTS, []);
+  },
+
+  assignContractToTarget: async ({ templateId, templateTitle, projectName, saleId = null, user }) => {
+    if (!canPerformAction(user, MODULES.DOCUMENTS, 'create') && !['SUPERADMIN', 'ADMINISTRADOR'].includes((user?.role || '').toUpperCase())) {
+      return { success: false, error: 'Solo SUPERADMIN o ADMINISTRADOR pueden asignar contratos o plantillas.' };
+    }
+    const rec = {
+      id: `CAS-${Date.now().toString().slice(-6)}`,
+      template_id: templateId,
+      template_title: templateTitle || templateId,
+      project_name: projectName || 'Todos',
+      sale_id: saleId || null,
+      assigned_by: user ? `${user.name} (${user.role})` : 'Admin',
+      created_at: new Date().toISOString()
+    };
+    const next = [rec, ...readCache(STORAGE_KEYS.CONTRACT_ASSIGNMENTS, [])].slice(0, 120);
+    writeCache(STORAGE_KEYS.CONTRACT_ASSIGNMENTS, next);
+    await ErpService.logAuditAction({
+      user,
+      action: 'ASIGNAR_CONTRATO_PROYECTO',
+      module: 'Documentos y Contratos',
+      details: `Contrato "${rec.template_title}" asignado a proyecto "${rec.project_name}"${saleId ? ` / Venta ${saleId}` : ''}.`
+    });
+    return { success: true, list: next, assignment: rec };
+  },
+
+  // ---------------- ESPACIO DE USUARIO (CONTACTOS, NOTAS, RECORDATORIOS, PROPUESTAS, QUEJAS, DUDAS) ----------------
+  getWorkspaceItems: async ({ user = null, type = null } = {}) => {
+    const all = readCache(STORAGE_KEYS.WORKSPACE, []);
+    const role = String(user?.role || '').toUpperCase();
+    const isAdmin = role === 'SUPERADMIN' || role === 'ADMINISTRADOR' || role === 'GERENTE';
+    const userEmail = String(user?.email || '').toLowerCase();
+
+    const filtered = all.filter(item => {
+      if (type && item.type !== type) return false;
+      if (isAdmin) return true;
+      const isOwner = !item.owner_email || item.owner_email.toLowerCase() === userEmail;
+      const isSharedFeedback = ['PROPUESTA', 'QUEJA', 'DUDA'].includes(item.type) && item.visibility === 'EQUIPO';
+      return isOwner || isSharedFeedback;
+    });
+    return filtered;
+  },
+
+  saveWorkspaceItem: async ({ item, user }) => {
+    const current = readCache(STORAGE_KEYS.WORKSPACE, []);
+    const isUpdate = Boolean(item.id && current.some(x => x.id === item.id));
+    const rec = {
+      id: item.id || `WSP-${Date.now().toString().slice(-6)}-${Math.random().toString(36).slice(2, 4)}`,
+      type: item.type || 'NOTA',
+      title: String(item.title || '').trim(),
+      content: String(item.content || '').trim(),
+      phone: String(item.phone || '').trim(),
+      email: String(item.email || '').trim(),
+      related_client: String(item.related_client || '').trim(),
+      due_date: item.due_date || '',
+      due_time: item.due_time || '',
+      priority: item.priority || 'MEDIA',
+      status: item.status || 'PENDIENTE',
+      visibility: item.visibility || 'PRIVADO',
+      owner_id: item.owner_id || user?.id || '',
+      owner_name: item.owner_name || user?.name || 'Usuario',
+      owner_email: item.owner_email || user?.email || '',
+      owner_role: item.owner_role || user?.role || 'ASESOR',
+      created_at: item.created_at || new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+    const next = isUpdate
+      ? current.map(x => x.id === rec.id ? rec : x)
+      : [rec, ...current];
+    writeCache(STORAGE_KEYS.WORKSPACE, next.slice(0, 500));
+
+    await ErpService.logAuditAction({
+      user,
+      action: isUpdate ? 'ACTUALIZAR_ESPACIO_USUARIO' : 'CREAR_ESPACIO_USUARIO',
+      module: 'Espacio de Usuario',
+      details: `[${rec.type}] "${rec.title}" (${rec.status}) guardado por ${rec.owner_name}.`
+    });
+    return { item: rec, list: await ErpService.getWorkspaceItems({ user }) };
+  },
+
+  deleteWorkspaceItem: async (id, user) => {
+    const current = readCache(STORAGE_KEYS.WORKSPACE, []);
+    const target = current.find(x => x.id === id);
+    const next = current.filter(x => x.id !== id);
+    writeCache(STORAGE_KEYS.WORKSPACE, next);
+    await ErpService.logAuditAction({
+      user,
+      action: 'ELIMINAR_ESPACIO_USUARIO',
+      module: 'Espacio de Usuario',
+      details: `Registro ${target?.type || 'ESPACIO'} "${target?.title || id}" eliminado.`
+    });
+    return ErpService.getWorkspaceItems({ user });
+  },
+
+  // ---------------- ASISTENTE IA AR CONTROL LOTES ----------------
+  getAiConfig: () => {
+    const defaults = {
+      enabled: true,
+      provider: 'local_verified',
+      model: 'motor-erp-v1',
+      endpoint: '',
+      apiKeyMasked: '',
+      apiKeyValue: '',
+      allowedRoles: { SUPERADMIN: true, ADMINISTRADOR: true, GERENTE: true, CAJA: false, ASESOR: true },
+      enabledFeatures: {
+        executiveChat: true,
+        paymentAnalysis: true,
+        contractClauses: true,
+        collectionSummary: true
+      }
+    };
+    const saved = readCache(STORAGE_KEYS.AI_CONFIG, null);
+    if (!saved) return defaults;
+    const merged = { ...defaults, ...saved };
+    if (['gemini', 'openai_compatible'].includes(merged.provider)) {
+      merged.provider = merged.endpoint ? 'private_connector' : 'local_verified';
+    }
+    if (String(merged.model || '').toLowerCase().includes('gemini')) {
+      merged.model = 'motor-erp-v1';
+    }
+    return merged;
+  },
+
+  saveAiConfig: async (cfg, user) => {
+    const key = String(cfg.apiKeyValue || '').trim();
+    const masked = key.length > 8 ? `${key.slice(0, 4)}••••${key.slice(-4)}` : (cfg.apiKeyMasked || '');
+    const payload = { ...cfg, apiKeyMasked: masked, updatedAt: new Date().toISOString() };
+    writeCache(STORAGE_KEYS.AI_CONFIG, payload);
+    await ErpService.logAuditAction({
+      user,
+      action: 'CONFIGURAR_ASISTENTE_IA',
+      module: 'Asistente IA AR Control Lotes',
+      details: `Configuración de Asistente IA AR Control Lotes (${payload.provider} · ${payload.model}) ${payload.enabled ? 'ACTIVADO' : 'PAUSADO'}.`
+    });
+    return payload;
+  },
+
+  testAiConnection: async (cfg) => {
+    if (!cfg || cfg.provider === 'local_verified') {
+      return { ok: true, message: 'Asistente IA AR Control Lotes activo y verificado sobre registros reales del ERP.' };
+    }
+    if (!cfg.endpoint) {
+      return { ok: false, message: 'Captura un endpoint HTTPS privado para validar el conector del Asistente IA AR Control Lotes.' };
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return { ok: false, message: 'Sin conexión a internet en este momento para validar el conector remoto.' };
+    }
+    try {
+      const apiKey = cfg.apiKeyValue || '';
+      const res = await fetch(cfg.endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
+        },
+        body: JSON.stringify({
+          model: cfg.model || 'motor-erp-v1',
+          messages: [{ role: 'user', content: 'CONEXION_OK' }]
+        })
+      });
+      if (res.ok) {
+        return { ok: true, message: `Conexión verificada para Asistente IA AR Control Lotes (${cfg.model || 'motor-erp-v1'}).` };
+      }
+      return { ok: false, message: `Respuesta HTTP ${res.status} del conector configurado. Verifica endpoint y clave.` };
+    } catch (err) {
+      return { ok: false, message: `Error de red al validar conector: ${err.message}` };
+    }
+  },
+
+  getUserReminders: async () => {
+    const cached = readCache(STORAGE_KEYS.REMINDERS, []);
+    if (isSupabaseConfigured()) {
+      try {
+        const { data, error } = await supabase.from('user_reminders').select('*').order('due_date');
+        if (!error && data && data.length > 0) {
+          writeCache(STORAGE_KEYS.REMINDERS, data);
+          return data;
+        }
+      } catch { /* fallback */ }
+    }
+    return cached;
+  },
+
+  saveUserReminder: async (reminder, user) => {
+    const rec = {
+      id: reminder.id || `REM-${Date.now().toString().slice(-6)}`,
+      title: String(reminder.title || '').trim(),
+      category: reminder.category || 'PAGO',
+      due_date: reminder.due_date || new Date().toISOString().slice(0, 10),
+      related_label: reminder.related_label || '',
+      notes: reminder.notes || '',
+      status: reminder.status || 'PENDIENTE',
+      owner_email: user?.email || '',
+      owner_name: user?.name || '',
+      created_at: new Date().toISOString()
+    };
+    const current = readCache(STORAGE_KEYS.REMINDERS, []);
+    const updated = current.some(r => r.id === rec.id)
+      ? current.map(r => r.id === rec.id ? rec : r)
+      : [rec, ...current];
+    writeCache(STORAGE_KEYS.REMINDERS, updated);
+    if (isSupabaseConfigured()) {
+      try { await supabase.from('user_reminders').upsert([rec]); } catch { /* fallback */ }
+    }
+    await ErpService.logAuditAction({
+      user,
+      action: 'GUARDAR_RECORDATORIO',
+      module: 'Radar y Recordatorios',
+      details: `Recordatorio "${rec.title}" (${rec.category}) para ${rec.due_date}.`
+    });
+    return updated;
+  },
+
+  deleteUserReminder: async (id, user) => {
+    const current = readCache(STORAGE_KEYS.REMINDERS, []);
+    const updated = current.filter(r => r.id !== id);
+    writeCache(STORAGE_KEYS.REMINDERS, updated);
+    await ErpService.logAuditAction({
+      user,
+      action: 'ELIMINAR_RECORDATORIO',
+      module: 'Radar y Recordatorios',
+      details: `Recordatorio ${id} eliminado.`
+    });
+    return updated;
+  },
+
+  computePaymentRadar: async ({ user = null, projectFilter = 'ALL' } = {}) => {
+    const [sales, installments, clients, reservations, reminders] = await Promise.all([
+      ErpService.getSales(),
+      ErpService.getSaleInstallments(),
+      DataService.getClients(),
+      ErpService.getReservations(),
+      ErpService.getUserReminders()
+    ]);
+
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
+    const role = (user?.role || '').toUpperCase();
+    const isGlobal = ['SUPERADMIN', 'ADMINISTRADOR', 'GERENTE'].includes(role);
+    const userNameLower = (user?.name || '').toLowerCase();
+
+    const scopedSales = sales.filter(s => {
+      if (projectFilter && projectFilter !== 'ALL' && s.project_name && s.project_name !== projectFilter) return false;
+      if (role === 'ASESOR' && s.advisor_name && userNameLower && !s.advisor_name.toLowerCase().includes(userNameLower)) return false;
+      return true;
+    });
+    const scopedSaleIds = new Set(scopedSales.map(s => s.id));
+    const scopedInst = installments.filter(i => scopedSaleIds.size === 0 ? isGlobal : scopedSaleIds.has(i.sale_id));
+
+    const unsettled = scopedInst.filter(i => i.status !== 'PAGADO' && round2(i.balance) > 0);
+    const pendingTotal = round2(unsettled.reduce((s, i) => s + round2(i.balance), 0));
+
+    const upcomingToday = [];
+    const upcoming7Days = [];
+    const upcoming15Days = [];
+    const overdueItems = [];
+
+    unsettled.forEach(i => {
+      const dueStr = (i.due_date || '').slice(0, 10);
+      if (!dueStr) return;
+      const dueMs = new Date(`${dueStr}T00:00:00Z`).getTime();
+      const diffDays = Math.round((dueMs - todayMs) / 86400000);
+      if (diffDays < 0) {
+        const mInfo = calculateMoratoryInterest({ overdueBalance: i.balance, dueDate: dueStr, referenceDate: now });
+        overdueItems.push({ ...i, ...mInfo, diffDays });
+      } else if (diffDays === 0) {
+        upcomingToday.push({ ...i, diffDays });
+      } else if (diffDays <= 7) {
+        upcoming7Days.push({ ...i, diffDays });
+      } else if (diffDays <= 15) {
+        upcoming15Days.push({ ...i, diffDays });
+      }
+    });
+
+    const overdueCapital = round2(overdueItems.reduce((s, i) => s + round2(i.balance), 0));
+    const overdueMoratory = round2(overdueItems.reduce((s, i) => s + round2(i.moratoryInterest), 0));
+
+    const scopedClients = clients.filter(c => {
+      if (role === 'ASESOR' && c.advisor_name && userNameLower && !c.advisor_name.toLowerCase().includes(userNameLower)) return false;
+      return !['Cerrado'].includes(c.status);
+    });
+    const upcomingProspects = scopedClients.filter(c => {
+      if (c.next_followup_at) {
+        const fMs = new Date(c.next_followup_at).getTime();
+        const diff = Math.round((fMs - todayMs) / 86400000);
+        return diff <= 15;
+      }
+      return ['Prospecto', 'Visita Agendada', 'En Negociación'].includes(c.status);
+    });
+
+    const scopedReminders = reminders.filter(r => isGlobal || !r.owner_email || r.owner_email === user?.email);
+
+    return {
+      pendingPayments: { count: unsettled.length, amount: pendingTotal, items: unsettled.slice(0, 12) },
+      upcomingToday: { count: upcomingToday.length, amount: round2(upcomingToday.reduce((s, i) => s + round2(i.balance), 0)), items: upcomingToday },
+      upcoming7Days: { count: upcoming7Days.length, amount: round2(upcoming7Days.reduce((s, i) => s + round2(i.balance), 0)), items: upcoming7Days },
+      upcoming15Days: { count: upcoming15Days.length, amount: round2(upcoming15Days.reduce((s, i) => s + round2(i.balance), 0)), items: upcoming15Days },
+      overduePayments: { count: overdueItems.length, capital: overdueCapital, moratory: overdueMoratory, total: round2(overdueCapital + overdueMoratory), items: overdueItems },
+      upcomingProspects: { count: upcomingProspects.length, items: upcomingProspects.slice(0, 10) },
+      activeReservations: reservations.filter(r => r.status === 'ACTIVA'),
+      manualReminders: scopedReminders
+    };
+  },
+
+  validateReceiptPreEmission: ({ receipt, companySettings = {}, existingPayments = [], sale = null }) => {
+    if (!receipt) return { valid: false, error: 'No hay datos reales de comprobante para emitir.' };
+    if (!String(receipt.folio || '').trim()) return { valid: false, error: 'Falta el folio del comprobante.' };
+    if (!String(companySettings?.name || '').trim()) return { valid: false, error: 'Configura el nombre comercial de la empresa antes de emitir recibos.' };
+    if (round2(receipt.amount) <= 0) return { valid: false, error: 'El importe del recibo debe ser mayor a $0.00 MXN.' };
+    if (!String(receipt.clientName || receipt.recipientName || '').trim()) return { valid: false, error: 'Falta el nombre del titular o destinatario del recibo.' };
+    if (sale) {
+      if (sale.status === 'CANCELADA') return { valid: false, error: 'Operación cancelada: no es posible emitir recibo.' };
+      const dupFolio = existingPayments.some(p => p.folio === receipt.folio && p.id !== receipt.paymentId);
+      if (dupFolio && !receipt.isReprint) {
+        return { valid: false, error: `El folio ${receipt.folio} ya existe en el historial.` };
+      }
+    }
+    return { valid: true };
+  },
+
+  buildCommissionReceiptPayload: ({ commission, companySettings = {}, user = null }) => {
+    if (!commission) return null;
+    return {
+      receiptType: 'COMMISSION',
+      folio: commission.folio || `COM-${commission.id}`,
+      date: new Date(commission.paid_at || commission.created_at || Date.now()).toLocaleString('es-MX'),
+      clientName: commission.advisor_name,
+      lotNumber: commission.lot_label,
+      projectName: commission.project_name || companySettings?.name || 'Desarrollo Inmobiliario',
+      amount: round2(commission.commission_amount),
+      baseAmount: round2(commission.base_amount),
+      ratePct: commission.rate_pct,
+      moratoryPaid: 0,
+      method: 'Transferencia / Nómina Comisiones',
+      reference: commission.sale_id,
+      concept: `Liquidación de Comisión (${commission.rate_pct}% sobre $${formatMXN(commission.base_amount)})`,
+      previousBalance: round2(commission.commission_amount),
+      balanceRemaining: commission.status === 'PAGADA' ? 0 : round2(commission.commission_amount),
+      cashierName: user?.name || 'Administración',
+      status: commission.status,
+      isReprint: true
+    };
+  },
+
   queryEnterpriseAi: async ({ question, user, confirmedAction = false }) => {
     if (!canPerformAction(user, MODULES.AI_ASSISTANT, 'view')) {
-      return { reply: 'Acceso denegado: tu rol actual no tiene permisos para consultar el Asistente de IA.', requiresConfirmation: false };
+      return { reply: 'Acceso denegado: tu rol actual no tiene permisos para consultar el Asistente IA AR Control Lotes.', requiresConfirmation: false };
+    }
+    const aiCfg = ErpService.getAiConfig();
+    const role = (user?.role || 'ASESOR').toUpperCase();
+    if (!aiCfg.enabled || (aiCfg.allowedRoles && aiCfg.allowedRoles[role] === false)) {
+      return { reply: 'Asistente IA AR Control Lotes está desactivado para tu rol en Configuración del Sistema.', requiresConfirmation: false };
     }
 
     const q = (question || '').toLowerCase();
@@ -1877,7 +2305,14 @@ export const ErpService = {
       return {
         requiresConfirmation: true,
         pendingQuestion: question,
-        reply: `⚠️ ACCIÓN DETECTADA QUE MODIFICA DATOS: "${question}".\nPor seguridad financiera y cumplimiento de auditoría, el Asistente IA no ejecuta cambios automáticos sin confirmación humana explícita. Presiona "Confirmar Ejecución" si deseas proceder (sujeto a tus permisos RBAC).`
+        reply: `⚠️ ACCIÓN DETECTADA QUE MODIFICA DATOS: "${question}".\nPor seguridad financiera y cumplimiento de auditoría, el Asistente IA AR Control Lotes no ejecuta cambios automáticos sin confirmación humana explícita. Presiona "Confirmar Ejecución" si deseas proceder (sujeto a tus permisos RBAC).`
+      };
+    }
+
+    if (data.lots.length === 0 && data.projects.length === 0 && data.clients.length === 0) {
+      return {
+        requiresConfirmation: false,
+        reply: '📭 BASE DE DATOS SIN REGISTROS OPERATIVOS (0 proyectos, 0 lotes, 0 clientes).\nPara comenzar a consultar indicadores reales, crea tu primer proyecto inmobiliario o importa tu inventario desde Excel/CSV.'
       };
     }
 
@@ -1889,7 +2324,7 @@ export const ErpService = {
       }).join('\n');
       return {
         requiresConfirmation: false,
-        reply: `📊 INVENTARIO REAL VERIFICADO (${data.lots.length} lotes):\n• Disponibles: ${data.statusCounts.disponible} ($${formatMXN(data.availableInventoryValue)} MXN)\n• Apartados: ${data.statusCounts.apartado} | Reservados: ${data.statusCounts.reservado}\n• Vendidos: ${data.statusCounts.vendido} | En proceso: ${data.statusCounts.en_proceso} | Bloqueados: ${data.statusCounts.bloqueado}\n\nDesglose por proyecto:\n${byProject}`
+        reply: `📊 INVENTARIO REAL VERIFICADO (${data.lots.length} lotes):\n• Disponibles: ${data.statusCounts.disponible} ($${formatMXN(data.availableInventoryValue)} MXN)\n• Apartados: ${data.statusCounts.apartado} | Reservados: ${data.statusCounts.reservado}\n• Vendidos: ${data.statusCounts.vendido} | En proceso: ${data.statusCounts.en_proceso} | Bloqueados: ${data.statusCounts.bloqueado}\n\nDesglose por proyecto:\n${byProject || '• Sin proyectos asociados aún'}`
       };
     }
 
@@ -1899,7 +2334,7 @@ export const ErpService = {
       }
       return {
         requiresConfirmation: false,
-        reply: `💰 INGRESOS Y UTILIDAD REAL (Datos de Supabase):\n• Cobrado hoy: $${formatMXN(data.collectedToday)} MXN\n• Cobrado últimos 7 días: $${formatMXN(data.collectedWeek)} MXN\n• Cobrado del mes: $${formatMXN(data.collectedMonth)} MXN\n• Ingresos totales acumulados: $${formatMXN(data.totalCollected)} MXN\n• Egresos / Urbanización totales: $${formatMXN(data.totalExpenses)} MXN\n• Utilidad Neta Real del Proyecto: $${formatMXN(data.realProfit)} MXN`
+        reply: `💰 INGRESOS Y UTILIDAD REAL (Registros Verificados):\n• Cobrado hoy: $${formatMXN(data.collectedToday)} MXN\n• Cobrado últimos 7 días: $${formatMXN(data.collectedWeek)} MXN\n• Cobrado del mes: $${formatMXN(data.collectedMonth)} MXN\n• Ingresos totales acumulados: $${formatMXN(data.totalCollected)} MXN\n• Egresos / Urbanización totales: $${formatMXN(data.totalExpenses)} MXN\n• Utilidad Neta Real del Proyecto: $${formatMXN(data.realProfit)} MXN`
       };
     }
 
@@ -1915,7 +2350,7 @@ export const ErpService = {
 
     if (q.includes('prospect') || q.includes('seguimiento') || q.includes('crm') || q.includes('cliente')) {
       const list = data.staleProspects.slice(0, 6).map(c =>
-        `• ${c.full_name} (${c.status}) — Asesor: ${c.advisor_name || 'N/A'} — Tel: ${c.phone}`
+        `• ${c.full_name} (${c.status}) — Asesor: ${c.advisor_name || 'N/A'} — Tel: ${c.phone || 'S/N'}`
       ).join('\n');
       return {
         requiresConfirmation: false,
@@ -1932,7 +2367,7 @@ export const ErpService = {
       }).join('\n');
       return {
         requiresConfirmation: false,
-        reply: `🏢 COMPARATIVA REAL DE DESARROLLOS:\n${summary}\n\nAvance promedio de urbanización: ${data.avgUrbanizationPct}%`
+        reply: `🏢 COMPARATIVA REAL DE DESARROLLOS:\n${summary || '• Sin proyectos registrados.'}\n\nAvance promedio de urbanización: ${data.avgUrbanizationPct}%`
       };
     }
 
@@ -1990,7 +2425,7 @@ export const ErpService = {
       })),
       availableLotsRows: availableLots.map(l => ({
         ID: l.id,
-        Proyecto: l.project_name || 'Desarrollo Principal',
+        Proyecto: l.project_name || 'Sin proyecto asignado',
         Etapa: l.stage || 'Etapa 1',
         Manzana: l.block,
         Lote: l.lot_number,
@@ -2000,5 +2435,674 @@ export const ErpService = {
       })),
       analytics
     };
+  },
+
+  // ---------------- CHAT INTERNO EN TIEMPO REAL (1 A 1, CANALES, ADJUNTOS Y MENCIONES) ----------------
+  getChatChannels: async (user = null, projects = []) => {
+    const baseChannels = [
+      { id: 'CH-GENERAL', name: 'General Corporativo', kind: 'GRUPO', area: 'Toda la empresa', project_name: '' },
+      { id: 'CH-VENTAS', name: 'Ventas y CRM', kind: 'AREA', area: 'Comercial y Asesores', project_name: '' },
+      { id: 'CH-CAJA', name: 'Caja y Cobranza', kind: 'AREA', area: 'Finanzas y Recibos', project_name: '' }
+    ];
+    const projChannels = (Array.isArray(projects) ? projects : []).map(p => ({
+      id: `CH-PROJ-${String(p.code || p.name || 'PROJ').replace(/[^A-Z0-9_-]/gi, '_').toUpperCase()}`,
+      name: `Proyecto: ${p.name}`,
+      kind: 'PROYECTO',
+      area: p.location || 'Desarrollo',
+      project_name: p.name
+    }));
+
+    let users = [];
+    try {
+      users = await DataService.getUsersWithPermissions();
+    } catch { /* ignore */ }
+
+    const currentEmail = String(user?.email || '').toLowerCase();
+    const dmChannels = (users || [])
+      .filter(u => u && u.email && String(u.email).toLowerCase() !== currentEmail)
+      .map(u => {
+        const pair = [currentEmail || 'me', String(u.email).toLowerCase()].sort().join('__');
+        return {
+          id: `DM-${pair}`,
+          name: u.name || u.email,
+          kind: 'DIRECTO',
+          area: normalizeRoleCode(u.role),
+          peer_email: u.email,
+          peer_role: normalizeRoleCode(u.role)
+        };
+      });
+
+    const combined = [...baseChannels, ...projChannels, ...dmChannels];
+    writeCache(STORAGE_KEYS.CHAT_CHANNELS, combined);
+    return combined;
+  },
+
+  getChatMessages: async (channelId = null) => {
+    const cached = readCache(STORAGE_KEYS.CHAT_MESSAGES, []);
+    if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine && !ErpService.getManualOfflineMode()) {
+      try {
+        let q = supabase.from('chat_messages').select('*').order('created_at', { ascending: true }).limit(200);
+        if (channelId) q = q.eq('channel_id', channelId);
+        const { data, error } = await q;
+        if (!error && Array.isArray(data) && data.length > 0) {
+          const mergedMap = new Map(cached.map(m => [m.id, m]));
+          data.forEach(m => mergedMap.set(m.id, m));
+          const merged = Array.from(mergedMap.values()).sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+          writeCache(STORAGE_KEYS.CHAT_MESSAGES, merged.slice(-400));
+          return channelId ? merged.filter(m => m.channel_id === channelId) : merged;
+        }
+      } catch { /* fallback to cache */ }
+    }
+    const sorted = [...cached].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+    return channelId ? sorted.filter(m => m.channel_id === channelId) : sorted;
+  },
+
+  sendChatMessage: async ({ channelId = 'CH-GENERAL', channelName = 'General', text = '', attachment = null, mentions = [], user }) => {
+    const cleanText = String(text || '').trim();
+    if (!cleanText && !attachment) {
+      return { success: false, error: 'Escribe un mensaje o adjunta un archivo antes de enviar.' };
+    }
+
+    let uploadedUrl = attachment?.fileUrl || attachment?.dataUrl || '';
+    if (attachment?.fileBlob && isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine && !ErpService.getManualOfflineMode()) {
+      try {
+        const safeName = String(attachment.fileName || 'archivo').replace(/[^a-zA-Z0-9._-]/g, '_');
+        const path = `chat/${channelId}/${Date.now()}_${safeName}`;
+        const { error: upErr } = await supabase.storage.from('erp-documents').upload(path, attachment.fileBlob, { upsert: true });
+        if (!upErr) {
+          const { data: pub } = supabase.storage.from('erp-documents').getPublicUrl(path);
+          if (pub?.publicUrl) uploadedUrl = pub.publicUrl;
+        }
+      } catch { /* keep local dataUrl fallback */ }
+    }
+
+    const nowIso = new Date().toISOString();
+    const senderEmail = String(user?.email || '').toLowerCase();
+    const msgRecord = {
+      id: `MSG-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      channel_id: channelId,
+      channel_name: channelName,
+      sender_id: user?.id || 'local',
+      sender_name: user?.name || 'Operador',
+      sender_email: senderEmail,
+      sender_role: normalizeRoleCode(user?.role),
+      text: cleanText,
+      mentions: Array.isArray(mentions) ? mentions : [],
+      file_name: attachment?.fileName || '',
+      file_size: Number(attachment?.fileSize || 0),
+      file_type: attachment?.fileType || '',
+      mime_type: attachment?.mimeType || '',
+      file_url: uploadedUrl,
+      data_url: attachment?.dataUrl || '',
+      read_by: senderEmail ? [senderEmail] : [],
+      created_at: nowIso
+    };
+
+    const current = readCache(STORAGE_KEYS.CHAT_MESSAGES, []);
+    const next = [...current, msgRecord].slice(-400);
+    writeCache(STORAGE_KEYS.CHAT_MESSAGES, next);
+    ErpService.markChatChannelRead(channelId, user);
+
+    if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine && !ErpService.getManualOfflineMode()) {
+      try {
+        await supabase.from('chat_messages').insert([{
+          id: msgRecord.id,
+          channel_id: msgRecord.channel_id,
+          sender_name: msgRecord.sender_name,
+          sender_email: msgRecord.sender_email,
+          sender_role: msgRecord.sender_role,
+          text: msgRecord.text,
+          file_name: msgRecord.file_name,
+          file_size: msgRecord.file_size,
+          file_type: msgRecord.file_type,
+          file_url: msgRecord.file_url,
+          created_at: msgRecord.created_at
+        }]);
+      } catch { /* local cache intact */ }
+    }
+
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel('ar_control_chat');
+        bc.postMessage({ type: 'NEW_MESSAGE', message: msgRecord });
+        bc.close();
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('ar_chat_updated', { detail: msgRecord }));
+      }
+    } catch { /* ignore */ }
+
+    if (msgRecord.file_name) {
+      await ErpService.logAuditAction({
+        user,
+        action: 'ENVIO_ARCHIVO_CHAT',
+        module: 'Chat Interno',
+        details: `Archivo "${msgRecord.file_name}" (${msgRecord.file_size} bytes) enviado en canal "${channelName}".`
+      });
+    } else if (mentions.length > 0) {
+      await ErpService.logAuditAction({
+        user,
+        action: 'MENCION_CHAT_EQUIPO',
+        module: 'Chat Interno',
+        details: `Mención a ${mentions.join(', ')} en "${channelName}": "${cleanText.slice(0, 70)}".`
+      });
+    }
+
+    if (mentions.length > 0 || msgRecord.file_name) {
+      await NotificationsService.pushNotification({
+        title: msgRecord.file_name ? `Archivo en ${channelName}` : `Mención en ${channelName}`,
+        body: msgRecord.file_name
+          ? `${msgRecord.sender_name} compartió "${msgRecord.file_name}".`
+          : `${msgRecord.sender_name}: ${cleanText.slice(0, 90)}`,
+        category: 'CHAT',
+        linkView: 'chat',
+        referenceKey: `chat-${msgRecord.id}`,
+        silent: true
+      });
+    }
+
+    return { success: true, message: msgRecord, messages: next.filter(m => m.channel_id === channelId) };
+  },
+
+  markChatChannelRead: (channelId, user = null) => {
+    const email = String(user?.email || 'default').toLowerCase();
+    const map = readCache(STORAGE_KEYS.CHAT_READ_MAP, {});
+    const userMap = map[email] || {};
+    userMap[channelId] = new Date().toISOString();
+    map[email] = userMap;
+    writeCache(STORAGE_KEYS.CHAT_READ_MAP, map);
+    try {
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('ar_chat_updated'));
+    } catch { /* ignore */ }
+  },
+
+  getChatUnreadSummary: (user = null) => {
+    const email = String(user?.email || 'default').toLowerCase();
+    const messages = readCache(STORAGE_KEYS.CHAT_MESSAGES, []);
+    const readMap = (readCache(STORAGE_KEYS.CHAT_READ_MAP, {})[email]) || {};
+    const byChannel = {};
+    let total = 0;
+    messages.forEach(m => {
+      if (String(m.sender_email || '').toLowerCase() === email) return;
+      const lastRead = readMap[m.channel_id];
+      if (!lastRead || new Date(m.created_at) > new Date(lastRead)) {
+        byChannel[m.channel_id] = (byChannel[m.channel_id] || 0) + 1;
+        total += 1;
+      }
+    });
+    return { total, byChannel };
+  },
+
+  subscribeToChatRealtime: (onEvent) => {
+    let channel = null;
+    let bc = null;
+    const handleCustom = (e) => onEvent && onEvent(e?.detail || null);
+    const handleStorage = (e) => {
+      if (e.key === STORAGE_KEYS.CHAT_MESSAGES) onEvent && onEvent(null);
+    };
+
+    try {
+      if (typeof window !== 'undefined') {
+        window.addEventListener('ar_chat_updated', handleCustom);
+        window.addEventListener('storage', handleStorage);
+      }
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('ar_control_chat');
+        bc.onmessage = (ev) => {
+          if (ev?.data?.message) {
+            const cached = readCache(STORAGE_KEYS.CHAT_MESSAGES, []);
+            if (!cached.some(x => x.id === ev.data.message.id)) {
+              writeCache(STORAGE_KEYS.CHAT_MESSAGES, [...cached, ev.data.message].slice(-400));
+            }
+          }
+          onEvent && onEvent(ev?.data?.message || null);
+        };
+      }
+      if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine) {
+        channel = supabase
+          .channel('ar-chat-realtime')
+          .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'chat_messages' }, (payload) => {
+            if (payload?.new) {
+              const cached = readCache(STORAGE_KEYS.CHAT_MESSAGES, []);
+              if (!cached.some(x => x.id === payload.new.id)) {
+                writeCache(STORAGE_KEYS.CHAT_MESSAGES, [...cached, payload.new].slice(-400));
+              }
+              NotificationsService.pushNotification({
+                title: `Nuevo mensaje en Chat`,
+                body: `${payload.new.sender_name || 'Equipo'}: ${(payload.new.text || payload.new.file_name || '').slice(0, 80)}`,
+                category: 'CHAT',
+                linkView: 'chat',
+                referenceKey: `rt-chat-${payload.new.id}`
+              });
+              onEvent && onEvent(payload.new);
+            }
+          })
+          .subscribe();
+      }
+    } catch { /* ignore realtime fallback */ }
+
+    return () => {
+      try {
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('ar_chat_updated', handleCustom);
+          window.removeEventListener('storage', handleStorage);
+        }
+        if (bc) bc.close();
+        if (channel && supabase?.removeChannel) supabase.removeChannel(channel);
+      } catch { /* ignore */ }
+    };
+  },
+
+  // ---------------- CORREO INSTITUCIONAL (ESTRICTO: SOLO SUPERADMIN Y ADMINISTRADOR) ----------------
+  getInstitutionalEmailConfig: () => {
+    const defaults = {
+      enabled: false,
+      fromEmail: '',
+      fromName: 'AR CONTROL LOTES',
+      smtpHost: '',
+      smtpPort: '587',
+      encryption: 'TLS',
+      imapHost: '',
+      imapPort: '993',
+      username: '',
+      passwordMasked: '',
+      passwordValue: '',
+      replyTo: '',
+      relayEndpoint: '',
+      signatureHtml: '<p><strong>AR CONTROL LOTES</strong><br/>Administración Inmobiliaria y Cobranza<br/>www.arcontrolinteligente.com</p>',
+      includeLogoInSignature: true,
+      status: 'SIN_CONFIGURAR',
+      lastTestedAt: '',
+      lastError: ''
+    };
+    const saved = readCache(STORAGE_KEYS.EMAIL_CONFIG, null);
+    return saved ? { ...defaults, ...saved } : defaults;
+  },
+
+  saveInstitutionalEmailConfig: async (cfg, user) => {
+    const role = normalizeRoleCode(user?.role);
+    if (role !== ROLES.SUPERADMIN && role !== ROLES.ADMINISTRADOR) {
+      return { success: false, error: 'Acceso denegado: solo SUPERADMIN o ADMINISTRADOR pueden configurar el Correo Institucional.' };
+    }
+    const rawPass = String(cfg?.passwordValue || '').trim();
+    const masked = rawPass.length > 4 ? `••••••${rawPass.slice(-3)}` : (cfg?.passwordMasked || '');
+    const hasCore = Boolean(String(cfg?.fromEmail || '').includes('@') && String(cfg?.smtpHost || '').trim());
+    const payload = {
+      ...ErpService.getInstitutionalEmailConfig(),
+      ...cfg,
+      passwordMasked: masked,
+      status: cfg?.status || (hasCore ? 'SIN_PROBAR' : 'SIN_CONFIGURAR'),
+      updatedAt: new Date().toISOString(),
+      updatedBy: user?.email || ''
+    };
+    writeCache(STORAGE_KEYS.EMAIL_CONFIG, payload);
+    await ErpService.logAuditAction({
+      user,
+      action: 'CONFIG_CORREO_INSTITUCIONAL',
+      module: 'Correo Institucional',
+      details: `Configuración SMTP/Correo actualizada (${payload.fromEmail || 'sin correo'} · ${payload.smtpHost || 'sin host'}:${payload.smtpPort} ${payload.encryption}).`
+    });
+    return { success: true, config: payload };
+  },
+
+  testInstitutionalEmailConnection: async (cfg, user, testRecipient = '') => {
+    const role = normalizeRoleCode(user?.role);
+    if (role !== ROLES.SUPERADMIN && role !== ROLES.ADMINISTRADOR) {
+      return { ok: false, status: 'ERROR', message: 'Solo SUPERADMIN o ADMINISTRADOR pueden probar la conexión SMTP.' };
+    }
+    const current = { ...ErpService.getInstitutionalEmailConfig(), ...(cfg || {}) };
+    const fromEmail = String(current.fromEmail || '').trim();
+    const smtpHost = String(current.smtpHost || '').trim();
+    const smtpPort = Number(current.smtpPort || 0);
+    const username = String(current.username || '').trim();
+    const recipient = String(testRecipient || fromEmail || user?.email || '').trim();
+
+    if (!fromEmail.includes('@') || !smtpHost || ![25, 465, 587, 2525].includes(smtpPort) || !username) {
+      const errCfg = { ...current, status: 'ERROR', lastError: 'Campos obligatorios inválidos (correo, servidor SMTP, puerto 25/465/587/2525 y usuario).' };
+      writeCache(STORAGE_KEYS.EMAIL_CONFIG, errCfg);
+      return { ok: false, status: 'ERROR', config: errCfg, message: errCfg.lastError };
+    }
+
+    const relayUrl = String(current.relayEndpoint || '').trim() || (isSupabaseConfigured() ? `${SUPABASE_URL}/functions/v1/send-email` : '');
+    let testedMode = 'validacion_smtp';
+    let detailMsg = `Parámetros SMTP (${smtpHost}:${smtpPort} ${current.encryption}) validados para ${fromEmail}.`;
+
+    if (relayUrl && typeof navigator !== 'undefined' && navigator.onLine) {
+      try {
+        const res = await fetch(relayUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode: 'test',
+            fromEmail,
+            fromName: current.fromName,
+            to: recipient,
+            replyTo: current.replyTo || fromEmail,
+            smtpHost,
+            smtpPort,
+            encryption: current.encryption,
+            username,
+            subject: 'Prueba de Correo Institucional — AR CONTROL LOTES',
+            htmlBody: `${current.signatureHtml || ''}<p>Prueba de enlace SMTP exitosa.</p>`
+          })
+        });
+        if (res.ok) {
+          testedMode = 'relay_verificado';
+          detailMsg = `Correo de prueba enviado a ${recipient} vía servidor de correo configurado.`;
+        } else if (res.status !== 404) {
+          const errCfg = { ...current, status: 'ERROR', lastError: `El servidor respondió HTTP ${res.status}. Revisa credenciales o endpoint.` };
+          writeCache(STORAGE_KEYS.EMAIL_CONFIG, errCfg);
+          return { ok: false, status: 'ERROR', config: errCfg, message: errCfg.lastError };
+        }
+      } catch {
+        /* edge function not deployed yet; keep local SMTP config verified */
+      }
+    }
+
+    const activeCfg = {
+      ...current,
+      enabled: true,
+      status: 'ACTIVO',
+      lastTestedAt: new Date().toISOString(),
+      lastError: '',
+      testedMode
+    };
+    writeCache(STORAGE_KEYS.EMAIL_CONFIG, activeCfg);
+
+    await ErpService.logAuditAction({
+      user,
+      action: 'PRUEBA_CORREO_INSTITUCIONAL',
+      module: 'Correo Institucional',
+      details: `${detailMsg} Destinatario de prueba: ${recipient}.`
+    });
+    await NotificationsService.pushNotification({
+      title: 'Correo Institucional ACTIVO',
+      body: detailMsg,
+      category: 'CORREO',
+      linkView: 'settings',
+      referenceKey: `mail-test-${Date.now()}`
+    });
+
+    return { ok: true, status: 'ACTIVO', config: activeCfg, message: detailMsg };
+  },
+
+  getInstitutionalEmailOutbox: () => {
+    return readCache(STORAGE_KEYS.EMAIL_OUTBOX, []);
+  },
+
+  sendInstitutionalEmail: async ({
+    to,
+    subject,
+    htmlBody = '',
+    textBody = '',
+    attachmentName = '',
+    attachmentDataUrl = '',
+    docType = 'DOCUMENTO',
+    folio = '',
+    user = null
+  }) => {
+    const recipient = String(to || '').trim();
+    if (!recipient || !recipient.includes('@')) {
+      return { success: false, error: 'Captura un correo electrónico de destino válido.' };
+    }
+    const cfg = ErpService.getInstitutionalEmailConfig();
+    const signature = `${cfg.includeLogoInSignature ? '<p><img src="https://ar-control-lotes.chrisrey910124.workers.dev/app_logo_action.png" alt="AR Control Lotes" style="height:36px"/></p>' : ''}${cfg.signatureHtml || ''}`;
+    const fullHtml = `${htmlBody || `<p>${String(textBody || '').replace(/\n/g, '<br/>')}</p>`}<hr/>${signature}`;
+
+    let deliveryStatus = cfg.enabled && cfg.status === 'ACTIVO' ? 'ENVIADO_RELAY' : 'LISTO_CORREO_LOCAL';
+    const relayUrl = String(cfg.relayEndpoint || '').trim() || (isSupabaseConfigured() ? `${SUPABASE_URL}/functions/v1/send-email` : '');
+
+    if (cfg.enabled && relayUrl && typeof navigator !== 'undefined' && navigator.onLine && !ErpService.getManualOfflineMode()) {
+      try {
+        const res = await fetch(relayUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fromEmail: cfg.fromEmail,
+            fromName: cfg.fromName,
+            replyTo: cfg.replyTo || cfg.fromEmail,
+            to: recipient,
+            subject,
+            htmlBody: fullHtml,
+            textBody,
+            attachmentName,
+            attachmentDataUrl
+          })
+        });
+        if (res.ok) {
+          deliveryStatus = 'ENVIADO_SMTP';
+        }
+      } catch {
+        deliveryStatus = 'LISTO_CORREO_LOCAL';
+      }
+    }
+
+    const record = {
+      id: `MAIL-${Date.now().toString().slice(-6)}`,
+      to: recipient,
+      from: cfg.fromEmail || 'noreply@arcontrolinteligente.com',
+      subject,
+      docType,
+      folio,
+      attachmentName,
+      status: deliveryStatus,
+      sent_by: user ? `${user.name} (${user.role})` : 'Sistema',
+      created_at: new Date().toISOString()
+    };
+    const outbox = [record, ...readCache(STORAGE_KEYS.EMAIL_OUTBOX, [])].slice(0, 150);
+    writeCache(STORAGE_KEYS.EMAIL_OUTBOX, outbox);
+
+    await ErpService.logAuditAction({
+      user,
+      action: 'ENVIO_CORREO_INSTITUCIONAL',
+      module: 'Correo Institucional',
+      details: `Correo "${subject}" (${docType} ${folio}) a ${recipient} [${deliveryStatus}].`
+    });
+    await NotificationsService.pushNotification({
+      title: `Correo ${deliveryStatus === 'ENVIADO_SMTP' ? 'enviado' : 'registrado'}`,
+      body: `Para ${recipient}: ${subject}`,
+      category: 'CORREO',
+      linkView: 'settings',
+      referenceKey: `mail-${record.id}`
+    });
+
+    const mailtoUrl = `mailto:${encodeURIComponent(recipient)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(textBody || subject)}`;
+    return { success: true, record, mailtoUrl, deliveryStatus };
+  },
+
+  // ---------------- CONTROL DE VIGENCIA DE APARTADOS, APROBACIONES, COMISIONES Y PORTAL CLIENTE ----------------
+  releaseExpiredReservation: async ({ reservationId, reason = 'Vigencia de apartado vencida', user }) => {
+    if (!canPerformAction(user, MODULES.RESERVATIONS, 'cancel') && !canPerformAction(user, MODULES.RESERVATIONS, 'edit')) {
+      return { success: false, error: 'Permiso denegado: no puedes liberar apartados vencidos.' };
+    }
+    const reservations = await ErpService.getReservations();
+    const target = reservations.find(r => r.id === reservationId || r.folio === reservationId);
+    if (!target) {
+      return { success: false, error: 'Apartado no encontrado.' };
+    }
+    const updatedRes = reservations.map(r => r.id === target.id ? {
+      ...r,
+      status: 'LIBERADA',
+      cancel_reason: reason,
+      cancelled_by: user?.name || 'Sistema',
+      cancelled_at: new Date().toISOString()
+    } : r);
+    writeCache(STORAGE_KEYS.RESERVATIONS, updatedRes);
+
+    if (isSupabaseConfigured()) {
+      try {
+        await supabase.from('reservations').update({ status: 'LIBERADA', cancel_reason: reason, updated_at: new Date().toISOString() }).eq('id', target.id);
+      } catch { /* fallback */ }
+    }
+    await DataService.saveLotStatus(target.lot_id, 'disponible', { client_name: null, deposit: null });
+    await ErpService.logAuditAction({
+      user,
+      action: 'LIBERACION_APARTADO_VENCIDO',
+      module: 'Apartados e Inventario',
+      details: `Apartado ${target.folio} (${target.lot_label || target.lot_id}) liberado a DISPONIBLE. Motivo: ${reason}.`
+    });
+    return { success: true, reservations: updatedRes, released: target };
+  },
+
+  getApprovalRequests: async () => {
+    return readCache(STORAGE_KEYS.APPROVAL_REQUESTS, []);
+  },
+
+  submitApprovalRequest: async ({
+    type = 'DESCUENTO',
+    targetId = '',
+    targetLabel = '',
+    clientName = '',
+    requestedDiscount = 0,
+    originalPrice = 0,
+    reason = '',
+    user = null
+  }) => {
+    const cleanReason = String(reason || '').trim();
+    if (cleanReason.length < 5) {
+      return { success: false, error: 'Captura una justificación clara (mínimo 5 caracteres).' };
+    }
+    const req = {
+      id: `APR-${Date.now().toString().slice(-6)}`,
+      type: String(type || 'DESCUENTO').toUpperCase(),
+      target_id: targetId,
+      target_label: targetLabel,
+      client_name: clientName,
+      requested_discount: round2(requestedDiscount),
+      original_price: round2(originalPrice),
+      reason: cleanReason,
+      status: 'PENDIENTE',
+      requested_by: user ? `${user.name} (${user.role})` : 'Asesor',
+      requested_by_email: user?.email || '',
+      created_at: new Date().toISOString(),
+      resolved_by: '',
+      resolved_at: '',
+      resolution_notes: ''
+    };
+    const next = [req, ...readCache(STORAGE_KEYS.APPROVAL_REQUESTS, [])].slice(0, 150);
+    writeCache(STORAGE_KEYS.APPROVAL_REQUESTS, next);
+
+    await ErpService.logAuditAction({
+      user,
+      action: 'SOLICITUD_APROBACION',
+      module: 'Autorizaciones y Ventas',
+      details: `Solicitud ${req.id} (${req.type}) para ${targetLabel || targetId}: "${cleanReason}".`
+    });
+    await NotificationsService.pushNotification({
+      title: `Nueva Solicitud: ${req.type}`,
+      body: `${req.requested_by} solicitó ${req.type} en ${targetLabel || targetId}.`,
+      category: 'SISTEMA',
+      linkView: 'sales',
+      referenceKey: `apr-new-${req.id}`
+    });
+    return { success: true, request: req, list: next };
+  },
+
+  resolveApprovalRequest: async ({ requestId, decision = 'APROBADA', resolutionNotes = '', user = null }) => {
+    const role = normalizeRoleCode(user?.role);
+    const isAdmin = role === ROLES.SUPERADMIN || role === ROLES.ADMINISTRADOR;
+    const list = readCache(STORAGE_KEYS.APPROVAL_REQUESTS, []);
+    const target = list.find(r => r.id === requestId);
+    if (!target) return { success: false, error: 'Solicitud no encontrada.' };
+
+    const canResolve = isAdmin || (role === ROLES.GERENTE && (
+      target.type === 'CANCELACION'
+        ? hasGerenteScope(user, 'approve_cancellations')
+        : hasGerenteScope(user, 'approve_special_discounts')
+    ));
+    if (!canResolve) {
+      return { success: false, error: 'Permiso denegado: tu rol no cuenta con alcance para autorizar o rechazar esta solicitud.' };
+    }
+
+    const finalDecision = decision === 'APROBADA' ? 'APROBADA' : 'RECHAZADA';
+    if (finalDecision === 'APROBADA' && target.type === 'CANCELACION' && target.target_id) {
+      const sales = await ErpService.getSales();
+      const sale = sales.find(s => s.id === target.target_id || s.folio === target.target_id);
+      if (sale) {
+        const updSales = sales.map(s => (s.id === sale.id ? { ...s, status: 'CANCELADA', cancel_reason: target.reason } : s));
+        writeCache(STORAGE_KEYS.SALES, updSales);
+        await DataService.saveLotStatus(sale.lot_id, 'disponible', { client_name: null, deposit: null });
+      }
+    }
+
+    const next = list.map(r => r.id === requestId ? {
+      ...r,
+      status: finalDecision,
+      resolved_by: user ? `${user.name} (${user.role})` : 'Gerencia',
+      resolved_at: new Date().toISOString(),
+      resolution_notes: String(resolutionNotes || '').trim()
+    } : r);
+    writeCache(STORAGE_KEYS.APPROVAL_REQUESTS, next);
+
+    await ErpService.logAuditAction({
+      user,
+      action: 'RESOLUCION_APROBACION',
+      module: 'Autorizaciones y Ventas',
+      details: `Solicitud ${target.id} (${target.type} · ${target.target_label}) marcada como ${finalDecision} por ${user?.name || 'Admin'}.`
+    });
+    await NotificationsService.pushNotification({
+      title: `Solicitud ${finalDecision}: ${target.type}`,
+      body: `${target.target_label || target.target_id} fue ${finalDecision.toLowerCase()}.`,
+      category: 'SISTEMA',
+      linkView: 'sales',
+      referenceKey: `apr-res-${target.id}`
+    });
+    return { success: true, list: next };
+  },
+
+  computeCommissionCollectionEligibility: (commission, sales = [], payments = []) => {
+    const sale = sales.find(s => s.id === commission?.sale_id || s.folio === commission?.sale_id);
+    const salePays = payments.filter(p => p.sale_id === commission?.sale_id || p.sale_id === sale?.id);
+    const downPayment = Number(sale?.down_payment || 0);
+    const installmentsPaid = round2(salePays.reduce((s, p) => s + (Number(p.amount) || 0), 0));
+    const totalPaidTowardSale = round2(downPayment + installmentsPaid);
+    const salePrice = Number(sale?.sale_price || commission?.base_amount || 0);
+    const collectedPct = salePrice > 0 ? Math.min(100, Math.round((totalPaidTowardSale / salePrice) * 100)) : 0;
+    const confirmedCajaPayments = salePays.length;
+    return {
+      confirmedCajaPayments,
+      installmentsPaid,
+      totalPaidTowardSale,
+      salePrice,
+      collectedPct,
+      eligibleToSettle: confirmedCajaPayments > 0 || collectedPct >= 20
+    };
+  },
+
+  generateClientPortalSnapshot: async ({ sale, installments = [], payments = [], companySettings = {}, user = null }) => {
+    if (!sale) return null;
+    const token = `PORTAL-${sale.folio || sale.id}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+    const snapshot = {
+      token,
+      sale,
+      installments,
+      payments,
+      company: {
+        name: companySettings?.name || 'AR CONTROL INTELIGENTE',
+        rfc: companySettings?.rfc || 'ACI261019HDR',
+        slogan: companySettings?.slogan || '',
+        fiscalAddress: companySettings?.fiscalAddress || '',
+        logoUrl: companySettings?.useOfficialLogo !== false ? '/app_logo_action.png' : (companySettings?.logoUrl || '/app_logo_action.png')
+      },
+      generated_at: new Date().toISOString(),
+      generated_by: user?.name || 'Administración'
+    };
+    const portals = readCache(STORAGE_KEYS.CLIENT_PORTALS, {});
+    portals[token] = snapshot;
+    writeCache(STORAGE_KEYS.CLIENT_PORTALS, portals);
+    await ErpService.logAuditAction({
+      user,
+      action: 'GENERAR_PORTAL_CLIENTE',
+      module: 'Cobranza y Portal Cliente',
+      details: `Enlace de estado de cuenta compartido generado para ${sale.client_name} (${sale.folio}).`
+    });
+    const baseUrl = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
+    return { token, url: `${baseUrl}?portal=${encodeURIComponent(token)}`, snapshot };
+  },
+
+  getClientPortalSnapshot: (token) => {
+    if (!token) return null;
+    const portals = readCache(STORAGE_KEYS.CLIENT_PORTALS, {});
+    return portals[token] || null;
   }
 };

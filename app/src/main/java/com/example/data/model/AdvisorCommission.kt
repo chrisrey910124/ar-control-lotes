@@ -31,7 +31,7 @@ data class AdvisorCommission(
     @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
     val commissionFolio: String,
-    val advisorName: String = "ChrisRey91",
+    val advisorName: String = "",
     val lotId: Long,
     val lotDescription: String,
     val clientId: Long,

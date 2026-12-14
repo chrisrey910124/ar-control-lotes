@@ -30,6 +30,20 @@ const {
 
 const { ErpService } = await import('../src/lib/erpService.js');
 const { DataService } = await import('../src/lib/supabaseClient.js');
+const {
+  hasGerenteScope,
+  canEditInterestRate,
+  canManageContractTemplates,
+  canPreviewRoles
+} = await import('../src/lib/permissions.js');
+
+const SUPERADMIN_USER = {
+  id: 'u-superadmin',
+  name: 'ChrisRey91 (SUPERADMIN)',
+  email: 'chrisrey91@arcontrolinteligente.com',
+  role: 'SUPERADMIN',
+  permissionsOverrides: {}
+};
 
 const ADMIN_USER = {
   id: 'u-admin',
@@ -46,6 +60,34 @@ const ASESOR_USER = {
   role: 'ASESOR',
   permissionsOverrides: {}
 };
+
+async function seedTestLots() {
+  const res = await ErpService.bulkImportProjectInventory({
+    projectName: 'Proyecto Real Prueba',
+    rows: [
+      { etapa: 'Etapa 1', manzana: 'MZA-A', lote: '01', superficie_m2: 200, frente: 10, fondo: 20, precio_m2: 1250, colindancias: 'Norte 10m Calle', estatus: 'disponible' },
+      { etapa: 'Etapa 1', manzana: 'MZA-A', lote: '02', superficie_m2: 220, frente: 11, fondo: 20, precio_m2: 1250, colindancias: 'Norte 11m Calle', estatus: 'disponible' }
+    ],
+    user: ADMIN_USER
+  });
+  return res.lots;
+}
+
+test('Cero datos ficticios: estado inicial limpio retorna arreglos vacíos', async () => {
+  localStorage.clear();
+  const [projects, lots, clients, sales, payments] = await Promise.all([
+    DataService.getProjects(),
+    DataService.getLots(),
+    DataService.getClients(),
+    ErpService.getSales(),
+    ErpService.getPayments()
+  ]);
+  assert.equal(projects.length, 0);
+  assert.equal(lots.length, 0);
+  assert.equal(clients.length, 0);
+  assert.equal(sales.length, 0);
+  assert.equal(payments.length, 0);
+});
 
 test('Motor Financiero: cálculo exacto a 2 decimales, descuento, anticipos y 0% ajuste de centavos', () => {
   const listPrice = calculateListPrice(213.45, 1345.67);
@@ -88,7 +130,6 @@ test('Motor Financiero: interés moratorio automático por días de atraso', () 
   });
   assert.equal(mor.isOverdue, true);
   assert.equal(mor.daysLate, 15);
-  // 10,000 * (0.03 / 30) * 15 = 150.00
   assert.equal(mor.moratoryInterest, 150);
 
   const onTime = calculateMoratoryInterest({
@@ -101,9 +142,48 @@ test('Motor Financiero: interés moratorio automático por días de atraso', () 
   assert.equal(onTime.moratoryInterest, 0);
 });
 
+test('Gobernanza RBAC: solo SUPERADMIN registra ADMINISTRADOR y alcances GERENTE granulares', async () => {
+  localStorage.clear();
+
+  // ADMINISTRADOR no puede registrar otro ADMINISTRADOR
+  const deniedAdmin = await DataService.registerUserByGovernance({
+    actorUser: ADMIN_USER,
+    fullName: 'Otro Admin',
+    email: 'otro@admin.mx',
+    roleCode: 'ADMINISTRADOR'
+  });
+  assert.equal(deniedAdmin.success, false);
+  assert.match(deniedAdmin.error, /SUPERADMIN/i);
+
+  // SUPERADMIN sí registra al ADMINISTRADOR
+  const okAdmin = await DataService.registerUserByGovernance({
+    actorUser: SUPERADMIN_USER,
+    fullName: 'Admin Oficial',
+    email: 'admin.oficial@test.mx',
+    roleCode: 'ADMINISTRADOR'
+  });
+  assert.equal(okAdmin.success, true);
+
+  // Tasa de interés, plantillas y vista previa bloqueadas para ASESOR/GERENTE
+  assert.equal(canEditInterestRate(ASESOR_USER), false);
+  assert.equal(canEditInterestRate(ADMIN_USER), true);
+  assert.equal(canManageContractTemplates(ASESOR_USER), false);
+  assert.equal(canPreviewRoles(ASESOR_USER), false);
+
+  // Alcances granulares de GERENTE
+  const gerenteConAudit = {
+    id: 'u-gerente',
+    name: 'Gerente Zona',
+    role: 'GERENTE',
+    gerenteScopes: { approve_special_discounts: false, view_consolidated_audit: true }
+  };
+  assert.equal(hasGerenteScope(gerenteConAudit, 'approve_special_discounts'), false);
+  assert.equal(hasGerenteScope(gerenteConAudit, 'view_consolidated_audit'), true);
+});
+
 test('Reglas ERP: doble apartado bloqueado, venta mismo cliente permitida, otro cliente bloqueada', async () => {
   localStorage.clear();
-  const lots = await DataService.getLots();
+  const lots = await seedTestLots();
   const targetLot = lots.find((l) => l.status === 'disponible');
   assert.ok(targetLot, 'Debe existir un lote disponible');
 
@@ -160,8 +240,9 @@ test('Reglas ERP: doble apartado bloqueado, venta mismo cliente permitida, otro 
 
 test('Reglas ERP: cancelación exige permiso y motivo sin borrar historial, y pago duplicado bloqueado', async () => {
   localStorage.clear();
-  const lots = await DataService.getLots();
-  const targetLot = lots.find((l) => l.status === 'disponible');
+  const lots = await seedTestLots();
+  const targetLot = lots[0];
+  const secondLot = lots[1];
 
   const res = await ErpService.createReservationChained({
     lot: targetLot,
@@ -172,7 +253,6 @@ test('Reglas ERP: cancelación exige permiso y motivo sin borrar historial, y pa
   });
   assert.equal(res.success, true);
 
-  // Asesor sin can_cancel no puede cancelar
   const deniedCancel = await ErpService.cancelReservationAtomic({
     lotId: targetLot.id,
     reservationId: res.reservation.id,
@@ -181,7 +261,6 @@ test('Reglas ERP: cancelación exige permiso y motivo sin borrar historial, y pa
   });
   assert.equal(deniedCancel.success, false);
 
-  // Motivo vacío o muy corto rechazado
   const shortReasonCancel = await ErpService.cancelReservationAtomic({
     lotId: targetLot.id,
     reservationId: res.reservation.id,
@@ -190,7 +269,6 @@ test('Reglas ERP: cancelación exige permiso y motivo sin borrar historial, y pa
   });
   assert.equal(shortReasonCancel.success, false);
 
-  // Cancelación válida conserva historial CANCELADA y libera lote
   const okCancel = await ErpService.cancelReservationAtomic({
     lotId: targetLot.id,
     reservationId: res.reservation.id,
@@ -202,10 +280,21 @@ test('Reglas ERP: cancelación exige permiso y motivo sin borrar historial, y pa
   const hist = allRes.find((r) => r.id === res.reservation.id);
   assert.equal(hist.status, 'CANCELADA');
 
-  // Pago duplicado por misma referencia bancaria en misma venta bloqueado
-  const sale = (await ErpService.getSales()).find((s) => s.status === 'ACTIVA');
+  // Crear venta activa real sobre segundo lote para probar pago duplicado + recibo comisión
+  const saleRes = await ErpService.createSaleAtomic({
+    lot: secondLot,
+    client: { id: 'CLI-004', full_name: 'Cliente Cuatro' },
+    discountAmount: 0,
+    downPaymentAmount: 50000,
+    termCount: 12,
+    annualRate: 0,
+    frequency: 'MENSUAL',
+    user: ADMIN_USER
+  });
+  assert.equal(saleRes.success, true);
+
   const pay1 = await ErpService.registerPaymentAtomic({
-    saleId: sale.id,
+    saleId: saleRes.sale.id,
     amount: 5000,
     paymentMethod: 'TRANSFERENCIA',
     bankReference: 'REF-UNICA-2026',
@@ -215,7 +304,7 @@ test('Reglas ERP: cancelación exige permiso y motivo sin borrar historial, y pa
   assert.equal(pay1.success, true);
 
   const payDup = await ErpService.registerPaymentAtomic({
-    saleId: sale.id,
+    saleId: saleRes.sale.id,
     amount: 5000,
     paymentMethod: 'TRANSFERENCIA',
     bankReference: 'REF-UNICA-2026',
@@ -224,12 +313,38 @@ test('Reglas ERP: cancelación exige permiso y motivo sin borrar historial, y pa
   });
   assert.equal(payDup.success, false);
   assert.match(payDup.error, /duplicado/i);
+
+  // Validación previa a emisión de recibos y recibo de comisión
+  const invalidCheck = ErpService.validateReceiptPreEmission({
+    receipt: { folio: '', amount: 0 },
+    companySettings: { name: 'AR CONTROL' }
+  });
+  assert.equal(invalidCheck.valid, false);
+
+  const commPayload = ErpService.buildCommissionReceiptPayload({
+    commission: saleRes.commission,
+    companySettings: { name: 'AR CONTROL' },
+    user: ADMIN_USER
+  });
+  assert.equal(commPayload.receiptType, 'COMMISSION');
+  const validComm = ErpService.validateReceiptPreEmission({
+    receipt: commPayload,
+    companySettings: { name: 'AR CONTROL' }
+  });
+  assert.equal(validComm.valid, true);
+
+  // Radar de pagos y prospectos basado en cuotas reales
+  const radar = await ErpService.computePaymentRadar({ user: ADMIN_USER });
+  assert.ok(radar.pendingPayments.count >= 1);
+  assert.ok(radar.pendingPayments.amount > 0);
 });
 
 test('Auditoría Inmutable, Precios, Documentos con Versiones, Firma Digital y Reporte Consolidado', async () => {
   localStorage.clear();
+  const lots = await seedTestLots();
+  const availLot = lots.find(l => (l.status || '').toLowerCase() === 'disponible');
+  assert.ok(availLot);
 
-  // 1. Auditoría inmutable registra contexto de dispositivo
   const entry = await ErpService.logAuditAction({
     user: ADMIN_USER,
     action: 'AUTORIZACION_TEST',
@@ -238,12 +353,9 @@ test('Auditoría Inmutable, Precios, Documentos con Versiones, Firma Digital y R
   });
   assert.equal(entry.immutable, true);
   assert.ok(entry.device_context && entry.device_context.platform);
+  assert.ok(entry.device_mac_or_id);
   assert.match(entry.ip, /Web|Móvil|Escritorio|Tablet/i);
 
-  // 2. Cambio de precio autorizado genera lot_price_history
-  const lots = await DataService.getLots();
-  const availLot = lots.find(l => (l.status || '').toLowerCase() === 'disponible');
-  assert.ok(availLot);
   const priceRes = await ErpService.updateLotPriceAuthorized({
     lot: availLot,
     newPricePerM2: Number(availLot.price_per_m2 || 1250) + 100,
@@ -256,7 +368,6 @@ test('Auditoría Inmutable, Precios, Documentos con Versiones, Firma Digital y R
   assert.equal(priceHist[0].lot_id, availLot.id);
   assert.match(priceHist[0].reason, /pavimentación/i);
 
-  // 3. Control de versiones documentales (v1 -> v2 -> is_latest)
   const docV1 = await ErpService.uploadRecordDocument({
     entityType: 'lote',
     entityId: availLot.id,
@@ -287,7 +398,6 @@ test('Auditoría Inmutable, Precios, Documentos con Versiones, Firma Digital y R
   const latestCount = lotDocs.filter(d => d.doc_group === 'Plano Oficial' && d.is_latest).length;
   assert.equal(latestCount, 1);
 
-  // 4. Notas auditadas y firma digital estampada
   const savedNote = await ErpService.saveDocumentNotes({
     docType: 'RECIBO',
     folio: 'REC-TEST-01',
@@ -309,7 +419,6 @@ test('Auditoría Inmutable, Precios, Documentos con Versiones, Firma Digital y R
   assert.equal(stamp.signerName, 'Cliente Firmante');
   assert.equal(ErpService.getDigitalSignatureStamp('REC-TEST-01').strokesCount, 3);
 
-  // 5. Reporte Financiero Ejecutivo Consolidado
   const report = await ErpService.computeConsolidatedExecutiveReport();
   assert.ok(report.summary);
   assert.equal(
@@ -318,4 +427,3 @@ test('Auditoría Inmutable, Precios, Documentos con Versiones, Firma Digital y R
   );
   assert.equal(report.availableLotsRows.length, report.summary.availableLotsCount);
 });
-

@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { ErpService } from '../lib/erpService';
-import { DataService } from '../lib/supabaseClient';
-import { canPerformAction, MODULES } from '../lib/permissions';
+import { canEditInterestRate, canPerformAction, hasGerenteScope, MODULES } from '../lib/permissions';
 import {
   PAYMENT_FREQUENCIES,
   calculateAmortization,
@@ -13,7 +12,7 @@ import { QuotationModal } from '../components/QuotationModal';
 import { DocumentOutputCenterModal } from '../components/DocumentOutputCenterModal';
 import { buildAccountStatementPdf } from '../lib/pdfGenerator';
 import { SkeletonTable, EmptyState, ActionSpinner, ResponsiveActionGroup } from '../components/UIPrimitives';
-import { DollarIcon, ReceiptIcon, FileTextIcon, ShieldLockIcon, PrinterIcon } from '../components/Icons';
+import { ReceiptIcon, PrinterIcon, ShareIcon, BellIcon, CheckIcon, XIcon } from '../components/Icons';
 
 function getCountdownText(expiresAt) {
   if (!expiresAt) return 'Sin vencimiento';
@@ -37,19 +36,22 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
   const [payments, setPayments] = useState([]);
   const [sessions, setSessions] = useState([]);
   const [commissions, setCommissions] = useState([]);
+  const [approvals, setApprovals] = useState([]);
+  const [approvalModal, setApprovalModal] = useState(null);
+  const [approvalReason, setApprovalReason] = useState('');
+  const [approvalDiscount, setApprovalDiscount] = useState(0);
 
-  // Cotizador modal & Simulador Financiamiento
   const [quoteModalLot, setQuoteModalLot] = useState(null);
   const [quoteModalClient, setQuoteModalClient] = useState(null);
-  const [simArea, setSimArea] = useState(savedFin.simArea ?? 200);
-  const [simPriceM2, setSimPriceM2] = useState(savedFin.simPriceM2 ?? 1250);
+  const [simLotId, setSimLotId] = useState('');
+  const [simArea, setSimArea] = useState(savedFin.simArea ?? 0);
+  const [simPriceM2, setSimPriceM2] = useState(savedFin.simPriceM2 ?? 0);
   const [simDiscount, setSimDiscount] = useState(savedFin.simDiscount ?? 0);
   const [simDownPct, setSimDownPct] = useState(savedFin.simDownPct ?? 20);
   const [simTerm, setSimTerm] = useState(savedFin.simTerm ?? 36);
   const [simRate, setSimRate] = useState(savedFin.simRate ?? 12);
   const [simFreq, setSimFreq] = useState(savedFin.simFreq || 'MENSUAL');
 
-  // Formulario de Venta Directa / Encadenada
   const [saleLotId, setSaleLotId] = useState(savedFin.saleLotId || '');
   const [saleClientId, setSaleClientId] = useState(savedFin.saleClientId || '');
   const [saleDownPct, setSaleDownPct] = useState(savedFin.saleDownPct ?? 20);
@@ -59,8 +61,7 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
   const [saleDiscount, setSaleDiscount] = useState(savedFin.saleDiscount ?? 0);
   const [selectedSaleId, setSelectedSaleId] = useState(savedFin.selectedSaleId || null);
 
-  // Caja y Cobros Atómicos
-  const [openingAmt, setOpeningAmt] = useState(savedFin.openingAmt ?? 5000);
+  const [openingAmt, setOpeningAmt] = useState(savedFin.openingAmt ?? 0);
   const [countedAmt, setCountedAmt] = useState('');
   const [paySaleId, setPaySaleId] = useState(savedFin.paySaleId || '');
   const [payInstallmentId, setPayInstallmentId] = useState('');
@@ -69,6 +70,8 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
   const [payRef, setPayRef] = useState('');
   const [payConcept, setPayConcept] = useState('Pago de Mensualidad');
   const [applyMoratory, setApplyMoratory] = useState(true);
+  const [payEvidence, setPayEvidence] = useState(null);
+  const [pendingPaymentPreview, setPendingPaymentPreview] = useState(null);
   const [processing, setProcessing] = useState(false);
   const [liquidatingId, setLiquidatingId] = useState(null);
   const [statementSale, setStatementSale] = useState(null);
@@ -91,14 +94,15 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
 
   const loadAll = async () => {
     setLoading(true);
-    const [q, r, s, inst, p, cs, com] = await Promise.all([
+    const [q, r, s, inst, p, cs, com, apr] = await Promise.all([
       ErpService.getQuotations(),
       ErpService.getReservations(),
       ErpService.getSales(),
       ErpService.getSaleInstallments(),
       ErpService.getPayments(),
       ErpService.getCashSessions(),
-      ErpService.getCommissions()
+      ErpService.getCommissions(),
+      ErpService.getApprovalRequests()
     ]);
     setQuotations(q);
     setReservations(r);
@@ -107,6 +111,7 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
     setPayments(p);
     setSessions(cs);
     setCommissions(com);
+    setApprovals(Array.isArray(apr) ? apr : []);
     if (s.length > 0 && !paySaleId) {
       const active = s.find(x => x.status !== 'LIQUIDADA') || s[0];
       setPaySaleId(active.id);
@@ -120,8 +125,10 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
 
   const activeSession = sessions.find(s => s.status === 'ABIERTA');
   const canCreateSale = canPerformAction(user, MODULES.SALES, 'create');
+  const canAuthorizeDiscount = canPerformAction(user, MODULES.SALES, 'authorize') || hasGerenteScope(user, 'approve_special_discounts');
   const canCreateCash = canPerformAction(user, MODULES.CASH_REGISTER, 'create');
   const canAuthorize = canPerformAction(user, MODULES.COMMISSIONS, 'authorize');
+  const canEditRate = canEditInterestRate(user);
 
   const handleConvertQuoteToReserve = async (quote) => {
     const lot = lots.find(l => l.id === quote.lot_id) || { id: quote.lot_id, block: 'MZA', lot_number: quote.lot_label, total_price: quote.final_price };
@@ -185,32 +192,94 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
     loadAll();
   };
 
-  const handleRegisterPayment = async (e) => {
+  const handlePaymentEvidenceUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2500000) {
+      notify('El comprobante adjunto excede 2.5 MB.', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setPayEvidence({
+        fileName: file.name,
+        fileType: file.type || 'application/octet-stream',
+        dataUrl: typeof reader.result === 'string' ? reader.result : ''
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handlePreparePaymentPreview = (e) => {
     e.preventDefault();
     if (!paySaleId || !payAmount) return;
+    const numericAmt = round2(Number(payAmount));
+    if (!numericAmt || numericAmt <= 0) {
+      notify('Captura un importe de cobro válido mayor a $0.00.', 'error');
+      return;
+    }
     const sale = sales.find(s => s.id === paySaleId || s.folio === paySaleId);
-    setProcessing(true);
-    const res = await ErpService.registerPaymentAtomic({
-      sessionId: activeSession?.id || null,
-      saleId: sale?.id || paySaleId,
-      installmentId: payInstallmentId || null,
-      lotId: sale?.lot_id,
-      lotLabel: sale?.lot_label,
-      clientId: sale?.client_id,
-      clientName: sale?.client_name,
-      amount: Number(payAmount),
+    if (!sale) {
+      notify('Selecciona una venta activa válida.', 'error');
+      return;
+    }
+    const targetInst = payInstallmentId ? installments.find(i => i.id === payInstallmentId) : null;
+    const moraInfo = targetInst && applyMoratory
+      ? calculateMoratoryInterest({ overdueBalance: targetInst.balance, dueDate: targetInst.due_date })
+      : { moratoryInterest: 0, daysLate: 0 };
+    const moratoryPaid = round2(Math.min(numericAmt, moraInfo.moratoryInterest || 0));
+    const capitalApplied = round2(Math.max(0, numericAmt - moratoryPaid));
+    const prevBalance = round2(Number(sale.current_balance) || 0);
+    if (capitalApplied > prevBalance + 0.01) {
+      notify(`El abono a capital ($${formatMXN(capitalApplied)}) excede el saldo insoluto actual ($${formatMXN(prevBalance)}).`, 'error');
+      return;
+    }
+    const resultingBalance = round2(Math.max(0, prevBalance - capitalApplied));
+    setPendingPaymentPreview({
+      sale,
+      targetInst,
+      numericAmt,
+      moratoryPaid,
+      daysLate: moraInfo.daysLate || 0,
+      capitalApplied,
+      prevBalance,
+      resultingBalance,
       paymentMethod: payMethod,
       bankReference: payRef,
       concept: payConcept,
+      evidence: payEvidence
+    });
+  };
+
+  const handleConfirmPaymentExecution = async () => {
+    if (!pendingPaymentPreview || processing) return;
+    const { sale, targetInst, numericAmt, paymentMethod, bankReference, concept, evidence } = pendingPaymentPreview;
+    setProcessing(true);
+    const res = await ErpService.registerPaymentAtomic({
+      sessionId: activeSession?.id || null,
+      saleId: sale.id,
+      installmentId: targetInst?.id || null,
+      lotId: sale.lot_id,
+      lotLabel: sale.lot_label,
+      clientId: sale.client_id,
+      clientName: sale.client_name,
+      amount: numericAmt,
+      paymentMethod,
+      bankReference,
+      concept,
       applyMoratory,
+      evidenceFileName: evidence?.fileName || '',
+      evidenceDataUrl: evidence?.dataUrl || '',
       user
     });
     setProcessing(false);
     if (!res.success) return notify(res.error || 'Error registrando cobro.', 'error');
-    notify(`✅ Cobro ${res.payment.folio} aplicado (${res.source.toUpperCase()}).`);
+    setPendingPaymentPreview(null);
+    notify(`✅ Cobro ${res.payment.folio} aplicado correctamente.`);
     setPayAmount('');
     setPayRef('');
     setPayInstallmentId('');
+    setPayEvidence(null);
     loadAll();
     if (onOpenReceipt) onOpenReceipt(res.receipt);
   };
@@ -224,14 +293,11 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
       <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
         <div className="ar-card" style={{ padding: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
           <div>
-            <h1 style={{ fontSize: '20px', fontWeight: 800, color: 'var(--text-main)' }}>Cotizaciones Guardadas (Supabase)</h1>
+            <h1 style={{ fontSize: '20px', fontWeight: 800, color: 'var(--text-main)' }}>Cotizaciones Guardadas</h1>
             <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Flujo comercial encadenado: genera cotización con tabla de amortización y conviértela en Apartado o Venta.</p>
           </div>
           {availLots[0] && (
-            <button
-              onClick={() => setQuoteModalLot(availLots[0])}
-              className="ar-btn ar-btn-primary"
-            >
+            <button onClick={() => setQuoteModalLot(availLots[0])} className="ar-btn ar-btn-primary">
               + Nueva Cotización Rápida
             </button>
           )}
@@ -264,11 +330,7 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
                     <td style={{ padding: '10px', color: 'var(--accent-green)', fontWeight: 700 }}>${formatMXN(q.installment_payment || q.monthly_payment)} ({q.term_count || q.term_months}p)</td>
                     <td style={{ padding: '10px' }}>
                       <div className="ar-toolbar" style={{ gap: '8px' }}>
-                        <button
-                          disabled={processing}
-                          onClick={() => handleConvertQuoteToReserve(q)}
-                          className="ar-btn ar-btn-sm ar-btn-outline-amber"
-                        >
+                        <button disabled={processing} onClick={() => handleConvertQuoteToReserve(q)} className="ar-btn ar-btn-sm ar-btn-outline-amber">
                           {processing && <ActionSpinner size={12} />}
                           {processing ? 'Procesando...' : 'Convertir a Apartado'}
                         </button>
@@ -276,15 +338,10 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
                           <button
                             disabled={processing}
                             onClick={() => handleConvertToSale({
-                              lotId: q.lot_id,
-                              clientId: q.client_id,
-                              clientName: q.client_name,
-                              quotationId: q.id,
-                              discountAmount: q.discount_amount || 0,
-                              downPayment: q.down_payment,
-                              term: q.term_count || q.term_months || 36,
-                              rate: q.annual_rate || q.annual_interest_rate || 12,
-                              freq: q.frequency || 'MENSUAL'
+                              lotId: q.lot_id, clientId: q.client_id, clientName: q.client_name,
+                              quotationId: q.id, discountAmount: q.discount_amount || 0,
+                              downPayment: q.down_payment, term: q.term_count || q.term_months || 36,
+                              rate: q.annual_rate || q.annual_interest_rate || 12, freq: q.frequency || 'MENSUAL'
                             })}
                             className="ar-btn ar-btn-sm ar-btn-outline-green"
                           >
@@ -306,21 +363,18 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
           onClose={() => { setQuoteModalLot(null); loadAll(); }}
           lot={quoteModalLot}
           client={quoteModalClient}
+          clients={clients}
           user={user}
           onToast={notify}
-          onConvertToReservation={(q) => { setQuoteModalLot(null); handleConvertQuoteToReserve(q); }}
-          onConvertToSale={(q) => {
+          onConvertToReserve={({ client, quotationId, calc }) => {
+            setQuoteModalLot(null);
+            handleConvertQuoteToReserve({ ...calc, id: quotationId, lot_id: quoteModalLot?.id, client_id: client?.id, client_name: client?.full_name, folio: quotationId, down_payment: calc.downPaymentAmount });
+          }}
+          onConvertToSale={({ client, quotationId, discountAmount, downPaymentAmount, termCount, annualRate }) => {
             setQuoteModalLot(null);
             handleConvertToSale({
-              lotId: q.lot_id,
-              clientId: q.client_id,
-              clientName: q.client_name,
-              quotationId: q.id,
-              discountAmount: q.discount_amount,
-              downPayment: q.down_payment,
-              term: q.term_count,
-              rate: q.annual_rate,
-              freq: q.frequency
+              lotId: quoteModalLot?.id, clientId: client?.id, clientName: client?.full_name,
+              quotationId, discountAmount, downPayment: downPaymentAmount, term: termCount, rate: annualRate, freq: 'MENSUAL'
             });
           }}
         />
@@ -337,9 +391,7 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
             <h1 style={{ fontSize: '20px', fontWeight: 800, color: 'var(--text-main)' }}>Apartados y Reservas con Vigencia</h1>
             <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Control de concurrencia atómica (`create_reservation_atomic`) y contador regresivo hacia vencimiento.</p>
           </div>
-          <button onClick={() => onNavigate('map')} className="ar-btn ar-btn-amber">
-            + Apartar en Mapa
-          </button>
+          <button onClick={() => onNavigate('map')} className="ar-btn ar-btn-amber">+ Apartar en Mapa</button>
         </div>
 
         {reservations.length === 0 ? (
@@ -370,24 +422,61 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
                       <td style={{ padding: '10px', color: countdown === 'VENCIDO' ? 'var(--accent-rose)' : 'var(--accent-cyan)', fontWeight: 700 }}>{countdown}</td>
                       <td style={{ padding: '10px' }}>{r.status}</td>
                       <td style={{ padding: '10px' }}>
-                        {canCreateSale && r.status === 'ACTIVA' && (
-                          <button
-                            disabled={processing}
-                            onClick={() => handleConvertToSale({
-                              lotId: r.lot_id,
-                              clientId: r.client_id,
-                              clientName: r.client_name,
-                              downPayment: r.amount * 3,
-                              term: 36,
-                              rate: 12,
-                              freq: 'MENSUAL'
-                            })}
-                            className="ar-btn ar-btn-sm ar-btn-outline-green"
-                          >
-                            {processing && <ActionSpinner size={12} />}
-                            {processing ? 'Procesando...' : 'Formalizar Venta'}
-                          </button>
-                        )}
+                        <div className="ar-toolbar" style={{ gap: '6px' }}>
+                          {canCreateSale && r.status === 'ACTIVA' && (
+                            <button
+                              disabled={processing}
+                              onClick={() => handleConvertToSale({
+                                lotId: r.lot_id, clientId: r.client_id, clientName: r.client_name,
+                                downPayment: r.amount * 3, term: 36, rate: 12, freq: 'MENSUAL'
+                              })}
+                              className="ar-btn ar-btn-sm ar-btn-outline-green"
+                            >
+                              {processing && <ActionSpinner size={12} />}
+                              {processing ? 'Procesando...' : 'Formalizar Venta'}
+                            </button>
+                          )}
+                          {r.status === 'ACTIVA' && countdown === 'VENCIDO' && (
+                            <button
+                              type="button"
+                              disabled={processing}
+                              onClick={async () => {
+                                setProcessing(true);
+                                const rel = await ErpService.releaseExpiredReservation({ reservationId: r.id, user });
+                                setProcessing(false);
+                                if (!rel.success) return notify(rel.error || 'No se pudo liberar.', 'error');
+                                notify(`✅ Lote de apartado ${r.folio} liberado a DISPONIBLE.`);
+                                loadAll();
+                              }}
+                              className="ar-btn ar-btn-sm ar-btn-danger"
+                            >
+                              Liberar Lote Vencido
+                            </button>
+                          )}
+                          {r.status === 'ACTIVA' && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const cli = clients.find(c => c.id === r.client_id || c.full_name === r.client_name);
+                                const mail = cli?.email;
+                                if (!mail) return notify('El cliente no tiene correo electrónico capturado en CRM.', 'info');
+                                const res = await ErpService.sendInstitutionalEmail({
+                                  to: mail,
+                                  subject: `Recordatorio de Apartado ${r.folio} — AR CONTROL LOTES`,
+                                  textBody: `Hola ${r.client_name}, tu apartado ${r.folio} (${r.lot_label || r.lot_id}) tiene estatus: ${countdown}. Contáctanos para formalizar tu operación.`,
+                                  docType: 'AVISO_APARTADO',
+                                  folio: r.folio,
+                                  user
+                                });
+                                if (res.deliveryStatus === 'LISTO_CORREO_LOCAL' && res.mailtoUrl) window.open(res.mailtoUrl, '_blank');
+                                notify(`✅ Aviso enviado/preparado para ${mail}.`);
+                              }}
+                              className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+                            >
+                              <BellIcon size={13} /> Aviso Cliente
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -405,12 +494,12 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
     const sellableLots = lots.filter(l => ['disponible', 'apartado', 'reservado'].includes((l.status || '').toLowerCase()));
     const selectedLot = sellableLots.find(l => l.id === saleLotId) || sellableLots[0];
     const salePreview = selectedLot ? calculateAmortization({
-      areaM2: selectedLot.area || 200,
-      pricePerM2: selectedLot.price_per_m2 || 1250,
-      listPrice: selectedLot.total_price,
+      areaM2: selectedLot.area || selectedLot.area_m2 || 0,
+      pricePerM2: selectedLot.price_per_m2 || 0,
+      listPrice: selectedLot.total_price || 0,
       discountAmount: Number(saleDiscount) || 0,
       minAuthorizedPrice: selectedLot.min_authorized_price,
-      canAuthorize: canPerformAction(user, MODULES.SALES, 'authorize'),
+      canAuthorize: canAuthorizeDiscount,
       downPaymentPercent: Number(saleDownPct) || 20,
       termCount: Number(saleTerm) || 36,
       annualRate: Number(saleRate) || 0,
@@ -426,35 +515,45 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px' }}>
               <div>
                 <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Lote Disponible/Apartado</label>
-                <select value={selectedLot.id} onChange={e => setSaleLotId(e.target.value)} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }}>
+                <select value={selectedLot.id} onChange={e => setSaleLotId(e.target.value)} className="ar-input" style={{ width: '100%' }}>
                   {sellableLots.map(l => <option key={l.id} value={l.id}>{l.block} Lote {l.lot_number} (${formatMXN(l.total_price)})</option>)}
                 </select>
               </div>
               <div>
                 <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Cliente</label>
-                <select value={saleClientId} onChange={e => setSaleClientId(e.target.value)} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }}>
+                <select value={saleClientId} onChange={e => setSaleClientId(e.target.value)} className="ar-input" style={{ width: '100%' }}>
+                  {clients.length === 0 && <option value="">Sin clientes CRM registrados</option>}
                   {clients.map(c => <option key={c.id} value={c.id}>{c.full_name}</option>)}
                 </select>
               </div>
               <div>
                 <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Descuento ($)</label>
-                <input type="number" value={saleDiscount} onChange={e => setSaleDiscount(Number(e.target.value))} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }} />
+                <input type="number" value={saleDiscount} onChange={e => setSaleDiscount(Number(e.target.value))} className="ar-input tabular-nums" style={{ width: '100%' }} />
               </div>
               <div>
                 <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Enganche (%)</label>
-                <input type="number" value={saleDownPct} onChange={e => setSaleDownPct(Number(e.target.value))} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }} />
+                <input type="number" value={saleDownPct} onChange={e => setSaleDownPct(Number(e.target.value))} className="ar-input tabular-nums" style={{ width: '100%' }} />
               </div>
               <div>
                 <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Frecuencia</label>
-                <select value={saleFreq} onChange={e => setSaleFreq(e.target.value)} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }}>
+                <select value={saleFreq} onChange={e => setSaleFreq(e.target.value)} className="ar-input" style={{ width: '100%' }}>
                   {Object.values(PAYMENT_FREQUENCIES).map(f => <option key={f.code} value={f.code}>{f.label}</option>)}
                 </select>
               </div>
               <div>
-                <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Cuotas / Tasa %</label>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
+                  Cuotas / Tasa % {!canEditRate && '🔒'}
+                </label>
                 <div style={{ display: 'flex', gap: '6px' }}>
-                  <input type="number" value={saleTerm} onChange={e => setSaleTerm(Number(e.target.value))} style={{ width: '50%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }} />
-                  <input type="number" value={saleRate} onChange={e => setSaleRate(Number(e.target.value))} style={{ width: '50%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }} />
+                  <input type="number" value={saleTerm} onChange={e => setSaleTerm(Number(e.target.value))} className="ar-input tabular-nums" style={{ width: '50%' }} />
+                  <input
+                    type="number"
+                    disabled={!canEditRate}
+                    value={saleRate}
+                    onChange={e => canEditRate && setSaleRate(Number(e.target.value))}
+                    className="ar-input tabular-nums"
+                    style={{ width: '50%', opacity: canEditRate ? 1 : 0.7 }}
+                  />
                 </div>
               </div>
             </div>
@@ -466,7 +565,7 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
                   {salePreview.warning && <div style={{ color: 'var(--accent-rose)', fontSize: '12px', marginTop: '4px' }}>{salePreview.warning}</div>}
                 </div>
                 <button
-                  disabled={processing || !salePreview.authorizedValid}
+                  disabled={processing || !salePreview.authorizedValid || clients.length === 0}
                   onClick={() => handleConvertToSale({
                     lotId: selectedLot.id,
                     clientId: saleClientId || clients[0]?.id,
@@ -488,53 +587,209 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
         )}
 
         <div className="ar-card ar-table-scroll" style={{ padding: '20px' }}>
-          <h2 style={{ fontSize: '17px', fontWeight: 800, marginBottom: '12px' }}>Contratos y Ventas Registradas</h2>
-          <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-            <thead>
-              <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
-                <th style={{ padding: '10px' }}>Folio</th>
-                <th style={{ padding: '10px' }}>Lote</th>
-                <th style={{ padding: '10px' }}>Cliente</th>
-                <th style={{ padding: '10px' }}>Precio Venta</th>
-                <th style={{ padding: '10px' }}>Saldo Insoluto</th>
-                <th style={{ padding: '10px' }}>Estatus</th>
-                <th style={{ padding: '10px' }}>Cuotas</th>
-              </tr>
-            </thead>
-            <tbody>
-              {sales.map(s => (
-                <tr key={s.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                  <td style={{ padding: '10px', fontWeight: 700, color: 'var(--accent-cyan)' }}>{s.folio}</td>
-                  <td style={{ padding: '10px' }}>{s.lot_label || s.lot_id}</td>
-                  <td style={{ padding: '10px' }}>{s.client_name}</td>
-                  <td style={{ padding: '10px' }}>${formatMXN(s.sale_price)}</td>
-                  <td style={{ padding: '10px', fontWeight: 700, color: s.current_balance <= 0 ? 'var(--accent-green)' : 'var(--accent-amber)' }}>${formatMXN(s.current_balance)}</td>
-                  <td style={{ padding: '10px', fontWeight: 700 }}>{s.status}</td>
-                  <td style={{ padding: '10px' }}>
-                    <ResponsiveActionGroup
-                      compact
-                      maxVisibleMobile={2}
-                      actions={[
-                        {
-                          key: 'installments',
-                          label: selectedSaleId === s.id ? 'Ocultar' : 'Ver Cuotas',
-                          variant: 'ar-btn-outline-cyan',
-                          onClick: () => setSelectedSaleId(selectedSaleId === s.id ? null : s.id)
-                        },
-                        {
-                          key: 'statement',
-                          label: 'Estado de Cuenta',
-                          variant: 'ar-btn-outline-purple',
-                          icon: <PrinterIcon size={13} />,
-                          onClick: () => setStatementSale(s)
-                        }
-                      ]}
-                    />
-                  </td>
+          <h2 style={{ fontSize: '17px', fontWeight: 800, marginBottom: '12px' }}>Contratos y Ventas Registradas ({sales.length})</h2>
+          {sales.length === 0 ? (
+            <EmptyState title="Sin ventas registradas" description="Formaliza una venta desde un lote disponible o apartado para generar cuotas y comisiones reales." actionLabel="Ir al Mapa" onAction={() => onNavigate('map')} />
+          ) : (
+            <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+              <thead>
+                <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+                  <th style={{ padding: '10px' }}>Folio</th>
+                  <th style={{ padding: '10px' }}>Lote</th>
+                  <th style={{ padding: '10px' }}>Cliente</th>
+                  <th style={{ padding: '10px' }}>Precio Venta</th>
+                  <th style={{ padding: '10px' }}>Saldo Insoluto</th>
+                  <th style={{ padding: '10px' }}>Estatus</th>
+                  <th style={{ padding: '10px' }}>Acciones</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {sales.map(s => (
+                  <tr key={s.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                    <td style={{ padding: '10px', fontWeight: 700, color: 'var(--accent-cyan)' }}>{s.folio}</td>
+                    <td style={{ padding: '10px' }}>{s.lot_label || s.lot_id}</td>
+                    <td style={{ padding: '10px' }}>{s.client_name}</td>
+                    <td style={{ padding: '10px' }}>${formatMXN(s.sale_price)}</td>
+                    <td style={{ padding: '10px', fontWeight: 700, color: s.current_balance <= 0 ? 'var(--accent-green)' : 'var(--accent-amber)' }}>${formatMXN(s.current_balance)}</td>
+                    <td style={{ padding: '10px', fontWeight: 700 }}>{s.status}</td>
+                    <td style={{ padding: '10px' }}>
+                      <ResponsiveActionGroup
+                        compact
+                        maxVisibleMobile={2}
+                        actions={[
+                          {
+                            key: 'installments',
+                            label: selectedSaleId === s.id ? 'Ocultar' : 'Ver Cuotas',
+                            variant: 'ar-btn-outline-cyan',
+                            onClick: () => setSelectedSaleId(selectedSaleId === s.id ? null : s.id)
+                          },
+                          {
+                            key: 'statement',
+                            label: 'Estado de Cuenta',
+                            variant: 'ar-btn-outline-purple',
+                            icon: <PrinterIcon size={13} />,
+                            onClick: () => setStatementSale(s)
+                          },
+                          {
+                            key: 'portal',
+                            label: 'Portal Cliente',
+                            variant: 'ar-btn-outline-green',
+                            icon: <ShareIcon size={13} />,
+                            onClick: async () => {
+                              const stmtInsts = installments.filter(i => i.sale_id === s.id);
+                              const stmtPays = payments.filter(p => p.sale_id === s.id);
+                              const portal = await ErpService.generateClientPortalSnapshot({
+                                sale: s,
+                                installments: stmtInsts,
+                                payments: stmtPays,
+                                companySettings,
+                                user
+                              });
+                              if (portal?.url) {
+                                try { await navigator.clipboard.writeText(portal.url); } catch { /* ignore */ }
+                                notify(`✅ Enlace de Portal Cliente generado y copiado: ${portal.token}`);
+                              }
+                            }
+                          },
+                          s.status !== 'CANCELADA' ? {
+                            key: 'req_cancel',
+                            label: 'Solicitar Cancelación',
+                            variant: 'ar-btn-danger',
+                            onClick: () => {
+                              setApprovalModal({ type: 'CANCELACION', sale: s });
+                              setApprovalReason('');
+                              setApprovalDiscount(0);
+                            }
+                          } : null
+                        ]}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+
+          {/* Panel de Solicitudes de Descuento y Cancelación */}
+          <div style={{ marginTop: '18px', padding: '14px', borderRadius: '12px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '14px', fontWeight: 800, color: 'var(--accent-purple)' }}>
+                  Flujo de Aprobación: Descuentos Especiales y Cancelaciones ({approvals.length})
+                </h3>
+                <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                  Asesores envían solicitud con justificación; Gerente/Administrador/Superadmin autoriza o rechaza en 1 clic.
+                </div>
+              </div>
+              {selectedLot && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApprovalModal({ type: 'DESCUENTO', lot: selectedLot });
+                    setApprovalDiscount(Number(saleDiscount) || 0);
+                    setApprovalReason('');
+                  }}
+                  className="ar-btn ar-btn-sm ar-btn-outline-amber"
+                >
+                  + Solicitar Descuento Especial
+                </button>
+              )}
+            </div>
+
+            {approvals.length === 0 ? (
+              <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Sin solicitudes registradas todavía.</div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {approvals.slice(0, 10).map(a => (
+                  <div key={a.id} style={{ padding: '10px 12px', borderRadius: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', fontSize: '12px' }}>
+                    <div>
+                      <strong style={{ color: a.type === 'CANCELACION' ? 'var(--accent-rose)' : 'var(--accent-amber)' }}>
+                        [{a.type}] {a.target_label}
+                      </strong>{' '}
+                      · Estatus: <strong style={{ color: a.status === 'APROBADA' ? 'var(--accent-green)' : a.status === 'RECHAZADA' ? 'var(--accent-rose)' : 'var(--accent-cyan)' }}>{a.status}</strong>
+                      <div style={{ color: 'var(--text-muted)', fontSize: '11px' }}>
+                        {a.reason} · Solicitó: {a.requested_by}{a.requested_discount > 0 ? ` · Descuento: $${formatMXN(a.requested_discount)}` : ''}
+                      </div>
+                    </div>
+                    {a.status === 'PENDIENTE' && (canAuthorizeDiscount || hasGerenteScope(user, 'approve_cancellations')) && (
+                      <div style={{ display: 'flex', gap: '6px' }}>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await ErpService.resolveApprovalRequest({ requestId: a.id, decision: 'APROBADA', user });
+                            if (!res.success) return notify(res.error, 'error');
+                            notify(`✅ Solicitud ${a.id} APROBADA.`);
+                            loadAll();
+                          }}
+                          className="ar-btn ar-btn-sm ar-btn-success"
+                        >
+                          <CheckIcon size={13} /> Aprobar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await ErpService.resolveApprovalRequest({ requestId: a.id, decision: 'RECHAZADA', user });
+                            if (!res.success) return notify(res.error, 'error');
+                            notify(`Solicitud ${a.id} rechazada.`, 'info');
+                            loadAll();
+                          }}
+                          className="ar-btn ar-btn-sm ar-btn-danger"
+                        >
+                          <XIcon size={13} /> Rechazar
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {approvalModal && (
+            <div className="ar-modal-backdrop" onClick={() => setApprovalModal(null)}>
+              <form
+                onClick={e => e.stopPropagation()}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const isCancel = approvalModal.type === 'CANCELACION';
+                  const res = await ErpService.submitApprovalRequest({
+                    type: approvalModal.type,
+                    targetId: isCancel ? approvalModal.sale?.id : approvalModal.lot?.id,
+                    targetLabel: isCancel ? `${approvalModal.sale?.folio} (${approvalModal.sale?.lot_label})` : `${approvalModal.lot?.block} Lote ${approvalModal.lot?.lot_number}`,
+                    clientName: isCancel ? approvalModal.sale?.client_name : (clients.find(c => c.id === saleClientId)?.full_name || ''),
+                    requestedDiscount: isCancel ? 0 : approvalDiscount,
+                    originalPrice: isCancel ? approvalModal.sale?.sale_price : approvalModal.lot?.total_price,
+                    reason: approvalReason,
+                    user
+                  });
+                  if (!res.success) return notify(res.error, 'error');
+                  setApprovalModal(null);
+                  notify(`✅ Solicitud ${res.request.id} enviada a Gerencia/Administración.`);
+                  loadAll();
+                }}
+                className="ar-card ar-modal-panel"
+                style={{ maxWidth: '460px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}
+              >
+                <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800 }}>
+                  {approvalModal.type === 'CANCELACION' ? 'Solicitar Cancelación de Venta' : 'Solicitar Descuento Especial'}
+                </h3>
+                {approvalModal.type === 'DESCUENTO' && (
+                  <div>
+                    <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Descuento Solicitado ($ MXN)</label>
+                    <input type="number" min="1" required className="ar-input tabular-nums" style={{ width: '100%' }} value={approvalDiscount} onChange={e => setApprovalDiscount(Number(e.target.value) || 0)} />
+                  </div>
+                )}
+                <div>
+                  <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Justificación Comercial / Operativa</label>
+                  <textarea rows={3} required className="ar-input" style={{ width: '100%' }} placeholder="Explica el motivo para autorización..." value={approvalReason} onChange={e => setApprovalReason(e.target.value)} />
+                </div>
+                <div className="ar-toolbar" style={{ justifyContent: 'flex-end' }}>
+                  <button type="button" onClick={() => setApprovalModal(null)} className="ar-btn ar-btn-sm ar-btn-secondary">Cancelar</button>
+                  <button type="submit" className="ar-btn ar-btn-sm ar-btn-primary">Enviar Solicitud</button>
+                </div>
+              </form>
+            </div>
+          )}
 
           {selectedSaleId && (
             <div style={{ marginTop: '16px', padding: '14px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)' }}>
@@ -656,7 +911,7 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
       areaM2: simArea,
       pricePerM2: simPriceM2,
       discountAmount: simDiscount,
-      canAuthorize: canPerformAction(user, MODULES.SALES, 'authorize'),
+      canAuthorize: canAuthorizeDiscount,
       downPaymentPercent: simDownPct,
       termCount: simTerm,
       annualRate: simRate,
@@ -667,15 +922,49 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
       <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
         <div className="ar-card" style={{ padding: '20px' }}>
           <h1 style={{ fontSize: '20px', fontWeight: 800, marginBottom: '4px' }}>Motor de Financiamiento y Amortización Exacta</h1>
-          <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '16px' }}>Amortización francesa sobre saldos insolutos con ajuste de centavos en tasa 0% y validación de precio mínimo.</p>
+          <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '16px' }}>
+            Amortización francesa sobre saldos insolutos con ajuste de centavos en tasa 0%. Carga un lote real o captura superficie y precio reales.
+          </p>
+          {lots.length > 0 && (
+            <div style={{ marginBottom: '12px' }}>
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Cargar dimensiones y precio desde lote real</label>
+              <select
+                className="ar-input"
+                value={simLotId}
+                onChange={(e) => {
+                  const lid = e.target.value;
+                  setSimLotId(lid);
+                  const found = lots.find(l => l.id === lid);
+                  if (found) {
+                    setSimArea(Number(found.area || found.area_m2 || 0));
+                    setSimPriceM2(Number(found.price_per_m2 || 0));
+                  }
+                }}
+              >
+                <option value="">-- Entrada manual / Seleccionar lote --</option>
+                {lots.map(l => <option key={l.id} value={l.id}>{l.block} Lote {l.lot_number} ({l.area || l.area_m2 || 0} m² · ${formatMXN(l.price_per_m2)}/m²)</option>)}
+              </select>
+            </div>
+          )}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px' }}>
-            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Superficie (m²)</label><input type="number" value={simArea} onChange={e => setSimArea(Number(e.target.value))} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }} /></div>
-            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Precio / m² ($)</label><input type="number" value={simPriceM2} onChange={e => setSimPriceM2(Number(e.target.value))} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }} /></div>
-            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Descuento ($)</label><input type="number" value={simDiscount} onChange={e => setSimDiscount(Number(e.target.value))} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }} /></div>
-            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Enganche (%)</label><input type="number" value={simDownPct} onChange={e => setSimDownPct(Number(e.target.value))} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }} /></div>
-            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Frecuencia</label><select value={simFreq} onChange={e => setSimFreq(e.target.value)} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }}>{Object.values(PAYMENT_FREQUENCIES).map(f => <option key={f.code} value={f.code}>{f.label}</option>)}</select></div>
-            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Cuotas</label><input type="number" value={simTerm} onChange={e => setSimTerm(Number(e.target.value))} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }} /></div>
-            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Tasa Anual (%)</label><input type="number" step="0.5" value={simRate} onChange={e => setSimRate(Number(e.target.value))} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }} /></div>
+            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Superficie (m²)</label><input type="number" value={simArea} onChange={e => setSimArea(Number(e.target.value) || 0)} className="ar-input tabular-nums" style={{ width: '100%' }} /></div>
+            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Precio / m² ($)</label><input type="number" value={simPriceM2} onChange={e => setSimPriceM2(Number(e.target.value) || 0)} className="ar-input tabular-nums" style={{ width: '100%' }} /></div>
+            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Descuento ($)</label><input type="number" value={simDiscount} onChange={e => setSimDiscount(Number(e.target.value) || 0)} className="ar-input tabular-nums" style={{ width: '100%' }} /></div>
+            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Enganche (%)</label><input type="number" value={simDownPct} onChange={e => setSimDownPct(Number(e.target.value) || 0)} className="ar-input tabular-nums" style={{ width: '100%' }} /></div>
+            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Frecuencia</label><select value={simFreq} onChange={e => setSimFreq(e.target.value)} className="ar-input" style={{ width: '100%' }}>{Object.values(PAYMENT_FREQUENCIES).map(f => <option key={f.code} value={f.code}>{f.label}</option>)}</select></div>
+            <div><label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Cuotas</label><input type="number" value={simTerm} onChange={e => setSimTerm(Number(e.target.value) || 1)} className="ar-input tabular-nums" style={{ width: '100%' }} /></div>
+            <div>
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Tasa Anual (%) {!canEditRate && '🔒'}</label>
+              <input
+                type="number"
+                step="0.5"
+                disabled={!canEditRate}
+                value={simRate}
+                onChange={e => canEditRate && setSimRate(Number(e.target.value) || 0)}
+                className="ar-input tabular-nums"
+                style={{ width: '100%', opacity: canEditRate ? 1 : 0.7 }}
+              />
+            </div>
           </div>
 
           <div className="tabular-nums" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px', marginTop: '16px' }}>
@@ -723,62 +1012,82 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
     return (
       <div className="ar-card" style={{ padding: '20px', overflowX: 'auto' }}>
         <h1 style={{ fontSize: '20px', fontWeight: 800, marginBottom: '4px' }}>Comisiones de Asesores (`advisor_commissions`)</h1>
-        <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '16px' }}>Generación automática al cerrar venta atómica y autorización de liquidación.</p>
-        <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-          <thead>
-            <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
-              <th style={{ padding: '10px' }}>Folio</th>
-              <th style={{ padding: '10px' }}>Asesor</th>
-              <th style={{ padding: '10px' }}>Lote / Venta</th>
-              <th style={{ padding: '10px' }}>Base Venta</th>
-              <th style={{ padding: '10px' }}>%</th>
-              <th style={{ padding: '10px' }}>Comisión</th>
-              <th style={{ padding: '10px' }}>Estatus</th>
-              <th style={{ padding: '10px' }}>Acción</th>
-            </tr>
-          </thead>
-          <tbody>
-            {commissions.map(c => (
-              <tr key={c.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                <td style={{ padding: '10px', fontWeight: 700, color: 'var(--accent-purple)' }}>{c.folio}</td>
-                <td style={{ padding: '10px' }}>{c.advisor_name}</td>
-                <td style={{ padding: '10px' }}>{c.lot_label} ({c.sale_id})</td>
-                <td style={{ padding: '10px' }}>${formatMXN(c.base_amount)}</td>
-                <td style={{ padding: '10px' }}>{c.rate_pct}%</td>
-                <td style={{ padding: '10px', fontWeight: 800, color: 'var(--accent-green)' }}>${formatMXN(c.commission_amount)}</td>
-                <td style={{ padding: '10px', fontWeight: 700 }}>{c.status}</td>
-                <td style={{ padding: '10px' }}>
-                  {canAuthorize && c.status !== 'PAGADA' ? (
-                    <button
-                      disabled={liquidatingId === c.id}
-                      onClick={async () => {
-                        setLiquidatingId(c.id);
-                        try {
-                          await ErpService.liquidateCommission(c.id, user);
-                          notify(`✅ Comisión ${c.folio} liquidada.`);
-                          loadAll();
-                        } finally {
-                          setLiquidatingId(null);
-                        }
-                      }}
-                      className="ar-btn ar-btn-sm ar-btn-success"
-                    >
-                      {liquidatingId === c.id && <ActionSpinner size={12} />}
-                      {liquidatingId === c.id ? 'Procesando...' : 'Autorizar y Liquidar'}
-                    </button>
-                  ) : (
-                    <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>—</span>
-                  )}
-                </td>
+        <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '16px' }}>Generación automática al cerrar venta atómica, autorización y emisión de recibo oficial de comisión.</p>
+        {commissions.length === 0 ? (
+          <EmptyState title="Sin comisiones registradas" description="Las comisiones se generan automáticamente al formalizar ventas inmobiliarias." actionLabel="Ir a Ventas" onAction={() => onNavigate('sales')} />
+        ) : (
+          <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+            <thead>
+              <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+                <th style={{ padding: '10px' }}>Folio</th>
+                <th style={{ padding: '10px' }}>Asesor</th>
+                <th style={{ padding: '10px' }}>Lote / Venta</th>
+                <th style={{ padding: '10px' }}>Base Venta</th>
+                <th style={{ padding: '10px' }}>%</th>
+                <th style={{ padding: '10px' }}>Comisión</th>
+                <th style={{ padding: '10px' }}>Cobrado en Caja</th>
+                <th style={{ padding: '10px' }}>Estatus</th>
+                <th style={{ padding: '10px' }}>Acciones</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {commissions.map(c => {
+                const elig = ErpService.computeCommissionCollectionEligibility(c, sales, payments);
+                return (
+                <tr key={c.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                  <td style={{ padding: '10px', fontWeight: 700, color: 'var(--accent-purple)' }}>{c.folio}</td>
+                  <td style={{ padding: '10px' }}>{c.advisor_name}</td>
+                  <td style={{ padding: '10px' }}>{c.lot_label} ({c.sale_id})</td>
+                  <td style={{ padding: '10px' }}>${formatMXN(c.base_amount)}</td>
+                  <td style={{ padding: '10px' }}>{c.rate_pct}%</td>
+                  <td style={{ padding: '10px', fontWeight: 800, color: 'var(--accent-green)' }}>${formatMXN(c.commission_amount)}</td>
+                  <td style={{ padding: '10px' }}>
+                    <span style={{ fontWeight: 700, color: elig.eligibleToSettle ? 'var(--accent-cyan)' : 'var(--text-muted)' }}>
+                      {elig.collectedPct}% ({elig.confirmedCajaPayments} cobros)
+                    </span>
+                  </td>
+                  <td style={{ padding: '10px', fontWeight: 700 }}>{c.status}</td>
+                  <td style={{ padding: '10px' }}>
+                    <div className="ar-toolbar" style={{ gap: '6px' }}>
+                      {canAuthorize && c.status !== 'PAGADA' && (
+                        <button
+                          disabled={liquidatingId === c.id}
+                          onClick={async () => {
+                            setLiquidatingId(c.id);
+                            try {
+                              await ErpService.liquidateCommission(c.id, user);
+                              notify(`✅ Comisión ${c.folio} liquidada.`);
+                              loadAll();
+                            } finally {
+                              setLiquidatingId(null);
+                            }
+                          }}
+                          className="ar-btn ar-btn-sm ar-btn-success"
+                        >
+                          {liquidatingId === c.id && <ActionSpinner size={12} />}
+                          {liquidatingId === c.id ? 'Procesando...' : 'Liquidar'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onOpenReceipt && onOpenReceipt(ErpService.buildCommissionReceiptPayload({ commission: c, companySettings, user }))}
+                        className="ar-btn ar-btn-sm ar-btn-outline-purple"
+                      >
+                        <ReceiptIcon size={13} /> Emitir Recibo
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
       </div>
     );
   }
 
-  // -------------------- VISTA: CAJA Y COBRANZA (`cash_register` & `finance`) --------------------
+  // -------------------- VISTA: CAJA Y COBRANZA --------------------
   const saleInsts = installments.filter(i => i.sale_id === paySaleId && i.status !== 'PAGADO');
   const overdueList = installments
     .filter(i => i.status !== 'PAGADO' && i.balance > 0 && new Date(i.due_date) < new Date())
@@ -786,7 +1095,6 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      {/* Sesión de Caja (Apertura / Corte) */}
       <div className="ar-card" style={{ padding: '20px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
           <div>
@@ -796,20 +1104,13 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
             <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
               {activeSession
                 ? `Turno abierto (${activeSession.id}) • Fondo: $${formatMXN(activeSession.opening_amount)} • Esperado en corte: $${formatMXN(activeSession.expected_amount)} MXN`
-                : 'Sin sesión de caja abierta. Abre turno para controlar efectivo y corte diario.'}
+                : 'Sin sesión de caja abierta. Abre turno con el fondo real de caja.'}
             </p>
           </div>
           {canCreateCash && (
             activeSession ? (
               <div className="ar-toolbar">
-                <input
-                  type="number"
-                  placeholder="Monto contado ($)"
-                  value={countedAmt}
-                  onChange={e => setCountedAmt(e.target.value)}
-                  className="ar-input tabular-nums"
-                  style={{ width: '160px' }}
-                />
+                <input type="number" placeholder="Monto contado ($)" value={countedAmt} onChange={e => setCountedAmt(e.target.value)} className="ar-input tabular-nums" style={{ width: '160px' }} />
                 <button onClick={handleCloseCash} disabled={processing} className="ar-btn ar-btn-sm ar-btn-danger-solid">
                   {processing && <ActionSpinner size={12} />}
                   {processing ? 'Cerrando...' : 'Cerrar / Corte Caja'}
@@ -817,13 +1118,7 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
               </div>
             ) : (
               <div className="ar-toolbar">
-                <input
-                  type="number"
-                  value={openingAmt}
-                  onChange={e => setOpeningAmt(e.target.value)}
-                  className="ar-input tabular-nums"
-                  style={{ width: '140px' }}
-                />
+                <input type="number" min="0" placeholder="Fondo inicial $" value={openingAmt} onChange={e => setOpeningAmt(e.target.value)} className="ar-input tabular-nums" style={{ width: '140px' }} />
                 <button onClick={handleOpenCash} disabled={processing} className="ar-btn ar-btn-sm ar-btn-success">
                   {processing && <ActionSpinner size={12} />}
                   {processing ? 'Abriendo...' : 'Abrir Sesión de Caja'}
@@ -834,16 +1129,16 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
         </div>
       </div>
 
-      {/* Formulario de Cobro Atómico (register_payment_atomic) */}
       {canCreateCash && (
-        <form onSubmit={handleRegisterPayment} className="ar-card" style={{ padding: '20px' }}>
+        <form onSubmit={handlePreparePaymentPreview} className="ar-card" style={{ padding: '20px' }}>
           <h2 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--accent-cyan)', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <ReceiptIcon size={18} color="var(--accent-cyan)" /> Registrar Cobro Atómico (`register_payment_atomic`)
+            <ReceiptIcon size={18} color="var(--accent-cyan)" /> Registrar Cobro con Vista Previa de Comprobante
           </h2>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
             <div>
               <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Contrato / Venta</label>
-              <select value={paySaleId} onChange={e => { setPaySaleId(e.target.value); setPayInstallmentId(''); }} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }}>
+              <select value={paySaleId} onChange={e => { setPaySaleId(e.target.value); setPayInstallmentId(''); }} className="ar-input" style={{ width: '100%' }}>
+                {sales.length === 0 && <option value="">Sin ventas activas</option>}
                 {sales.map(s => <option key={s.id} value={s.id}>{s.folio} — {s.client_name} (Saldo ${formatMXN(s.current_balance)})</option>)}
               </select>
             </div>
@@ -861,7 +1156,8 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
                     setPayConcept(`Mensualidad #${inst.installment_number}${m.isOverdue ? ` (+$${formatMXN(m.moratoryInterest)} mora)` : ''}`);
                   }
                 }}
-                style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }}
+                className="ar-input"
+                style={{ width: '100%' }}
               >
                 <option value="">Abono directo a capital</option>
                 {saleInsts.map(i => (
@@ -871,11 +1167,11 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
             </div>
             <div>
               <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Importe a Cobrar ($ MXN)</label>
-              <input type="number" step="0.01" required value={payAmount} onChange={e => setPayAmount(e.target.value)} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }} />
+              <input type="number" step="0.01" required value={payAmount} onChange={e => setPayAmount(e.target.value)} className="ar-input tabular-nums" style={{ width: '100%' }} />
             </div>
             <div>
               <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Método de Pago</label>
-              <select value={payMethod} onChange={e => setPayMethod(e.target.value)} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }}>
+              <select value={payMethod} onChange={e => setPayMethod(e.target.value)} className="ar-input" style={{ width: '100%' }}>
                 <option>Transferencia Bancaria SPEI</option>
                 <option>Efectivo en Caja</option>
                 <option>Tarjeta Débito / Crédito</option>
@@ -884,7 +1180,14 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
             </div>
             <div>
               <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Referencia / Concepto</label>
-              <input type="text" placeholder="Ej. SPEI-9981" value={payRef} onChange={e => setPayRef(e.target.value)} style={{ width: '100%', padding: '9px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', color: 'var(--text-main)', border: '1px solid var(--border-subtle)' }} />
+              <input type="text" placeholder="Ej. SPEI-9981" value={payRef} onChange={e => setPayRef(e.target.value)} className="ar-input" style={{ width: '100%' }} />
+            </div>
+            <div>
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Comprobante Adjunto (Opc.)</label>
+              <label className="ar-btn ar-btn-sm ar-btn-outline-purple" style={{ width: '100%', cursor: 'pointer', justifyContent: 'center' }}>
+                {payEvidence ? `📎 ${payEvidence.fileName.slice(0, 18)}` : 'Adjuntar Voucher / Foto'}
+                <input type="file" accept="image/*,.pdf" onChange={handlePaymentEvidenceUpload} style={{ display: 'none' }} />
+              </label>
             </div>
           </div>
 
@@ -893,15 +1196,14 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
               <input type="checkbox" checked={applyMoratory} onChange={e => setApplyMoratory(e.target.checked)} />
               Calcular interés moratorio automático (3% mensual sobre días vencidos)
             </label>
-            <button type="submit" disabled={processing} className="ar-btn ar-btn-primary">
+            <button type="submit" disabled={processing || sales.length === 0} className="ar-btn ar-btn-primary">
               {processing && <ActionSpinner />}
-              {processing ? 'Procesando...' : 'Cobrar y Emitir Recibo'}
+              {processing ? 'Procesando...' : 'Previsualizar Comprobante y Confirmar'}
             </button>
           </div>
         </form>
       )}
 
-      {/* Cartera Vencida con Moratorios */}
       {overdueList.length > 0 && (
         <div className="ar-card ar-table-scroll" style={{ padding: '20px', borderColor: 'rgba(255, 51, 102, 0.4)' }}>
           <h3 style={{ fontSize: '15px', fontWeight: 800, color: 'var(--accent-rose)', marginBottom: '10px' }}>Cuotas Vencidas con Moratorios Automáticos ({overdueList.length})</h3>
@@ -934,57 +1236,150 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
         </div>
       )}
 
-      {/* Historial de Recibos Emitidos */}
       <div className="ar-card ar-table-scroll" style={{ padding: '20px' }}>
-        <h3 style={{ fontSize: '16px', fontWeight: 800, marginBottom: '10px' }}>Historial de Recibos y Cobros</h3>
-        <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-          <thead>
-            <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
-              <th style={{ padding: '8px' }}>Folio</th>
-              <th style={{ padding: '8px' }}>Cliente / Lote</th>
-              <th style={{ padding: '8px' }}>Concepto</th>
-              <th style={{ padding: '8px' }}>Método</th>
-              <th style={{ padding: '8px' }}>Importe</th>
-              <th style={{ padding: '8px' }}>Saldo Nuevo</th>
-              <th style={{ padding: '8px' }}>Recibo</th>
-            </tr>
-          </thead>
-          <tbody>
-            {payments.map(p => (
-              <tr key={p.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                <td style={{ padding: '8px', fontWeight: 800, color: 'var(--accent-cyan)' }}>{p.folio}</td>
-                <td style={{ padding: '8px' }}>{p.client_name} • {p.lot_label}</td>
-                <td style={{ padding: '8px' }}>{p.concept}</td>
-                <td style={{ padding: '8px' }}>{p.payment_method}</td>
-                <td style={{ padding: '8px', fontWeight: 800, color: 'var(--accent-green)' }}>${formatMXN(p.amount)}</td>
-                <td style={{ padding: '8px' }}>${formatMXN(p.new_balance)}</td>
-                <td style={{ padding: '8px' }}>
-                  <button
-                    onClick={() => onOpenReceipt && onOpenReceipt({
-                      folio: p.folio,
-                      date: new Date(p.payment_date).toLocaleString('es-MX'),
-                      clientName: p.client_name,
-                      lotNumber: p.lot_label,
-                      projectName: 'Residencial Campestre Los Encinos',
-                      amount: p.amount,
-                      moratoryPaid: p.moratory_paid || 0,
-                      method: p.payment_method,
-                      reference: p.bank_reference,
-                      concept: p.concept,
-                      previousBalance: p.previous_balance,
-                      balanceRemaining: p.new_balance,
-                      cashierName: p.cashier_name
-                    })}
-                    className="ar-btn ar-btn-sm ar-btn-outline-cyan"
-                  >
-                    Ver / Imprimir
-                  </button>
-                </td>
+        <h3 style={{ fontSize: '16px', fontWeight: 800, marginBottom: '10px' }}>Historial de Recibos y Cobros ({payments.length})</h3>
+        {payments.length === 0 ? (
+          <div style={{ fontSize: '13px', color: 'var(--text-muted)', padding: '12px 0' }}>
+            Sin pagos registrados todavía.
+          </div>
+        ) : (
+          <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+            <thead>
+              <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+                <th style={{ padding: '8px' }}>Folio</th>
+                <th style={{ padding: '8px' }}>Cliente / Lote</th>
+                <th style={{ padding: '8px' }}>Concepto</th>
+                <th style={{ padding: '8px' }}>Método</th>
+                <th style={{ padding: '8px' }}>Importe</th>
+                <th style={{ padding: '8px' }}>Saldo Nuevo</th>
+                <th style={{ padding: '8px' }}>Recibo</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody>
+              {payments.map(p => (
+                <tr key={p.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                  <td style={{ padding: '8px', fontWeight: 800, color: 'var(--accent-cyan)' }}>{p.folio}</td>
+                  <td style={{ padding: '8px' }}>{p.client_name} • {p.lot_label}</td>
+                  <td style={{ padding: '8px' }}>{p.concept}</td>
+                  <td style={{ padding: '8px' }}>{p.payment_method}</td>
+                  <td style={{ padding: '8px', fontWeight: 800, color: 'var(--accent-green)' }}>${formatMXN(p.amount)}</td>
+                  <td style={{ padding: '8px' }}>${formatMXN(p.new_balance)}</td>
+                  <td style={{ padding: '8px' }}>
+                    <button
+                      onClick={() => onOpenReceipt && onOpenReceipt({
+                        paymentId: p.id,
+                        isReprint: true,
+                        folio: p.folio,
+                        date: new Date(p.payment_date).toLocaleString('es-MX'),
+                        clientName: p.client_name,
+                        lotNumber: p.lot_label,
+                        projectName: p.project_name || companySettings?.name || 'Sin proyecto asignado',
+                        amount: p.amount,
+                        moratoryPaid: p.moratory_paid || 0,
+                        method: p.payment_method,
+                        reference: p.bank_reference,
+                        concept: p.concept,
+                        previousBalance: p.previous_balance,
+                        balanceRemaining: p.new_balance,
+                        cashierName: p.cashier_name
+                      })}
+                      className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+                    >
+                      Ver / Imprimir
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+      {/* Modal Obligatorio de Previsualización Visual del Comprobante antes de Aplicar Pago */}
+      {pendingPaymentPreview && (
+        <div className="no-print" style={{
+          position: 'fixed', inset: 0, zIndex: 2400, backgroundColor: 'rgba(3, 7, 18, 0.85)', backdropFilter: 'blur(8px)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px'
+        }}>
+          <div className="ar-card tabular-nums" style={{
+            width: '100%', maxWidth: '580px', maxHeight: '90dvh', overflowY: 'auto', padding: '24px',
+            borderColor: 'var(--accent-cyan)', display: 'flex', flexDirection: 'column', gap: '16px'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-subtle)', paddingBottom: '12px' }}>
+              <div>
+                <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-cyan)', textTransform: 'uppercase' }}>
+                  Previsualización Previa al Cobro
+                </div>
+                <h3 style={{ margin: '2px 0 0 0', fontSize: '18px', fontWeight: 800 }}>
+                  Verifica el Comprobante antes de Emitir Recibo
+                </h3>
+              </div>
+            </div>
+
+            <div style={{ backgroundColor: '#FFFFFF', color: '#0F172A', padding: '18px', borderRadius: '14px', border: '1px solid #CBD5E1', fontSize: '12.5px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '2px solid #0284C7', paddingBottom: '8px' }}>
+                <div>
+                  <strong style={{ fontSize: '14px', color: '#0284C7' }}>{companySettings?.name || 'AR CONTROL INTELIGENTE'}</strong>
+                  <div style={{ fontSize: '11px', color: '#475569' }}>BORRADOR DE RECIBO DE CAJA</div>
+                </div>
+                <div style={{ textAlign: 'right', fontSize: '11px', color: '#475569' }}>
+                  <div>Venta: <strong>{pendingPaymentPreview.sale.folio}</strong></div>
+                  <div>{new Date().toLocaleDateString('es-MX')}</div>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                <div><span style={{ color: '#64748B', fontSize: '11px' }}>Cliente:</span><br /><strong>{pendingPaymentPreview.sale.client_name}</strong></div>
+                <div><span style={{ color: '#64748B', fontSize: '11px' }}>Lote / Proyecto:</span><br /><strong>{pendingPaymentPreview.sale.lot_label || pendingPaymentPreview.sale.lot_id}</strong></div>
+                <div><span style={{ color: '#64748B', fontSize: '11px' }}>Método / Referencia:</span><br /><strong>{pendingPaymentPreview.paymentMethod}</strong> {pendingPaymentPreview.bankReference ? `(${pendingPaymentPreview.bankReference})` : ''}</div>
+                <div><span style={{ color: '#64748B', fontSize: '11px' }}>Concepto:</span><br /><strong>{pendingPaymentPreview.concept}</strong></div>
+              </div>
+
+              <div style={{ backgroundColor: '#F8FAFC', padding: '12px', borderRadius: '10px', border: '1px solid #E2E8F0', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '8px' }}>
+                <div>
+                  <div style={{ fontSize: '10px', color: '#64748B' }}>SALDO ANTERIOR</div>
+                  <strong>${formatMXN(pendingPaymentPreview.prevBalance)}</strong>
+                </div>
+                <div>
+                  <div style={{ fontSize: '10px', color: '#64748B' }}>ABONO A CAPITAL</div>
+                  <strong style={{ color: '#0284C7' }}>${formatMXN(pendingPaymentPreview.capitalApplied)}</strong>
+                </div>
+                <div>
+                  <div style={{ fontSize: '10px', color: '#64748B' }}>MORATORIO ({pendingPaymentPreview.daysLate}d)</div>
+                  <strong style={{ color: '#D97706' }}>${formatMXN(pendingPaymentPreview.moratoryPaid)}</strong>
+                </div>
+                <div>
+                  <div style={{ fontSize: '10px', color: '#64748B' }}>SALDO RESULTANTE</div>
+                  <strong style={{ color: '#059669' }}>${formatMXN(pendingPaymentPreview.resultingBalance)}</strong>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: '6px', borderTop: '1px dashed #CBD5E1' }}>
+                <span style={{ fontWeight: 700 }}>IMPORTE TOTAL A COBRAR:</span>
+                <span style={{ fontSize: '20px', fontWeight: 900, color: '#059669' }}>${formatMXN(pendingPaymentPreview.numericAmt)} MXN</span>
+              </div>
+
+              {pendingPaymentPreview.evidence?.dataUrl && (
+                <div style={{ marginTop: '6px', padding: '8px', borderRadius: '8px', backgroundColor: '#F1F5F9', border: '1px solid #CBD5E1' }}>
+                  <div style={{ fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '6px' }}>
+                    Comprobante adjunto: {pendingPaymentPreview.evidence.fileName}
+                  </div>
+                  {pendingPaymentPreview.evidence.fileType?.startsWith('image/') && (
+                    <img src={pendingPaymentPreview.evidence.dataUrl} alt="Evidencia" style={{ maxHeight: '140px', maxWidth: '100%', borderRadius: '6px', objectFit: 'contain' }} />
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="ar-toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" disabled={processing} onClick={() => setPendingPaymentPreview(null)} className="ar-btn ar-btn-secondary">
+                Corregir Datos
+              </button>
+              <button type="button" disabled={processing} onClick={handleConfirmPaymentExecution} className="ar-btn ar-btn-success">
+                {processing && <ActionSpinner />}
+                {processing ? 'Aplicando Cobro...' : 'Confirmar Cobro y Emitir Recibo'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

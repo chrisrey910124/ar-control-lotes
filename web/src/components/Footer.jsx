@@ -1,7 +1,8 @@
 import React, { useState, useEffect, memo } from 'react';
+import { ShieldLockIcon, SparklesIcon } from './Icons';
 
 const BRAND_TEXT = 'AR CONTROL';
-const OFFICIAL_LOGO_PATH = '/assets/aistudio/app_logo_action_3fb2cecf.png';
+const OFFICIAL_LOGO_PATH = '/app_logo_action.png';
 
 /**
  * Isolated progressive Typewriter for "AR CONTROL" (~1,800ms write, ~2,000ms pause,
@@ -41,9 +42,9 @@ const TypewriterBrand = memo(function TypewriterBrand() {
         setDisplayed(BRAND_TEXT.slice(0, index));
         if (index >= BRAND_TEXT.length) {
           deleting = true;
-          timerId = setTimeout(tick, 2000); // ~2,000 ms pause at full word
+          timerId = setTimeout(tick, 2000);
         } else {
-          timerId = setTimeout(tick, 180); // 10 chars * 180ms = 1,800 ms
+          timerId = setTimeout(tick, 180);
         }
       } else {
         index -= 1;
@@ -112,30 +113,59 @@ const LiveClock = memo(function LiveClock() {
   );
 });
 
-export const Footer = memo(function Footer({ companySettings, connectionStatus, userRole }) {
+export const Footer = memo(function Footer({ companySettings, connectionStatus, userRole, onOpenDeveloperReport }) {
   const isOnline = connectionStatus?.online !== false;
   const slogan = companySettings?.slogan;
+  const logoSrc = companySettings?.useOfficialLogo === false && companySettings?.logoUrl
+    ? companySettings.logoUrl
+    : OFFICIAL_LOGO_PATH;
+  const canSupport = userRole === 'SUPERADMIN' || userRole === 'ADMINISTRADOR';
 
   return (
     <footer className="ar-pill-footer-wrap no-print" aria-label="Pie institucional AR CONTROL INTELIGENTE">
       <div className="ar-pill-footer">
-        {/* Left: Official Logo (aspect-preserved, 2000ms pulse + 3000ms cyan glow) + Typewriter */}
+        {/* Left: Official Logo + Typewriter */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, position: 'relative', zIndex: 1 }}>
           <span className="ar-pill-logo-frame">
             <img
-              src={OFFICIAL_LOGO_PATH}
+              src={logoSrc}
               alt="AR CONTROL INTELIGENTE"
               className="ar-pill-logo-img"
+              onError={(e) => {
+                if (e.currentTarget.dataset.fallbackDone) return;
+                e.currentTarget.dataset.fallbackDone = '1';
+                e.currentTarget.src = '/ar_control_lotes_logo.png';
+              }}
             />
           </span>
           <TypewriterBrand />
+          <span
+            className="ar-hide-sm"
+            title="Sistema validado con auditoría inmutable y trazabilidad RBAC"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '1px 7px',
+              borderRadius: '999px',
+              backgroundColor: 'rgba(0, 245, 255, 0.12)',
+              border: '1px solid rgba(0, 245, 255, 0.35)',
+              color: '#00F5FF',
+              fontSize: '9.5px',
+              fontWeight: 800,
+              whiteSpace: 'nowrap'
+            }}
+          >
+            <ShieldLockIcon size={10} color="#00F5FF" />
+            Validado
+          </span>
           {slogan && (
             <span
               className="ar-hide-sm"
               style={{
                 fontSize: '10px',
                 color: '#94A3B8',
-                maxWidth: '210px',
+                maxWidth: '170px',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap'
@@ -147,7 +177,7 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
           )}
         </div>
 
-        {/* Center: Official Website in compact cyan */}
+        {/* Center: Official Website + Developer */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', position: 'relative', zIndex: 1 }}>
           <a
             href="https://www.arcontrolinteligente.com"
@@ -164,9 +194,12 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
           >
             www.arcontrolinteligente.com
           </a>
+          <span className="ar-hide-sm" style={{ fontSize: '9.5px', color: '#64748B', fontWeight: 600 }}>
+            · ChrisRey91
+          </span>
         </div>
 
-        {/* Right: Device 24h Live Clock + Compact Sync & Role */}
+        {/* Right: Device 24h Live Clock + Compact Sync & Role + Support */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', position: 'relative', zIndex: 1 }}>
           <LiveClock />
           <span
@@ -192,7 +225,7 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
                 backgroundColor: isOnline ? '#00FF7F' : '#F97316'
               }}
             />
-            {isOnline ? 'Supabase' : 'Local'}
+            {isOnline ? 'Nube' : 'Local'}
           </span>
           {userRole && (
             <span
@@ -206,6 +239,30 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
             >
               {userRole}
             </span>
+          )}
+          {canSupport && onOpenDeveloperReport && (
+            <button
+              type="button"
+              onClick={onOpenDeveloperReport}
+              title="Enviar reporte técnico directo a ChrisRey91"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+                padding: '2px 8px',
+                borderRadius: '999px',
+                border: '1px solid rgba(176, 38, 255, 0.5)',
+                backgroundColor: 'rgba(176, 38, 255, 0.18)',
+                color: '#E9D5FF',
+                fontSize: '9.5px',
+                fontWeight: 800,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              <SparklesIcon size={10} color="#E9D5FF" />
+              Soporte
+            </button>
           )}
         </div>
       </div>

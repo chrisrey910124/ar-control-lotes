@@ -146,20 +146,56 @@ class PdfDocumentBuilder {
     );
   }
 
-  addBanner(title, subtitle, rightTop, rightBottom) {
-    const boxH = 54;
+  drawBrandMark(x, y, size = 28) {
+    // Geometric official AR CONTROL emblem + cyan/purple frame (works in Node & Browser PDFs)
+    this.drawRect(x, y, size, size, [0.96, 0.99, 1.0], [0, 0.85, 0.96], 1.1);
+    this.drawRect(x + 3, y + 3, size - 6, size - 6, [0.04, 0.08, 0.16], [0.69, 0.15, 1.0], 0.7);
+    this.drawText('AR', x + size / 2, y + size * 0.36, { size: Math.max(8, size * 0.34), bold: true, rgb: [0, 0.96, 1], align: 'center' });
+  }
+
+  addBanner(title, subtitle, rightTop, rightBottom, logoJpegDataUrl = null) {
+    const boxH = 58;
     this.ensureSpace(boxH + 12);
     const topY = this.y;
     this.drawRect(this.margin, topY - boxH, this.widthPt - this.margin * 2, boxH, [0.04, 0.07, 0.13], [0, 0.72, 0.85], 1.2);
-    this.drawText(title, this.margin + 12, topY - 21, { size: 13, bold: true, rgb: [0, 0.96, 1] });
-    if (subtitle) {
-      this.drawText(subtitle, this.margin + 12, topY - 37, { size: 8.5, rgb: [0.82, 0.86, 0.92] });
+
+    let textOffsetX = 12;
+    let logoAdded = false;
+    const match = String(logoJpegDataUrl || '').match(/^data:image\/jpe?g;base64,(.+)$/i);
+    if (match) {
+      try {
+        const bytes = decodeBase64Bytes(match[1]);
+        const dims = parseJpegDimensions(bytes);
+        if (dims) {
+          const imgName = `/Im${this.images.length + 1}`;
+          this.images.push({ name: imgName, bytes, width: dims.width, height: dims.height });
+          const drawH = 38;
+          const drawW = Math.min(44, (drawH * dims.width) / Math.max(1, dims.height));
+          const ix = this.margin + 10;
+          const iy = topY - boxH + 10;
+          this.drawRect(ix - 2, iy - 2, drawW + 4, drawH + 4, [1, 1, 1], [0, 0.85, 0.96], 0.8);
+          this.currentOps().push(`q ${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${ix.toFixed(2)} ${iy.toFixed(2)} cm ${imgName} Do Q`);
+          textOffsetX = drawW + 22;
+          logoAdded = true;
+        }
+      } catch { /* fallback to vector emblem */ }
     }
+    if (!logoAdded) {
+      this.drawBrandMark(this.margin + 10, topY - boxH + 13, 32);
+      textOffsetX = 50;
+    }
+
+    this.drawText(title, this.margin + textOffsetX, topY - 21, { size: 12.5, bold: true, rgb: [0, 0.96, 1] });
+    if (subtitle) {
+      this.drawText(subtitle, this.margin + textOffsetX, topY - 36, { size: 8.2, rgb: [0.82, 0.86, 0.92] });
+    }
+    this.drawText('Ecosistema AR CONTROL INTELIGENTE · Dev: ChrisRey91', this.margin + textOffsetX, topY - 48, { size: 7.2, rgb: [0.58, 0.72, 0.85] });
+
     if (rightTop) {
-      this.drawText(rightTop, this.widthPt - this.margin - 12, topY - 21, { size: 10.5, bold: true, rgb: [0, 1, 0.5], align: 'right' });
+      this.drawText(rightTop, this.widthPt - this.margin - 12, topY - 21, { size: 10, bold: true, rgb: [0, 1, 0.5], align: 'right' });
     }
     if (rightBottom) {
-      this.drawText(rightBottom, this.widthPt - this.margin - 12, topY - 37, { size: 8.5, rgb: [0.75, 0.8, 0.88], align: 'right' });
+      this.drawText(rightBottom, this.widthPt - this.margin - 12, topY - 36, { size: 8.2, rgb: [0.75, 0.8, 0.88], align: 'right' });
     }
     this.y = topY - boxH - 14;
   }
@@ -284,12 +320,12 @@ class PdfDocumentBuilder {
   }
 
   toUint8Array() {
-    // Add institutional footer to each page
+    // Add institutional footer + ChrisRey91 developer branding to each page
     const totalPages = this.pages.length;
     this.pages.forEach((ops, idx) => {
       const fy = Math.max(12, this.margin - 18);
       ops.push(
-        `BT /F1 7.5 Tf 0.42 0.48 0.56 rg 1 0 0 1 ${this.margin.toFixed(2)} ${fy.toFixed(2)} Tm ${encodePdfTextLiteral(`AR CONTROL LOTES · www.arcontrolinteligente.com · Pág. ${idx + 1}/${totalPages}`)} Tj ET`
+        `BT /F1 7.4 Tf 0.42 0.48 0.56 rg 1 0 0 1 ${this.margin.toFixed(2)} ${fy.toFixed(2)} Tm ${encodePdfTextLiteral(`AR CONTROL LOTES · AR CONTROL INTELIGENTE · Dev: ChrisRey91 · www.arcontrolinteligente.com · Pág. ${idx + 1}/${totalPages}`)} Tj ET`
       );
     });
 
@@ -447,9 +483,9 @@ export function buildQuotePdf({ lot, calc, clientName, folio = 'COT-PRELIMINAR',
   doc.addHeading('FICHA TÉCNICA Y CONDICIONES COMERCIALES');
   doc.addKeyValues([
     { label: 'Cliente / Prospecto', value: clientName || 'Prospecto General', bold: true },
-    { label: 'Desarrollo', value: lot?.project_name || 'Residencial Campestre Los Encinos' },
+    { label: 'Desarrollo', value: lot?.project_name || companySettings?.name || 'Sin proyecto asignado' },
     { label: 'Ubicación', value: `${lot?.block || 'MZA'} · Lote ${lot?.lot_number || ''}`, bold: true },
-    { label: 'Superficie', value: `${lot?.area || lot?.area_m2 || 200} m²` },
+    { label: 'Superficie', value: `${lot?.area || lot?.area_m2 || 0} m²` },
     { label: 'Precio Final', value: `$${formatMXN(calc.finalPrice)} MXN`, bold: true },
     { label: `Enganche (${calc.downPaymentPercent}%)`, value: `$${formatMXN(calc.downPaymentAmount)} MXN` },
     { label: 'Saldo a Financiar', value: `$${formatMXN(calc.financedBalance)} MXN` },
@@ -595,6 +631,78 @@ export function buildExecutiveReportPdf({ report, companySettings = {}, notes = 
 
   doc.addNotesBox(notes);
   doc.addSignatureStamp(signature);
+  return doc.toBlob();
+}
+
+export function buildCommissionReceiptPdf({ commission, companySettings = {}, notes = '', signature = null }) {
+  const doc = new PdfDocumentBuilder();
+  const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
+  doc.addBanner(
+    brandName,
+    `Comprobante de Comisión de Asesor · RFC: ${companySettings?.rfc || 'ACI261019HDR'}`,
+    commission.folio || `COM-${commission.id}`,
+    new Date().toLocaleDateString('es-MX')
+  );
+  doc.addHeading('RECIBO DE COMISIÓN COMERCIAL');
+  doc.addKeyValues([
+    { label: 'Asesor Beneficiario', value: commission.advisor_name, bold: true },
+    { label: 'Folio de Venta', value: commission.sale_id, bold: true },
+    { label: 'Lote / Manzana', value: commission.lot_label },
+    { label: 'Desarrollo', value: commission.project_name || brandName },
+    { label: 'Estatus', value: commission.status, bold: true },
+    { label: 'Tasa Aplicada', value: `${commission.rate_pct}%` }
+  ], 2);
+
+  doc.addHeading('CÁLCULO Y LIQUIDACIÓN');
+  doc.addTable(
+    ['Concepto', 'Base Venta MXN', 'Tasa %', 'Comisión MXN'],
+    [[
+      `Comisión por Venta ${commission.sale_id}`,
+      `$${formatMXN(commission.base_amount)}`,
+      `${commission.rate_pct}%`,
+      `$${formatMXN(commission.commission_amount)}`
+    ]],
+    [0.38, 0.24, 0.14, 0.24]
+  );
+  doc.addNotesBox(notes);
+  doc.addSignatureStamp(signature);
+  return doc.toBlob();
+}
+
+export function buildUsageAnalyticsPdf({ user, logs = [], moduleBreakdown = [], companySettings = {}, filters = {} }) {
+  const doc = new PdfDocumentBuilder();
+  const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
+  doc.addBanner(
+    brandName,
+    `Extracción de Uso y Actividad del Sistema · Usuario: ${user?.name || 'Sistema'} (${user?.role || ''})`,
+    `${logs.length} EVENTOS`,
+    new Date().toLocaleDateString('es-MX')
+  );
+  doc.addHeading('RESUMEN POR MÓDULO Y FUNCIÓN');
+  if (moduleBreakdown.length > 0) {
+    doc.addTable(
+      ['Módulo', 'Eventos', 'Último Movimiento'],
+      moduleBreakdown.map(m => [m.module, String(m.count), m.lastAt || '—']),
+      [0.48, 0.16, 0.36]
+    );
+  } else {
+    doc.addParagraph('Sin eventos de actividad registrados con los filtros seleccionados.', { size: 9 });
+  }
+
+  doc.addHeading('BITÁCORA AUDITADA DETALLADA');
+  if (logs.length > 0) {
+    doc.addTable(
+      ['Fecha/Hora', 'Usuario', 'Módulo', 'Acción', 'Dispositivo'],
+      logs.slice(0, 80).map(l => [
+        l.timestamp || '—',
+        l.user || '—',
+        l.module || '—',
+        l.action || '—',
+        `${l.device_name || l.ip || 'Web'} [${l.device_mac_or_id || 'ID'}]`
+      ]),
+      [0.18, 0.22, 0.18, 0.20, 0.22]
+    );
+  }
   return doc.toBlob();
 }
 

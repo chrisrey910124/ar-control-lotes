@@ -1,0 +1,26 @@
+{
+  "name": "AR CONTROL LOTES",
+  "short_name": "AR Lotes",
+  "description": "AR CONTROL INTELIGENTE — ERP Inmobiliario Multi-Proyecto",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#030712",
+  "background_color": "#030712",
+  "lang": "es-MX",
+  "icons": [
+    {
+      "src": "/app_logo_action.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/ar_control_lotes_logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

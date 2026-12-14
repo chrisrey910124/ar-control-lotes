@@ -2,9 +2,12 @@ package com.example.domain.docs
 
 import android.content.Context
 import android.content.Intent
+import com.example.data.model.AdvisorCommission
 import com.example.data.model.Client
 import com.example.data.model.FinancingPlanResult
 import com.example.data.model.Lot
+import com.example.data.model.Payment
+import com.example.data.model.Project
 import com.example.data.model.Quote
 import com.example.data.model.Reservation
 import java.text.NumberFormat
@@ -18,33 +21,63 @@ object DocumentGenerator {
     private val dateFormat = SimpleDateFormat("dd 'de' MMMM 'de' yyyy", Locale.forLanguageTag("es-MX"))
 
     /**
-     * Generates a formal Purchase-Sale Promise Agreement (Contrato de Promesa de Compraventa).
+     * Generates a formal Purchase-Sale Promise Agreement using real project/company settings
+     * and optional per-project custom template (zero fictitious defaults).
      */
     fun generatePurchaseAgreement(
         lot: Lot,
         client: Client,
         reservation: Reservation?,
         quote: Quote?,
-        advisorName: String = "ChrisRey91"
+        advisorName: String = "",
+        project: Project? = null,
+        companyName: String = "AR CONTROL INTELIGENTE",
+        companyCity: String = "Monterrey, Nuevo León",
+        customTemplate: String? = null
     ): String {
         val today = dateFormat.format(Date())
         val priceFormatted = currencyFormat.format(lot.listPrice)
-        val depositFormatted = if (reservation != null) currencyFormat.format(reservation.depositAmount) else "$10,000.00 MXN"
+        val depositFormatted = if (reservation != null) currencyFormat.format(reservation.depositAmount) else "$0.00 MXN"
         val term = quote?.termMonths ?: 36
         val monthly = if (quote != null) currencyFormat.format(quote.monthlyPayment) else currencyFormat.format(lot.listPrice / term)
+        val projectTitle = project?.name?.ifBlank { "Desarrollo Inmobiliario" } ?: "Desarrollo Inmobiliario"
+        val projectLocation = project?.location?.ifBlank { "Ubicación registrada en proyecto" } ?: "Ubicación registrada en proyecto"
+        val cleanAdvisor = advisorName.ifBlank { "Asesor Comercial" }
+        val cleanCompany = companyName.ifBlank { "AR CONTROL INTELIGENTE" }
+
+        if (!customTemplate.isNullOrBlank()) {
+            return customTemplate
+                .replace("{{FECHA}}", today)
+                .replace("{{EMPRESA}}", cleanCompany)
+                .replace("{{CIUDAD}}", companyCity)
+                .replace("{{PROYECTO}}", projectTitle)
+                .replace("{{UBICACION}}", projectLocation)
+                .replace("{{ASESOR}}", cleanAdvisor)
+                .replace("{{CLIENTE}}", client.fullName)
+                .replace("{{RFC}}", client.identificationNumber.ifBlank { "Sin especificar" })
+                .replace("{{DOMICILIO}}", client.address.ifBlank { "Sin especificar" })
+                .replace("{{TELEFONO}}", client.phone.ifBlank { "Sin especificar" })
+                .replace("{{MANZANA}}", lot.blockNumber)
+                .replace("{{LOTE}}", lot.lotNumber)
+                .replace("{{SUPERFICIE}}", "${lot.areaM2}")
+                .replace("{{PRECIO}}", priceFormatted)
+                .replace("{{ANTICIPO}}", depositFormatted)
+                .replace("{{PLAZO}}", "$term")
+                .replace("{{MENSUALIDAD}}", monthly)
+        }
 
         return """
 ================================================================================
 CONTRATO DE PROMESA DE COMPRAVENTA DE BIEN INMUEBLE
-ECOSISTEMA AR CONTROL INTELIGENTE — AR CONTROL LOTES
+$cleanCompany — AR CONTROL LOTES
 FOLIO DOCUMENTO: DOC-${System.currentTimeMillis().toString().takeLast(6)}
 ================================================================================
 
-En la ciudad de Monterrey, Nuevo León, a $today, celebran el presente CONTRATO DE PROMESA DE COMPRAVENTA:
+En la ciudad de $companyCity, a $today, celebran el presente CONTRATO DE PROMESA DE COMPRAVENTA:
 
-DE UNA PARTE: "LA PROMITENTE VENDEDORA", representada en este acto dentro del desarrollo "Residencial Campestre Los Encinos", a través de su Asesor Comercial Asignado: $advisorName.
+DE UNA PARTE: "LA PROMITENTE VENDEDORA", representada para el desarrollo "$projectTitle", a través de su Asesor Comercial Asignado: $cleanAdvisor.
 
-DE OTRA PARTE: "EL PROMITENTE COMPRADOR", el(la) C. ${client.fullName}, con Identificación Oficial/RFC: ${client.identificationNumber.ifBlank { "N/A" }}, con domicilio para oír y recibir notificaciones en: ${client.address.ifBlank { "Domicilio conocido" }}, Teléfono: ${client.phone}.
+DE OTRA PARTE: "EL PROMITENTE COMPRADOR", el(la) C. ${client.fullName}, con Identificación Oficial/RFC: ${client.identificationNumber.ifBlank { "Sin especificar" }}, con domicilio para oír y recibir notificaciones en: ${client.address.ifBlank { "Sin especificar" }}, Teléfono: ${client.phone.ifBlank { "Sin especificar" }}.
 
 Ambas partes se reconocen recíprocamente la capacidad legal para obligarse al tenor de las siguientes:
 
@@ -52,8 +85,8 @@ Ambas partes se reconocen recíprocamente la capacidad legal para obligarse al t
 DECLARACIONES Y OBJETO
 --------------------------------------------------------------------------------
 PRIMERA. OBJETO: LA PROMITENTE VENDEDORA promete vender a EL PROMITENTE COMPRADOR, y este promete adquirir, el lote de terreno identificado como:
-   • Desarrollo: Residencial Campestre Los Encinos
-   • Ubicación: Valle Real, Carretera Nacional Km 14.5
+   • Desarrollo: $projectTitle
+   • Ubicación: $projectLocation
    • Manzana: ${lot.blockNumber}
    • Lote: ${lot.lotNumber}
    • Superficie Total: ${lot.areaM2} m² (Metros Cuadrados)
@@ -70,21 +103,21 @@ SEGUNDA. PRECIO PACTADO: El precio total acordado por las partes para la present
    $priceFormatted M.N. (Moneda Nacional).
 
 TERCERA. FORMA DE PAGO Y APARTADO:
-   1. A la firma de la presente promesa, EL PROMITENTE COMPRADOR entrega como depósito de apartado y garantía formal la cantidad de: $depositFormatted M.N., acreditado mediante Recibo Folio: ${reservation?.receiptFolio ?: "REC-ANTICIPO-01"}.
-   2. El saldo restante se cubrirá en $term mensualidades fijas y consecutivas por la cantidad de $monthly M.N. cada una, con vencimiento los días 15 de cada mes natural.
+   1. A la firma de la presente promesa, EL PROMITENTE COMPRADOR acredita como depósito de apartado/enganche la cantidad de: $depositFormatted M.N., Folio: ${reservation?.receiptFolio ?: "SIN APARTADO PREVIO"}.
+   2. El saldo restante se cubrirá en $term exhibiciones de $monthly M.N. cada una conforme al calendario de amortización pactado.
 
-CUARTA. ESCRITURACIÓN Y ENTREGA: La entrega física y jurídica del inmueble, así como la protocolización de la escritura definitiva ante Notario Público, se llevará a cabo una vez liquidado el 100% del precio de compraventa pactado o formalizado el crédito correspondiente.
+CUARTA. ESCRITURACIÓN Y ENTREGA: La entrega física y jurídica del inmueble, así como la protocolización de la escritura definitiva ante Notario Público, se llevará a cabo una vez liquidado el 100% del precio de compraventa pactado.
 
-QUINTA. PENALIZACIÓN CONVENCIONAL: En caso de rescisión voluntaria por parte de EL PROMITENTE COMPRADOR, se aplicará una penalización convencional equivalente al importe del depósito de apartado, reintegrándose el excedente de conformidad con las políticas de la empresa.
+QUINTA. PENALIZACIÓN CONVENCIONAL: En caso de rescisión voluntaria por parte de EL PROMITENTE COMPRADOR, se aplicarán las condiciones estipuladas en las políticas del proyecto.
 
-SEXTA. JURISDICCIÓN: Para la interpretación y cumplimiento de este contrato, las partes se someten expresamente a las leyes y tribunales competentes de la ciudad de Monterrey, Nuevo León.
+SEXTA. JURISDICCIÓN: Para la interpretación y cumplimiento de este contrato, las partes se someten expresamente a las leyes y tribunales competentes de $companyCity.
 
 Leído que fue el presente instrumento y enteradas las partes de su alcance legal, se firma en dos tantos originales.
 
 _____________________________               _____________________________
 "LA PROMITENTE VENDEDORA"                   "EL PROMITENTE COMPRADOR"
-AR CONTROL INTELIGENTE                      ${client.fullName}
-Asesor: $advisorName                        RFC: ${client.identificationNumber.ifBlank { "RFC PENDIENTE" }}
+$cleanCompany                               ${client.fullName}
+Asesor: $cleanAdvisor                       RFC: ${client.identificationNumber.ifBlank { "RFC PENDIENTE" }}
 
 ================================================================================
 Sistema Oficial: AR CONTROL LOTES (www.arcontrolinteligente.com)
@@ -93,52 +126,103 @@ Sistema Oficial: AR CONTROL LOTES (www.arcontrolinteligente.com)
     }
 
     /**
-     * Generates an Executive Commercial Quote Summary (Carátula de Cotización).
+     * Generates an Executive Commercial Quote Summary (Carátula de Cotización) with real project data.
      */
     fun generateCommercialSummary(
         lot: Lot,
         clientName: String,
         clientPhone: String,
         result: FinancingPlanResult,
-        advisorName: String = "ChrisRey91"
+        advisorName: String = "",
+        project: Project? = null
     ): String {
         val today = dateFormat.format(Date())
+        val projectTitle = project?.name?.ifBlank { "Desarrollo Inmobiliario" } ?: "Desarrollo Inmobiliario"
+        val cleanAdvisor = advisorName.ifBlank { "Asesor Comercial" }
         return """
 ================================================================================
 CARÁTULA COMERCIAL — RESUMEN DE COTIZACIÓN
 AR CONTROL LOTES • ECOSISTEMA AR CONTROL INTELIGENTE
 ================================================================================
 Fecha de Emisión: $today
-Asesor Certificado: $advisorName (www.arcontrolinteligente.com)
+Asesor Certificado: $cleanAdvisor (www.arcontrolinteligente.com)
 
 DATOS DEL PROSPECTO / CLIENTE:
    • Nombre: ${clientName.ifBlank { "Cliente Prospecto" }}
    • Teléfono: ${clientPhone.ifBlank { "Sin registrar" }}
 
 DATOS DEL LOTE SELECCIONADO:
-   • Desarrollo: Residencial Campestre Los Encinos
+   • Desarrollo: $projectTitle
    • Lote: ${lot.blockNumber} ${lot.lotNumber}
    • Superficie: ${lot.areaM2} m²
    • Precio por m²: ${currencyFormat.format(lot.pricePerM2)}
-   • Características: ${lot.features.ifBlank { "Lote regular con servicios completos" }}
+   • Características: ${lot.features.ifBlank { "Conforme a inventario oficial" }}
 
 CONDICIONES FINANCIERAS:
    • Precio de Lista: ${currencyFormat.format(result.totalPrice)}
    • Opción de Pago de Contado (-10%): ${currencyFormat.format(result.cashDiscountedPrice)}
    • Enganche (${result.downPaymentPercentage.toInt()}%): ${currencyFormat.format(result.downPaymentAmount)}
    • Saldo a Financiar: ${currencyFormat.format(result.financedBalance)}
-   • Plazo de Financiamiento: ${result.termMonths} Meses
+   • Plazo de Financiamiento: ${result.termMonths} exhibiciones (${result.frequency.displayName})
    • Tasa Anual Ordinaria: ${result.annualInterestRate}%
-   • Mensualidad Fija: ${currencyFormat.format(result.fixedMonthlyPayment)} / mes
+   • Cuota Fija: ${currencyFormat.format(result.fixedMonthlyPayment)}
    • Total de Interés Proyectado: ${currencyFormat.format(result.totalInterest)}
 
-AMENIDADES INCLUIDAS:
-   ✓ Acceso controlado 24/7 y barda perimetral electrificada
-   ✓ Lago artificial de pesca deportiva y Casa Club con alberca
-   ✓ Parques centrales, canchas deportivas y andadores ecológicos
-   ✓ Servicios subterráneos a pie de lote (Agua, Drenaje, Electricidad, Fibra Óptica)
-
 * Vigencia de la presente cotización: 15 días naturales a partir de su emisión.
+================================================================================
+""".trimIndent()
+    }
+
+    fun generatePaymentReceiptText(
+        payment: Payment,
+        clientName: String,
+        lotLabel: String,
+        projectName: String,
+        cashierName: String
+    ): String {
+        val dateStr = dateFormat.format(Date(payment.paymentDate ?: payment.dueDate))
+        return """
+================================================================================
+RECIBO OFICIAL DE COBRANZA — AR CONTROL LOTES
+================================================================================
+Folio Inmutable: ${payment.receiptFolio}
+Fecha: $dateStr
+Proyecto: ${projectName.ifBlank { "Proyecto Activo" }}
+Cliente: ${clientName.ifBlank { "Cliente Registrado" }}
+Lote: ${lotLabel.ifBlank { "Lote #${payment.lotId}" }}
+Concepto: ${payment.paymentConcept}
+Método de Pago: ${payment.paymentMethod}
+Referencia: ${payment.transactionReference.ifBlank { "N/A" }}
+Capital: ${currencyFormat.format(payment.principalAmount)}
+Interés: ${currencyFormat.format(payment.interestAmount)}
+Importe Pagado: ${currencyFormat.format(payment.amountPaid)}
+Cajero / Emisor: ${cashierName.ifBlank { "Caja Autorizada" }}
+Observaciones: ${payment.notes.ifBlank { "Sin observaciones" }}
+================================================================================
+""".trimIndent()
+    }
+
+    fun generateCommissionReceiptText(
+        commission: AdvisorCommission,
+        projectName: String,
+        issuerName: String
+    ): String {
+        val dateStr = dateFormat.format(Date(commission.paidDate ?: commission.generatedDate))
+        return """
+================================================================================
+COMPROBANTE DE LIQUIDACIÓN DE COMISIÓN — AR CONTROL LOTES
+================================================================================
+Folio de Comisión: ${commission.commissionFolio}
+Fecha: $dateStr
+Proyecto: ${projectName.ifBlank { "Proyecto Activo" }}
+Asesor Beneficiario: ${commission.advisorName}
+Concepto: ${commission.concept} — ${commission.lotDescription}
+Cliente Operación: ${commission.clientName}
+Base Comisionable: ${currencyFormat.format(commission.baseAmount)}
+Porcentaje: ${commission.commissionPercentage}%
+Comisión Neta: ${currencyFormat.format(commission.commissionEarned)}
+Estatus: ${commission.status}
+Autorizó / Emitió: ${issuerName.ifBlank { "Administración" }}
 ================================================================================
 """.trimIndent()
     }

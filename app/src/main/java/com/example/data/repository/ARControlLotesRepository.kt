@@ -85,7 +85,7 @@ class ARControlLotesRepository(
         lotId: Long,
         clientId: Long,
         depositAmount: Double,
-        advisorName: String = "ChrisRey91",
+        advisorName: String = "",
         paymentMethod: String = "TRANSFERENCIA",
         reference: String = "",
         notes: String = "",
@@ -265,7 +265,7 @@ class ARControlLotesRepository(
         termCount: Int = 36,
         annualInterestRate: Double = 6.0,
         frequency: PaymentFrequency = PaymentFrequency.MENSUAL,
-        advisorName: String = "ChrisRey91",
+        advisorName: String = "",
         hasCreatePermission: Boolean = true,
         hasAuthorizePermission: Boolean = false
     ): Result<FinancingPlanResult> = withContext(Dispatchers.IO) {
@@ -408,7 +408,7 @@ class ARControlLotesRepository(
         concept: String = "MENSUALIDAD", // MENSUALIDAD, ABONO_CAPITAL, ENGANCHE
         paymentMethod: String = "TRANSFERENCIA",
         reference: String = "",
-        advisorName: String = "ChrisRey91",
+        advisorName: String = "",
         notes: String = "",
         hasCreatePermission: Boolean = true
     ): Result<Payment> = withContext(Dispatchers.IO) {
@@ -648,299 +648,90 @@ class ARControlLotesRepository(
         }
     }
 
-    suspend fun seedInitialDataIfNeeded() = withContext(Dispatchers.IO) {
-        if (projectDao.getProjectCount() > 0) return@withContext
-
+    suspend fun createProjectWithStage(
+        name: String,
+        code: String,
+        description: String,
+        location: String,
+        stageName: String = "Etapa 1"
+    ): Pair<Long, Long> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-
-        // 1. Project
         val projectId = projectDao.insertProject(
             Project(
-                name = "Residencial Campestre Los Encinos",
-                code = "RCL-01",
-                description = "Desarrollo residencial campestre con amenidades premium, lago artificial y acceso controlado.",
-                location = "Valle Real, Carretera Nacional Km 14.5",
-                totalStages = 2,
-                totalLots = 24,
-                syncStatus = SyncStatus.SYNCED,
+                name = name.trim(),
+                code = code.trim().uppercase(),
+                description = description.trim(),
+                location = location.trim(),
+                totalStages = 1,
+                totalLots = 0,
+                syncStatus = SyncStatus.PENDING_INSERT,
                 lastUpdatedAt = now
             )
         )
-
-        // 2. Stages
-        val stage1Id = stageDao.insertStage(
+        val stageId = stageDao.insertStage(
             Stage(
                 projectId = projectId,
                 stageNumber = 1,
-                name = "Etapa 1 - El Roble",
-                totalLots = 16,
+                name = stageName.trim().ifBlank { "Etapa 1" },
+                totalLots = 0,
                 isReleased = true
             )
         )
+        projectId to stageId
+    }
 
-        val stage2Id = stageDao.insertStage(
-            Stage(
+    suspend fun bulkImportLots(
+        projectId: Long,
+        lotsToInsert: List<Lot>
+    ): Int = withContext(Dispatchers.IO) {
+        if (lotsToInsert.isEmpty()) return@withContext 0
+        val now = System.currentTimeMillis()
+        val normalized = lotsToInsert.map { lot ->
+            lot.copy(
                 projectId = projectId,
-                stageNumber = 2,
-                name = "Etapa 2 - Los Cedros",
-                totalLots = 8,
-                isReleased = true
+                syncStatus = SyncStatus.PENDING_INSERT,
+                lastUpdatedAt = now
             )
-        )
-
-        // 3. Lots with absolute Canvas Layout Coordinates (all 6 official statuses)
-        val sampleLots = mutableListOf<Lot>()
-        val mzaAStatuses = listOf(
-            LotStatus.AVAILABLE, LotStatus.AVAILABLE, LotStatus.RESERVED, LotStatus.PRE_RESERVED,
-            LotStatus.SOLD, LotStatus.AVAILABLE, LotStatus.IN_PROCESS, LotStatus.BLOCKED
-        )
-        val lotWidth = 100f
-        val lotHeight = 130f
-        val lotSpacing = 8f
-
-        for (i in 1..8) {
-            val area = 200.0 + (i * 10.0)
-            val priceM2 = 2800.0
-            val listPrice = FinancingEngine.roundToTwoDecimals(area * priceM2)
-            val cashPrice = FinancingEngine.roundToTwoDecimals(listPrice * 0.90)
-            val posX = 80f + ((i - 1) * (lotWidth + lotSpacing))
-            val posY = 100f
-
-            sampleLots.add(
-                Lot(
-                    projectId = projectId,
-                    stageId = stage1Id,
-                    blockNumber = "MZA-A",
-                    lotNumber = String.format("L-%02d", i),
-                    areaM2 = area,
-                    pricePerM2 = priceM2,
-                    listPrice = listPrice,
-                    cashPrice = cashPrice,
-                    minDownPaymentPercentage = 10.0,
-                    status = mzaAStatuses[i - 1],
-                    northBoundary = "10.00 m con Calle Roble Norte",
-                    southBoundary = "10.00 m con Andador Peatonal",
-                    eastBoundary = "${area / 10.0} m con Lote ${i + 1}",
-                    westBoundary = "${area / 10.0} m con Lote ${i - 1}",
-                    features = if (i == 1 || i == 8) "Lote en Esquina con Doble Frente" else "Lote Regular Frente a Camellón Verde",
-                    gridRow = 0,
-                    gridCol = i - 1,
-                    canvasX = posX,
-                    canvasY = posY,
-                    canvasWidth = lotWidth,
-                    canvasHeight = lotHeight,
-                    syncStatus = SyncStatus.SYNCED,
-                    lastUpdatedAt = now
+        }
+        lotDao.insertLots(normalized)
+        val existingProject = projectDao.getProjectByIdDirect(projectId)
+        if (existingProject != null) {
+            projectDao.updateProject(
+                existingProject.copy(
+                    totalLots = existingProject.totalLots + normalized.size,
+                    lastUpdatedAt = now,
+                    syncStatus = SyncStatus.PENDING_UPDATE
                 )
             )
         }
+        normalized.size
+    }
 
-        val mzaBStatuses = listOf(
-            LotStatus.SOLD, LotStatus.AVAILABLE, LotStatus.AVAILABLE, LotStatus.RESERVED,
-            LotStatus.AVAILABLE, LotStatus.SOLD, LotStatus.AVAILABLE, LotStatus.AVAILABLE
-        )
-        for (i in 1..8) {
-            val area = 180.0 + (i * 15.0)
-            val priceM2 = 2950.0
-            val listPrice = FinancingEngine.roundToTwoDecimals(area * priceM2)
-            val cashPrice = FinancingEngine.roundToTwoDecimals(listPrice * 0.90)
-            val posX = 80f + ((i - 1) * (lotWidth + lotSpacing))
-            val posY = 290f
+    suspend fun updateProject(project: Project) = withContext(Dispatchers.IO) {
+        projectDao.updateProject(project.copy(lastUpdatedAt = System.currentTimeMillis(), syncStatus = SyncStatus.PENDING_UPDATE))
+    }
 
-            sampleLots.add(
-                Lot(
-                    projectId = projectId,
-                    stageId = stage1Id,
-                    blockNumber = "MZA-B",
-                    lotNumber = String.format("L-%02d", i),
-                    areaM2 = area,
-                    pricePerM2 = priceM2,
-                    listPrice = listPrice,
-                    cashPrice = cashPrice,
-                    minDownPaymentPercentage = 10.0,
-                    status = mzaBStatuses[i - 1],
-                    northBoundary = "11.00 m con Avenida Los Encinos",
-                    southBoundary = "11.00 m con Parque Central y Lago",
-                    eastBoundary = "${area / 11.0} m con Lote ${i + 1}",
-                    westBoundary = "${area / 11.0} m con Lote ${i - 1}",
-                    features = if (i == 4) "Vista Panorámica a la Cañada" else "Excelente Orientación Solar",
-                    gridRow = 1,
-                    gridCol = i - 1,
-                    canvasX = posX,
-                    canvasY = posY,
-                    canvasWidth = lotWidth,
-                    canvasHeight = lotHeight,
-                    syncStatus = SyncStatus.SYNCED,
-                    lastUpdatedAt = now
-                )
-            )
-        }
+    suspend fun deleteProject(project: Project) = withContext(Dispatchers.IO) {
+        projectDao.deleteProject(project)
+    }
 
-        val mzaCStatuses = listOf(
-            LotStatus.AVAILABLE, LotStatus.RESERVED, LotStatus.AVAILABLE, LotStatus.AVAILABLE,
-            LotStatus.SOLD, LotStatus.AVAILABLE, LotStatus.BLOCKED, LotStatus.RESERVED
-        )
-        for (i in 1..8) {
-            val area = 250.0 + (i * 10.0)
-            val priceM2 = 3200.0
-            val listPrice = FinancingEngine.roundToTwoDecimals(area * priceM2)
-            val cashPrice = FinancingEngine.roundToTwoDecimals(listPrice * 0.90)
-            val posX = 80f + ((i - 1) * (lotWidth + lotSpacing))
-            val posY = 520f
-
-            sampleLots.add(
-                Lot(
-                    projectId = projectId,
-                    stageId = stage2Id,
-                    blockNumber = "MZA-C",
-                    lotNumber = String.format("L-%02d", i),
-                    areaM2 = area,
-                    pricePerM2 = priceM2,
-                    listPrice = listPrice,
-                    cashPrice = cashPrice,
-                    minDownPaymentPercentage = 15.0,
-                    status = mzaCStatuses[i - 1],
-                    northBoundary = "12.00 m con Parque Central y Casa Club",
-                    southBoundary = "12.00 m con Boulevard Principal",
-                    eastBoundary = "${area / 12.0} m con Lote ${i + 1}",
-                    westBoundary = "${area / 12.0} m con Lote ${i - 1}",
-                    features = "Frente a Parque Central y Casa Club",
-                    gridRow = 2,
-                    gridCol = i - 1,
-                    canvasX = posX,
-                    canvasY = posY,
-                    canvasWidth = lotWidth,
-                    canvasHeight = lotHeight,
-                    syncStatus = SyncStatus.SYNCED,
-                    lastUpdatedAt = now
-                )
-            )
-        }
-
-        lotDao.insertLots(sampleLots)
-
-        // 4. Clients / Prospects
-        val client1Id = clientDao.insertClient(
-            Client(
-                fullName = "Ing. Fernando Morales Rivera",
-                phone = "81 8392 4410",
-                email = "fernando.morales@correo.com",
-                identificationNumber = "MORF801124HNL",
-                address = "Av. Bosques del Valle 402, San Pedro Garza García",
-                notes = "Interesado en lote MZA-A L-03. Busca plan a 36 meses.",
-                status = "CLIENTE_ACTIVO",
-                assignedAdvisor = "ChrisRey91",
-                syncStatus = SyncStatus.SYNCED,
-                lastUpdatedAt = now
+    suspend fun reassignClientAdvisor(clientId: Long, newAdvisor: String): Boolean = withContext(Dispatchers.IO) {
+        val client = clientDao.getClientByIdDirect(clientId) ?: return@withContext false
+        clientDao.updateClient(
+            client.copy(
+                assignedAdvisor = newAdvisor.trim(),
+                lastUpdatedAt = System.currentTimeMillis(),
+                syncStatus = SyncStatus.PENDING_UPDATE
             )
         )
+        true
+    }
 
-        val client2Id = clientDao.insertClient(
-            Client(
-                fullName = "Dra. Sofía Alarcón Treviño",
-                phone = "81 1204 8839",
-                email = "sofia.alarcon@clinica.mx",
-                identificationNumber = "AATS860514MDF",
-                address = "Calle Mirador 1820, Col. Obispado, Monterrey",
-                notes = "Compradora de contado lote MZA-B L-01. Escrituración en proceso.",
-                status = "CLIENTE_ACTIVO",
-                assignedAdvisor = "ChrisRey91",
-                syncStatus = SyncStatus.SYNCED,
-                lastUpdatedAt = now
-            )
-        )
-
-        // 5. Initial Active Reservation for MZA-A L-03
-        val lotMzaA03 = sampleLots.firstOrNull { it.blockNumber == "MZA-A" && it.lotNumber == "L-03" }
-        if (lotMzaA03 != null) {
-            reservationDao.insertReservation(
-                Reservation(
-                    reservationFolio = "RES-2026-001",
-                    lotId = 3L,
-                    lotDescription = "${lotMzaA03.blockNumber} ${lotMzaA03.lotNumber} (${lotMzaA03.areaM2} m²)",
-                    clientId = client1Id,
-                    clientName = "Ing. Fernando Morales Rivera",
-                    clientPhone = "81 8392 4410",
-                    advisorName = "ChrisRey91",
-                    depositAmount = 25000.0,
-                    minRequiredDeposit = 10000.0,
-                    paymentMethod = "TRANSFERENCIA",
-                    transactionReference = "SPEI-BANORTE-881293",
-                    reservationDate = now - (2L * 24 * 60 * 60 * 1000),
-                    expirationDate = now + (13L * 24 * 60 * 60 * 1000),
-                    status = "ACTIVA",
-                    receiptFolio = "REC-2026-001",
-                    notes = "Apartado formal con 15 días de vigencia para firma de contrato",
-                    syncStatus = SyncStatus.SYNCED,
-                    lastUpdatedAt = now
-                )
-            )
-
-            advisorCommissionDao.insertCommission(
-                AdvisorCommission(
-                    commissionFolio = "COM-2026-001",
-                    advisorName = "ChrisRey91",
-                    lotId = 3L,
-                    lotDescription = "${lotMzaA03.blockNumber} ${lotMzaA03.lotNumber}",
-                    clientId = client1Id,
-                    clientName = "Ing. Fernando Morales Rivera",
-                    concept = "APARTADO",
-                    baseAmount = 25000.0,
-                    commissionPercentage = 3.0,
-                    commissionEarned = 750.0,
-                    status = "LIQUIDADA",
-                    generatedDate = now - (2L * 24 * 60 * 60 * 1000),
-                    paidDate = now - (1L * 24 * 60 * 60 * 1000),
-                    notes = "Comisión pagada en quincena",
-                    syncStatus = SyncStatus.SYNCED,
-                    lastUpdatedAt = now
-                )
-            )
-        }
-
-        // 6. Initial Payment Records
-        paymentDao.insertPayment(
-            Payment(
-                receiptFolio = "REC-2026-001",
-                lotId = 3L,
-                clientId = client1Id,
-                installmentNumber = 0,
-                paymentConcept = "APARTADO",
-                dueDate = now - (2L * 24 * 60 * 60 * 1000),
-                paymentDate = now - (2L * 24 * 60 * 60 * 1000),
-                amountDue = 25000.0,
-                amountPaid = 25000.0,
-                principalAmount = 25000.0,
-                interestAmount = 0.0,
-                status = "PAGADO",
-                paymentMethod = "TRANSFERENCIA",
-                transactionReference = "SPEI-BANORTE-881293",
-                notes = "Depósito de Apartado Lote MZA-A L-03",
-                syncStatus = SyncStatus.SYNCED,
-                lastUpdatedAt = now
-            )
-        )
-
-        paymentDao.insertPayment(
-            Payment(
-                receiptFolio = "REC-2026-002",
-                lotId = 9L,
-                clientId = client2Id,
-                installmentNumber = 0,
-                paymentConcept = "LIQUIDACION_CONTADO",
-                dueDate = now - (5L * 24 * 60 * 60 * 1000),
-                paymentDate = now - (4L * 24 * 60 * 60 * 1000),
-                amountDue = 517050.0,
-                amountPaid = 517050.0,
-                principalAmount = 517050.0,
-                interestAmount = 0.0,
-                status = "PAGADO",
-                paymentMethod = "TRANSFERENCIA",
-                transactionReference = "SPEI-BBVA-994821",
-                notes = "Pago de Contado con 10% Descuento Aplicado",
-                syncStatus = SyncStatus.SYNCED,
-                lastUpdatedAt = now
-            )
-        )
+    /**
+     * Cero datos ficticios: el sistema arranca limpio hasta que el usuario cree su proyecto
+     * o importe inventario real desde Supabase o archivo local.
+     */
+    suspend fun seedInitialDataIfNeeded() {
+        // Deliberadamente vacío: 0 proyectos, 0 lotes, 0 clientes y 0 cobros ficticios.
     }
 }

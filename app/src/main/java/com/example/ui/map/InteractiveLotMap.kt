@@ -7,6 +7,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -39,15 +40,19 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -65,12 +70,14 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -92,22 +99,28 @@ import com.example.ui.theme.LotReserved
 import com.example.ui.theme.LotSold
 import java.text.NumberFormat
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun InteractiveLotMap(
     lots: List<Lot>,
     selectedLot: Lot?,
+    projectName: String = "",
     onLotSelected: (Lot) -> Unit,
     onQuoteRequested: (Lot) -> Unit,
     onChangeStatusRequested: (Lot) -> Unit,
     onReserveRequested: (Lot) -> Unit = {},
     onSellRequested: (Lot) -> Unit = {},
     onCancelReservationRequested: (Lot) -> Unit = {},
+    onCreateOrImportRequested: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var scale by rememberSaveable { mutableFloatStateOf(1f) }
     var offsetX by rememberSaveable { mutableFloatStateOf(0f) }
     var offsetY by rememberSaveable { mutableFloatStateOf(0f) }
+    var is3DMode by rememberSaveable { mutableStateOf(false) }
+    var isoAngleDeg by rememberSaveable { mutableFloatStateOf(30f) }
     var statusFilterName by rememberSaveable { mutableStateOf<String?>(null) }
     val statusFilter = statusFilterName?.let { name -> LotStatus.entries.firstOrNull { it.name == name } }
     val offset = Offset(offsetX, offsetY)
@@ -129,6 +142,56 @@ fun InteractiveLotMap(
         val isLandscapeWide = maxWidth >= 600.dp && maxWidth > maxHeight
         val containerMaxHeight = maxHeight
 
+        if (lots.isEmpty()) {
+            // Cero datos ficticios: estado vacío limpio con botón real de acción
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 420.dp)
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Map,
+                            contentDescription = null,
+                            tint = ArPrimaryBlue,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Text(
+                            text = "Sin lotes en el plano maestro",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                        Text(
+                            text = "Crea un proyecto inmobiliario o importa tu archivo de lotes (CSV / GeoJSON) para visualizar el plano 2D y la maqueta 3D isométrica con datos reales.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        ArActionButton(
+                            onClick = onCreateOrImportRequested,
+                            modifier = Modifier.testTag("btn_empty_map_create_project")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Crear Proyecto o Importar Lotes")
+                        }
+                    }
+                }
+            }
+            return@BoxWithConstraints
+        }
+
         Row(modifier = Modifier.fillMaxSize()) {
             // Left / Main Map Canvas Area
             Box(
@@ -137,21 +200,30 @@ fun InteractiveLotMap(
                     .fillMaxHeight()
                     .clipToBounds()
             ) {
-                // 1. Interactive Drawing Canvas
+                // 1. Interactive Drawing Canvas (2D or 3D Isometric)
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
                         .transformable(state = transformState)
-                        .pointerInput(lots, scale, offsetX, offsetY) {
+                        .pointerInput(lots, scale, offsetX, offsetY, is3DMode, isoAngleDeg) {
                             detectTapGestures { tapOffset ->
                                 val canvasX = (tapOffset.x - offsetX) / scale
                                 val canvasY = (tapOffset.y - offsetY) / scale
 
-                                val hitLot = lots.firstOrNull { lot ->
-                                    canvasX >= lot.canvasX &&
-                                    canvasX <= (lot.canvasX + lot.canvasWidth) &&
-                                    canvasY >= lot.canvasY &&
-                                    canvasY <= (lot.canvasY + lot.canvasHeight)
+                                val hitLot = if (!is3DMode) {
+                                    lots.firstOrNull { lot ->
+                                        canvasX >= lot.canvasX &&
+                                            canvasX <= (lot.canvasX + lot.canvasWidth) &&
+                                            canvasY >= lot.canvasY &&
+                                            canvasY <= (lot.canvasY + lot.canvasHeight)
+                                    }
+                                } else {
+                                    lots.firstOrNull { lot ->
+                                        val proj = projectIsometricCenter(lot, isoAngleDeg)
+                                        val dx = canvasX - proj.x
+                                        val dy = canvasY - proj.y
+                                        dx in -55f..55f && dy in -45f..45f
+                                    }
                                 }
 
                                 if (hitLot != null) {
@@ -167,29 +239,50 @@ fun InteractiveLotMap(
                         )
                 ) {
                     drawBlueprintTerrain()
-                    drawStreetsAndAvenues(textMeasurer)
-                    drawAmenityZones(textMeasurer)
-
-                    lots.forEach { lot ->
-                        val matchesFilter = statusFilter == null || lot.status == statusFilter
-                        drawLotParcel(
-                            lot = lot,
-                            isSelected = lot.id == selectedLot?.id,
-                            matchesFilter = matchesFilter,
-                            scale = scale,
-                            textMeasurer = textMeasurer
-                        )
+                    if (!is3DMode) {
+                        drawDynamicBlockLabels(lots, textMeasurer)
+                        lots.forEach { lot ->
+                            val matchesFilter = statusFilter == null || lot.status == statusFilter
+                            drawLotParcel(
+                                lot = lot,
+                                isSelected = lot.id == selectedLot?.id,
+                                matchesFilter = matchesFilter,
+                                textMeasurer = textMeasurer
+                            )
+                        }
+                    } else {
+                        val sortedIsoLots = lots.sortedBy { it.canvasX + it.canvasY }
+                        sortedIsoLots.forEach { lot ->
+                            val matchesFilter = statusFilter == null || lot.status == statusFilter
+                            drawIsometricLotPrism(
+                                lot = lot,
+                                isSelected = lot.id == selectedLot?.id,
+                                matchesFilter = matchesFilter,
+                                angleDeg = isoAngleDeg,
+                                textMeasurer = textMeasurer
+                            )
+                        }
                     }
                 }
 
-                // 2. Top Filter Bar
+                // 2. Top Filter & 2D/3D Switch Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(12.dp)
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    FilterChip(
+                        selected = is3DMode,
+                        onClick = { is3DMode = !is3DMode },
+                        leadingIcon = {
+                            Icon(Icons.Default.ViewInAr, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = { Text(if (is3DMode) "Vista 3D Activa" else "Cambiar a 3D", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
+                        modifier = Modifier.testTag("toggle_map_3d")
+                    )
                     FilterChip(
                         selected = statusFilter == null,
                         onClick = { statusFilterName = null },
@@ -225,6 +318,33 @@ fun InteractiveLotMap(
                         onClick = { statusFilterName = LotStatus.BLOCKED.name },
                         label = { Text("Bloqueados", fontSize = 11.sp) }
                     )
+                }
+
+                // 3D Isometric Angle Slider
+                if (is3DMode) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ArNavyDark.copy(alpha = 0.88f),
+                        border = BorderStroke(1.dp, ArPrimaryBlue.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(top = 60.dp, start = 12.dp)
+                            .widthIn(max = 220.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                            Text(
+                                text = "Ángulo 3D: ${isoAngleDeg.toInt()}°",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Slider(
+                                value = isoAngleDeg,
+                                onValueChange = { isoAngleDeg = it },
+                                valueRange = 15f..60f
+                            )
+                        }
+                    }
                 }
 
                 // Compass Rose (Top Right)
@@ -294,7 +414,7 @@ fun InteractiveLotMap(
                     }
                 }
 
-                // Discreet non-blocking institutional label on bottom-start when no card is covering bottom
+                // Project Label when no bottom card hides it
                 androidx.compose.animation.AnimatedVisibility(
                     visible = selectedLot == null || isLandscapeWide,
                     modifier = Modifier
@@ -308,7 +428,7 @@ fun InteractiveLotMap(
                         color = ArNavyDark.copy(alpha = 0.78f)
                     ) {
                         Text(
-                            text = "AR CONTROL LOTES · www.arcontrolinteligente.com · ChrisRey91",
+                            text = "${projectName.ifBlank { "Proyecto Activo" }} · ${if (is3DMode) "3D Isométrico" else "Plano 2D"}",
                             color = Color(0xFF94A3B8),
                             fontSize = 9.sp,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -372,154 +492,56 @@ fun InteractiveLotMap(
 }
 
 // -------------------------------------------------------------
-// CANVAS DRAWING EXTENSIONS
+// CANVAS DRAWING EXTENSIONS (ZERO FICTITIOUS STREETS/AMENITIES)
 // -------------------------------------------------------------
 private fun DrawScope.drawBlueprintTerrain() {
     drawRect(color = Color(0xFF0F172A))
 
     val gridSize = 40f
     var x = 0f
-    while (x < 1100f) {
+    while (x < 1400f) {
         drawLine(
             color = Color(0xFF1E293B),
             start = Offset(x, 0f),
-            end = Offset(x, 750f),
+            end = Offset(x, 1000f),
             strokeWidth = 1f
         )
         x += gridSize
     }
 
     var y = 0f
-    while (y < 750f) {
+    while (y < 1000f) {
         drawLine(
             color = Color(0xFF1E293B),
             start = Offset(0f, y),
-            end = Offset(1100f, y),
+            end = Offset(1400f, y),
             strokeWidth = 1f
         )
         y += gridSize
     }
 }
 
-private fun DrawScope.drawStreetsAndAvenues(textMeasurer: androidx.compose.ui.text.TextMeasurer) {
-    drawRect(
-        color = Color(0xFF1E293B),
-        topLeft = Offset(40f, 40f),
-        size = Size(960f, 50f)
-    )
-    var cx = 60f
-    while (cx < 980f) {
-        drawLine(
-            color = Color(0xFF475569),
-            start = Offset(cx, 65f),
-            end = Offset(cx + 25f, 65f),
-            strokeWidth = 2f
+private fun DrawScope.drawDynamicBlockLabels(lots: List<Lot>, textMeasurer: TextMeasurer) {
+    val byBlock = lots.groupBy { it.blockNumber }
+    byBlock.forEach { (blockName, blockLots) ->
+        val minX = blockLots.minOfOrNull { it.canvasX } ?: 40f
+        val minY = (blockLots.minOfOrNull { it.canvasY } ?: 60f) - 24f
+        drawText(
+            textMeasurer = textMeasurer,
+            text = blockName,
+            topLeft = Offset(minX, minY.coerceAtLeast(16f)),
+            style = TextStyle(color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
         )
-        cx += 45f
     }
-    drawText(
-        textMeasurer = textMeasurer,
-        text = "CALLE EL ROBLE NORTE",
-        topLeft = Offset(420f, 55f),
-        style = TextStyle(color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-    )
-
-    drawRect(
-        color = Color(0xFF1E293B),
-        topLeft = Offset(40f, 238f),
-        size = Size(960f, 44f)
-    )
-    cx = 60f
-    while (cx < 980f) {
-        drawLine(
-            color = Color(0xFF475569),
-            start = Offset(cx, 260f),
-            end = Offset(cx + 25f, 260f),
-            strokeWidth = 2f
-        )
-        cx += 45f
-    }
-    drawText(
-        textMeasurer = textMeasurer,
-        text = "AVENIDA LOS ENCINOS",
-        topLeft = Offset(420f, 250f),
-        style = TextStyle(color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-    )
-
-    drawRect(
-        color = Color(0xFF1E293B),
-        topLeft = Offset(40f, 660f),
-        size = Size(960f, 50f)
-    )
-    cx = 60f
-    while (cx < 980f) {
-        drawLine(
-            color = Color(0xFF64748B),
-            start = Offset(cx, 685f),
-            end = Offset(cx + 30f, 685f),
-            strokeWidth = 2.5f
-        )
-        cx += 50f
-    }
-    drawText(
-        textMeasurer = textMeasurer,
-        text = "BOULEVARD PRINCIPAL — ACCESO CONTROLADO",
-        topLeft = Offset(360f, 675f),
-        style = TextStyle(color = Color(0xFFE2E8F0), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-    )
-}
-
-private fun DrawScope.drawAmenityZones(textMeasurer: androidx.compose.ui.text.TextMeasurer) {
-    drawRoundRect(
-        color = Color(0xFF064E3B).copy(alpha = 0.5f),
-        topLeft = Offset(70f, 428f),
-        size = Size(900f, 82f),
-        cornerRadius = CornerRadius(12f, 12f)
-    )
-
-    drawRoundRect(
-        color = Color(0xFF0369A1).copy(alpha = 0.7f),
-        topLeft = Offset(320f, 440f),
-        size = Size(400f, 58f),
-        cornerRadius = CornerRadius(20f, 20f)
-    )
-    drawText(
-        textMeasurer = textMeasurer,
-        text = "LAGO ARTIFICIAL & CASA CLUB",
-        topLeft = Offset(430f, 460f),
-        style = TextStyle(color = Color(0xFFE0F2FE), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-    )
-
-    drawRoundRect(
-        color = Color(0xFFB45309),
-        topLeft = Offset(60f, 670f),
-        size = Size(70f, 30f),
-        cornerRadius = CornerRadius(6f, 6f)
-    )
-    drawText(
-        textMeasurer = textMeasurer,
-        text = "CASETA",
-        topLeft = Offset(72f, 676f),
-        style = TextStyle(color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
-    )
 }
 
 private fun DrawScope.drawLotParcel(
     lot: Lot,
     isSelected: Boolean,
     matchesFilter: Boolean,
-    scale: Float,
-    textMeasurer: androidx.compose.ui.text.TextMeasurer
+    textMeasurer: TextMeasurer
 ) {
-    val baseColor = when (lot.status) {
-        LotStatus.AVAILABLE -> LotAvailable
-        LotStatus.RESERVED -> LotReserved
-        LotStatus.PRE_RESERVED -> LotPreReserved
-        LotStatus.SOLD -> LotSold
-        LotStatus.BLOCKED -> LotBlocked
-        LotStatus.IN_PROCESS -> LotInProcess
-    }
-
+    val baseColor = statusColorFor(lot.status)
     val alpha = if (matchesFilter) 0.85f else 0.25f
     val fillColor = baseColor.copy(alpha = alpha)
 
@@ -554,39 +576,125 @@ private fun DrawScope.drawLotParcel(
         )
     }
 
-    val lotNumberText = "${lot.blockNumber.takeLast(1)}-${lot.lotNumber.takeLast(2)}"
+    val lotNumberText = "${lot.blockNumber}-${lot.lotNumber}"
     drawText(
         textMeasurer = textMeasurer,
-        text = lotNumberText,
-        topLeft = Offset(lot.canvasX + 10f, lot.canvasY + 12f),
-        style = TextStyle(
-            color = Color.White,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold
-        )
+        text = lotNumberText.take(10),
+        topLeft = Offset(lot.canvasX + 8f, lot.canvasY + 12f),
+        style = TextStyle(color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
     )
 
     drawText(
         textMeasurer = textMeasurer,
         text = "${lot.areaM2.toInt()} m²",
-        topLeft = Offset(lot.canvasX + 10f, lot.canvasY + 36f),
-        style = TextStyle(
-            color = Color(0xFFE2E8F0),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium
-        )
+        topLeft = Offset(lot.canvasX + 8f, lot.canvasY + 34f),
+        style = TextStyle(color = Color(0xFFE2E8F0), fontSize = 10.sp, fontWeight = FontWeight.Medium)
     )
 
     drawText(
         textMeasurer = textMeasurer,
         text = lot.status.displayName.uppercase(),
-        topLeft = Offset(lot.canvasX + 10f, lot.canvasY + lot.canvasHeight - 24f),
-        style = TextStyle(
-            color = Color.White.copy(alpha = 0.9f),
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold
-        )
+        topLeft = Offset(lot.canvasX + 8f, lot.canvasY + lot.canvasHeight - 22f),
+        style = TextStyle(color = Color.White.copy(alpha = 0.9f), fontSize = 8.sp, fontWeight = FontWeight.Bold)
     )
+}
+
+private fun projectIsoPoint(x: Float, y: Float, z: Float, angleDeg: Float): Offset {
+    val rad = Math.toRadians(angleDeg.toDouble()).toFloat()
+    val cosA = cos(rad)
+    val sinA = sin(rad)
+    val sx = 420f + (x - y) * cosA * 0.72f
+    val sy = 140f + (x + y) * sinA * 0.65f - z
+    return Offset(sx, sy)
+}
+
+private fun projectIsometricCenter(lot: Lot, angleDeg: Float): Offset {
+    val cx = lot.canvasX + lot.canvasWidth * 0.5f
+    val cy = lot.canvasY + lot.canvasHeight * 0.5f
+    return projectIsoPoint(cx, cy, 18f, angleDeg)
+}
+
+private fun DrawScope.drawIsometricLotPrism(
+    lot: Lot,
+    isSelected: Boolean,
+    matchesFilter: Boolean,
+    angleDeg: Float,
+    textMeasurer: TextMeasurer
+) {
+    val baseColor = statusColorFor(lot.status)
+    val alpha = if (matchesFilter) 0.92f else 0.25f
+    val heightZ = when (lot.status) {
+        LotStatus.SOLD -> 28f
+        LotStatus.RESERVED, LotStatus.PRE_RESERVED -> 22f
+        else -> 14f
+    }
+    val x0 = lot.canvasX + 4f
+    val y0 = lot.canvasY + 4f
+    val x1 = lot.canvasX + lot.canvasWidth - 4f
+    val y1 = lot.canvasY + lot.canvasHeight - 4f
+
+    val topA = projectIsoPoint(x0, y0, heightZ, angleDeg)
+    val topB = projectIsoPoint(x1, y0, heightZ, angleDeg)
+    val topC = projectIsoPoint(x1, y1, heightZ, angleDeg)
+    val topD = projectIsoPoint(x0, y1, heightZ, angleDeg)
+
+    val botB = projectIsoPoint(x1, y0, 0f, angleDeg)
+    val botC = projectIsoPoint(x1, y1, 0f, angleDeg)
+    val botD = projectIsoPoint(x0, y1, 0f, angleDeg)
+
+    // Right extruded face
+    val rightFace = Path().apply {
+        moveTo(topB.x, topB.y)
+        lineTo(topC.x, topC.y)
+        lineTo(botC.x, botC.y)
+        lineTo(botB.x, botB.y)
+        close()
+    }
+    drawPath(rightFace, color = baseColor.copy(alpha = alpha * 0.62f))
+
+    // Front-left extruded face
+    val frontFace = Path().apply {
+        moveTo(topD.x, topD.y)
+        lineTo(topC.x, topC.y)
+        lineTo(botC.x, botC.y)
+        lineTo(botD.x, botD.y)
+        close()
+    }
+    drawPath(frontFace, color = baseColor.copy(alpha = alpha * 0.78f))
+
+    // Top face
+    val topFace = Path().apply {
+        moveTo(topA.x, topA.y)
+        lineTo(topB.x, topB.y)
+        lineTo(topC.x, topC.y)
+        lineTo(topD.x, topD.y)
+        close()
+    }
+    drawPath(topFace, color = baseColor.copy(alpha = alpha))
+    drawPath(
+        topFace,
+        color = if (isSelected) Color(0xFF38BDF8) else Color(0xFF0F172A),
+        style = Stroke(width = if (isSelected) 3.5f else 1.2f)
+    )
+
+    val center = projectIsometricCenter(lot, angleDeg)
+    drawText(
+        textMeasurer = textMeasurer,
+        text = lot.lotNumber,
+        topLeft = Offset(center.x - 16f, center.y - 8f),
+        style = TextStyle(color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+    )
+}
+
+private fun statusColorFor(status: LotStatus): Color {
+    return when (status) {
+        LotStatus.AVAILABLE -> LotAvailable
+        LotStatus.RESERVED -> LotReserved
+        LotStatus.PRE_RESERVED -> LotPreReserved
+        LotStatus.SOLD -> LotSold
+        LotStatus.BLOCKED -> LotBlocked
+        LotStatus.IN_PROCESS -> LotInProcess
+    }
 }
 
 // -------------------------------------------------------------
@@ -604,15 +712,7 @@ fun SelectedLotDetailCard(
     onCancelReservation: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val statusColor = when (lot.status) {
-        LotStatus.AVAILABLE -> LotAvailable
-        LotStatus.RESERVED -> LotReserved
-        LotStatus.PRE_RESERVED -> LotPreReserved
-        LotStatus.SOLD -> LotSold
-        LotStatus.BLOCKED -> LotBlocked
-        LotStatus.IN_PROCESS -> LotInProcess
-    }
-
+    val statusColor = statusColorFor(lot.status)
     val currencyFormat = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("es-MX"))
 
     Card(
@@ -626,7 +726,6 @@ fun SelectedLotDetailCard(
                 .padding(16.dp)
                 .verticalScroll(rememberScrollState())
         ) {
-            // Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -646,7 +745,7 @@ fun SelectedLotDetailCard(
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = statusColor.copy(alpha = 0.2f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, statusColor)
+                        border = BorderStroke(1.dp, statusColor)
                     ) {
                         Text(
                             text = lot.status.displayName,
@@ -667,14 +766,13 @@ fun SelectedLotDetailCard(
 
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = lot.features.ifBlank { "Lote habitacional con todos los servicios a pie de lote." },
+                text = lot.features.ifBlank { "Lote registrado en inventario oficial." },
                 color = Color(0xFF94A3B8),
                 fontSize = 12.sp
             )
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Pricing & Dimensions
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -704,7 +802,6 @@ fun SelectedLotDetailCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Responsive Wrapping Action Buttons with Tactile Press Animation
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

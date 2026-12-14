@@ -20,7 +20,7 @@ const TARGET_FIELDS = [
 ];
 
 export function ProjectImporterModal({ isOpen, onClose, projectName, currentProject, user, onImported, onToast }) {
-  const activeProjectName = projectName || currentProject || 'Residencial Campestre Los Encinos';
+  const activeProjectName = (projectName && projectName !== '__ALL__' ? projectName : (currentProject && currentProject !== '__ALL__' ? currentProject : '')) || '';
   const [sheetNames, setSheetNames] = useState([]);
   const [selectedSheet, setSelectedSheet] = useState('');
   const [workbookRef, setWorkbookRef] = useState(null);
@@ -112,9 +112,9 @@ export function ProjectImporterModal({ isOpen, onClose, projectName, currentProj
   const handleDownloadOfficialTemplate = () => {
     const sampleData = [
       {
-        Proyecto: activeProjectName,
+        Proyecto: activeProjectName || 'Mi Desarrollo Inmobiliario',
         Etapa: 'Etapa 1',
-        Manzana: 'MZA-D',
+        Manzana: 'MZA-A',
         Lote: '01',
         Superficie_m2: 200,
         Frente: 10,
@@ -218,7 +218,7 @@ export function ProjectImporterModal({ isOpen, onClose, projectName, currentProj
               IMPORTADOR MASIVO EXCEL / CSV • SHEETJS
             </div>
             <h2 style={{ fontSize: '20px', fontWeight: 800, color: 'var(--text-main)', margin: 0 }}>
-              Importación de Proyectos y Lotificación — {activeProjectName}
+              Importación de Proyectos y Lotificación {activeProjectName ? `— ${activeProjectName}` : ''}
             </h2>
           </div>
 
@@ -309,7 +309,7 @@ export function ProjectImporterModal({ isOpen, onClose, projectName, currentProj
                 {validation.errorCount > 0 ? <AlertCircleIcon size={16} /> : <CheckCircleIcon size={16} />}
                 {validation.errorCount > 0
                   ? `${validation.errorCount} filas con errores o duplicados detectados. Corrígelos en la tabla antes de guardar.`
-                  : `${previewRows.length} lotes listos para inserción masiva en Supabase (Precio Total auto-calculado donde faltaba).`}
+                  : `${previewRows.length} lotes listos para inserción masiva en la Nube (Precio Total auto-calculado donde faltaba).`}
               </div>
             </div>
           )}
@@ -399,7 +399,7 @@ export function ProjectImporterModal({ isOpen, onClose, projectName, currentProj
             className="ar-btn ar-btn-primary"
           >
             {importing && <ActionSpinner />}
-            {importing ? 'Importando a Supabase...' : `Confirmar e Insertar (${previewRows.length} Lotes)`}
+            {importing ? 'Importando a la Nube...' : `Confirmar e Insertar (${previewRows.length} Lotes)`}
           </button>
         </div>
       </div>

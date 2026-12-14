@@ -2,13 +2,23 @@ import React, { useState, useEffect, useMemo } from 'react';
 import * as XLSX from 'xlsx';
 import { ErpService } from '../lib/erpService';
 import { formatMXN } from '../lib/financialEngine';
-import { normalizeRoleCode, ROLES } from '../lib/permissions';
+import { isAdminOrSuper, hasGerenteScope } from '../lib/permissions';
 import { buildExecutiveReportPdf, shareOrDownloadPdf } from '../lib/pdfGenerator';
 import { DocumentOutputCenterModal } from '../components/DocumentOutputCenterModal';
 import { ActionSpinner, ResponsiveActionGroup } from '../components/UIPrimitives';
 import { RefreshIcon, DownloadIcon, SearchIcon, ShieldLockIcon, BarChartIcon, PrinterIcon, ShareIcon } from '../components/Icons';
 
 const FILTER_KEY = 'ar_audit_filter_state';
+
+function formatAuditDiff(val) {
+  if (!val) return null;
+  if (typeof val === 'string') return val;
+  try {
+    return JSON.stringify(val);
+  } catch {
+    return String(val);
+  }
+}
 
 export const AuditLog = ({ user, companySettings, onToast }) => {
   const savedState = (() => {
@@ -28,8 +38,7 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
   const [exporting, setExporting] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
 
-  const roleCode = normalizeRoleCode(user?.role);
-  const isAuthorized = roleCode === ROLES.SUPERADMIN || roleCode === ROLES.ADMINISTRADOR;
+  const isAuthorized = isAdminOrSuper(user) || hasGerenteScope(user, 'view_consolidated_audit');
 
   const loadLogs = async () => {
     setRefreshing(true);
@@ -90,6 +99,8 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
         (log.action || '').toLowerCase().includes(q) ||
         (log.module || '').toLowerCase().includes(q) ||
         (log.details || '').toLowerCase().includes(q) ||
+        (log.device_name || '').toLowerCase().includes(q) ||
+        (log.device_mac_or_id || '').toLowerCase().includes(q) ||
         (log.ip || '').toLowerCase().includes(q);
       return matchAction && matchModule && matchFrom && matchTo && matchSearch;
     });
@@ -101,12 +112,15 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
     try {
       const wb = XLSX.utils.book_new();
       const wsLogs = XLSX.utils.json_to_sheet(filteredLogs.map(l => ({
-        Fecha_Hora: l.timestamp,
+        Hora_Exacta: l.exact_timestamp || l.timestamp,
         Usuario: l.user,
         Accion: l.action,
         Modulo: l.module,
         Detalles: l.details,
-        Contexto_Dispositivo: l.ip,
+        Dispositivo_Nombre: l.device_name || l.ip || 'Web',
+        ID_Terminal_MAC: l.device_mac_or_id || '',
+        Antes: formatAuditDiff(l.before_data) || '',
+        Despues: formatAuditDiff(l.after_data) || '',
         Inmutable: 'SI'
       })));
       XLSX.utils.book_append_sheet(wb, wsLogs, 'Auditoria_Inmutable');
@@ -121,6 +135,29 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
         details: `Exportados ${filteredLogs.length} registros inmutables a Excel.`
       });
       onToast && onToast('✅ Bitácora de auditoría exportada en Excel (.xlsx).', 'success');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleExportAuditJson = async () => {
+    if (exporting || filteredLogs.length === 0) return;
+    setExporting(true);
+    try {
+      const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(filteredLogs, null, 2));
+      const a = document.createElement('a');
+      a.href = dataStr;
+      a.download = `AR_CONTROL_AUDITORIA_INMUTABLE_${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      await ErpService.logAuditAction({
+        user,
+        action: 'EXPORTAR_AUDITORIA_JSON',
+        module: 'Auditoría',
+        details: `Exportados ${filteredLogs.length} registros inmutables a JSON.`
+      });
+      onToast && onToast('✅ Log inmutable exportado en JSON.', 'success');
     } finally {
       setExporting(false);
     }
@@ -152,7 +189,7 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
         user,
         action: 'EXPORTAR_REPORTE_EJECUTIVO_EXCEL',
         module: 'Auditoría y Reportes',
-        details: `Reporte Financiero Ejecutivo Consolidado (4 hojas) exportado.`
+        details: 'Reporte Financiero Ejecutivo Consolidado (4 hojas) exportado.'
       });
       onToast && onToast('✅ Reporte Financiero Ejecutivo Multi-Hoja (.xlsx) descargado.', 'success');
     } finally {
@@ -185,7 +222,7 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
           <ShieldLockIcon size={36} color="var(--accent-rose)" />
           <h2 style={{ fontSize: '18px', fontWeight: 800, marginTop: '10px' }}>Acceso Restringido</h2>
           <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginTop: '6px' }}>
-            El Visor de Log y Auditoría está reservado exclusivamente para los roles SUPERADMIN y ADMINISTRADOR.
+            El Visor de Log y Auditoría está reservado para SUPERADMIN, ADMINISTRADOR y GERENTE con alcance autorizado.
           </p>
         </div>
       </div>
@@ -201,7 +238,7 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
         <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
             <span style={{ fontSize: '11px', fontWeight: 800, backgroundColor: 'rgba(0,245,255,0.14)', color: 'var(--accent-cyan)', padding: '3px 8px', borderRadius: '6px' }}>
-              VISOR DE AUDITORÍA SUPABASE · SUPERADMIN / ADMINISTRADOR
+              VISOR DE AUDITORÍA EN LA NUBE · SOLO LECTURA
             </span>
             <span style={{ fontSize: '11px', fontWeight: 800, backgroundColor: 'rgba(0,255,127,0.14)', color: 'var(--accent-green)', padding: '3px 8px', borderRadius: '6px' }}>
               REGISTRO INMUTABLE · SIN EDICIÓN NI BORRADO
@@ -209,7 +246,7 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
           </div>
           <h1 style={{ fontSize: '22px', fontWeight: 800, margin: '8px 0 4px 0' }}>Auditoría Inmutable y Reporte Ejecutivo</h1>
           <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: 0 }}>
-            Trazabilidad con contexto real de dispositivo, cambios de precios (`lot_price_history`), cancelaciones con motivo y autorizaciones ({filteredLogs.length} eventos).
+            Trazabilidad con usuario, movimiento, hora exacta, nombre de dispositivo, ID de terminal/MAC y valores antes/después ({filteredLogs.length} eventos).
           </p>
         </div>
 
@@ -231,6 +268,14 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
               disabled: exporting || filteredLogs.length === 0,
               icon: <DownloadIcon size={15} />,
               onClick: handleExportAuditExcel
+            },
+            {
+              key: 'audit_json',
+              label: 'Log JSON',
+              variant: 'ar-btn-secondary',
+              disabled: exporting || filteredLogs.length === 0,
+              icon: <DownloadIcon size={15} />,
+              onClick: handleExportAuditJson
             },
             {
               key: 'exec_xlsx',
@@ -268,7 +313,7 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
               <BarChartIcon size={18} color="var(--accent-purple)" /> Consolidado Financiero Ejecutivo en Tiempo Real
             </h2>
             <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-              Dispositivo actual: {execReport.deviceContext?.summary}
+              Terminal actual: {execReport.deviceContext?.summary}
             </span>
           </div>
           <div className="tabular-nums" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
@@ -342,7 +387,7 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
                     <td style={{ padding: '12px 16px' }}>${formatMXN(p.previous_price ?? p.old_total_price)}</td>
                     <td style={{ padding: '12px 16px', fontWeight: 800, color: 'var(--accent-green)' }}>${formatMXN(p.new_price ?? p.new_total_price)}</td>
                     <td style={{ padding: '12px 16px' }}>{p.reason}</td>
-                    <td style={{ padding: '12px 16px', fontSize: '12px', color: 'var(--text-muted)' }}>{p.changed_by || p.changed_by_name} • {p.device_summary || 'Supabase'}</td>
+                    <td style={{ padding: '12px 16px', fontSize: '12px', color: 'var(--text-muted)' }}>{p.changed_by || p.changed_by_name} • {p.device_summary || 'Nube'}</td>
                   </tr>
                 ))}
               </tbody>
@@ -355,12 +400,12 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
           <div className="ar-card" style={{ padding: '16px', marginBottom: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '10px', alignItems: 'end' }}>
               <div>
-                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Buscar usuario, folio, motivo o dispositivo</label>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Buscar usuario, folio, motivo o ID terminal</label>
                 <div style={{ position: 'relative' }}>
                   <input
                     className="ar-input"
                     style={{ width: '100%', paddingLeft: '32px' }}
-                    placeholder="Ej. Web · Móvil, REC-, CANCELACION..."
+                    placeholder="Ej. TERM-WEB, REC-, CANCELACION..."
                     value={searchTerm}
                     onChange={e => setSearchTerm(e.target.value)}
                   />
@@ -416,15 +461,15 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
 
           <div className="ar-card">
             <div className="ar-table-scroll">
-              <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px', minWidth: '780px' }}>
+              <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px', minWidth: '860px' }}>
                 <thead>
                   <tr style={{ backgroundColor: 'var(--bg-surface)', borderBottom: '1px solid var(--border-subtle)', color: 'var(--text-muted)', fontSize: '11px', textTransform: 'uppercase' }}>
                     <th style={{ padding: '12px 16px' }}>Fecha y Hora</th>
                     <th style={{ padding: '12px 16px' }}>Usuario</th>
-                    <th style={{ padding: '12px 16px' }}>Acción</th>
+                    <th style={{ padding: '12px 16px' }}>Movimiento</th>
                     <th style={{ padding: '12px 16px' }}>Módulo</th>
-                    <th style={{ padding: '12px 16px' }}>Detalles y Motivo</th>
-                    <th style={{ padding: '12px 16px' }}>Dispositivo / Origen</th>
+                    <th style={{ padding: '12px 16px' }}>Detalles y Antes / Después</th>
+                    <th style={{ padding: '12px 16px' }}>Dispositivo y MAC / ID</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -434,20 +479,39 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
                         No hay eventos de auditoría registrados para este filtro todavía.
                       </td>
                     </tr>
-                  ) : filteredLogs.map(log => (
-                    <tr key={log.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
-                      <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', color: 'var(--accent-cyan)', fontSize: '12px' }}>{log.timestamp}</td>
-                      <td style={{ padding: '12px 16px', fontWeight: 700 }}>{log.user}</td>
-                      <td style={{ padding: '12px 16px' }}>
-                        <span style={{ backgroundColor: 'rgba(176,38,255,0.12)', color: 'var(--accent-purple)', border: '1px solid rgba(176,38,255,0.35)', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 700 }}>
-                          {log.action}
-                        </span>
-                      </td>
-                      <td style={{ padding: '12px 16px', color: 'var(--text-muted)' }}>{log.module}</td>
-                      <td style={{ padding: '12px 16px', maxWidth: '400px' }}>{log.details}</td>
-                      <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontSize: '11.5px', color: 'var(--accent-green)' }}>{log.ip}</td>
-                    </tr>
-                  ))}
+                  ) : filteredLogs.map(log => {
+                    const beforeTxt = formatAuditDiff(log.before_data);
+                    const afterTxt = formatAuditDiff(log.after_data);
+                    return (
+                      <tr key={log.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                        <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', color: 'var(--accent-cyan)', fontSize: '12px' }}>
+                          {log.timestamp}
+                        </td>
+                        <td style={{ padding: '12px 16px', fontWeight: 700 }}>{log.user}</td>
+                        <td style={{ padding: '12px 16px' }}>
+                          <span style={{ backgroundColor: 'rgba(176,38,255,0.12)', color: 'var(--accent-purple)', border: '1px solid rgba(176,38,255,0.35)', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: 700 }}>
+                            {log.action}
+                          </span>
+                        </td>
+                        <td style={{ padding: '12px 16px', color: 'var(--text-muted)' }}>{log.module}</td>
+                        <td style={{ padding: '12px 16px', maxWidth: '380px' }}>
+                          <div>{log.details}</div>
+                          {(beforeTxt || afterTxt) && (
+                            <div style={{ marginTop: '4px', fontSize: '10.5px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
+                              {beforeTxt && <span>Antes: {beforeTxt.slice(0, 90)} </span>}
+                              {afterTxt && <span style={{ color: 'var(--accent-cyan)' }}>→ Después: {afterTxt.slice(0, 90)}</span>}
+                            </div>
+                          )}
+                        </td>
+                        <td style={{ padding: '12px 16px', fontFamily: 'var(--font-mono)', fontSize: '11px' }}>
+                          <div style={{ color: 'var(--accent-green)', fontWeight: 700 }}>{log.device_name || log.ip}</div>
+                          {log.device_mac_or_id && (
+                            <div style={{ color: 'var(--text-muted)', fontSize: '10px' }}>ID/MAC: {log.device_mac_or_id}</div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

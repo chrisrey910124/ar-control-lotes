@@ -1,19 +1,37 @@
-import React, { useRef } from 'react';
+import React, { useRef, useEffect } from 'react';
+import { Footer } from '../components/Footer';
 
 /**
  * Intro.jsx
  * Pantalla inicial de presentación con video en pantalla completa.
- * Reproduce "/app_intro_animation.mp4" automáticamente y sin controles.
- * Al finalizar (evento onEnded) o al hacer clic en Saltar, redirige automáticamente al Login.
+ * Reproduce "/app_intro_animation.mp4" automáticamente y con temporizador de respaldo (4,000ms).
+ * Al finalizar o al hacer clic en Continuar / Omitir, redirige automáticamente al Login.
  */
-export default function Intro({ onFinished }) {
+export default function Intro({ onFinished, companySettings, connectionStatus }) {
   const videoRef = useRef(null);
+  const finishedRef = useRef(false);
 
   const handleSkip = () => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
     if (onFinished) {
       onFinished();
     }
   };
+
+  useEffect(() => {
+    const fallbackTimer = setTimeout(() => {
+      handleSkip();
+    }, 4000);
+
+    if (videoRef.current) {
+      videoRef.current.play().catch(() => {
+        // Respaldo garantizado por el temporizador
+      });
+    }
+
+    return () => clearTimeout(fallbackTimer);
+  }, []);
 
   return (
     <div style={{
@@ -26,9 +44,9 @@ export default function Intro({ onFinished }) {
       alignItems: 'center',
       justifyContent: 'center',
       overflow: 'hidden',
-      zIndex: 99999
+      zIndex: 9000,
+      paddingBottom: 'calc(64px + env(safe-area-inset-bottom, 0px))'
     }}>
-      {/* Video de Introducción Oficial */}
       <video
         ref={videoRef}
         src="/app_intro_animation.mp4"
@@ -45,62 +63,25 @@ export default function Intro({ onFinished }) {
         }}
       />
 
-      {/* Botón Flotante para Saltar Intro */}
       <button
         onClick={handleSkip}
         type="button"
+        className="ar-btn ar-btn-outline-cyan"
         style={{
           position: 'absolute',
-          top: '24px',
-          right: '28px',
-          backgroundColor: 'rgba(11, 15, 25, 0.75)',
+          top: '20px',
+          right: '24px',
+          backgroundColor: 'rgba(11, 15, 25, 0.85)',
           backdropFilter: 'blur(10px)',
           WebkitBackdropFilter: 'blur(10px)',
-          border: '1px solid rgba(0, 245, 255, 0.4)',
-          borderRadius: '999px',
-          padding: '10px 22px',
-          color: '#00F5FF',
-          fontSize: '13px',
-          fontWeight: 700,
-          cursor: 'pointer',
-          letterSpacing: '0.5px',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          boxShadow: '0 0 20px rgba(0, 245, 255, 0.25)',
-          transition: 'all 0.2s',
           zIndex: 10
         }}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.backgroundColor = '#00F5FF';
-          e.currentTarget.style.color = '#030712';
-          e.currentTarget.style.boxShadow = '0 0 30px rgba(0, 245, 255, 0.6)';
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.backgroundColor = 'rgba(11, 15, 25, 0.75)';
-          e.currentTarget.style.color = '#00F5FF';
-          e.currentTarget.style.boxShadow = '0 0 20px rgba(0, 245, 255, 0.25)';
-        }}
       >
-        <span>Saltar Intro</span>
+        <span>Continuar / Omitir</span>
         <span>▶</span>
       </button>
 
-      {/* Marca de agua sutil inferior */}
-      <div style={{
-        position: 'absolute',
-        bottom: '20px',
-        left: '50%',
-        transform: 'translateX(-50%)',
-        fontSize: '11px',
-        letterSpacing: '2px',
-        textTransform: 'uppercase',
-        color: 'rgba(255, 255, 255, 0.4)',
-        fontWeight: 600,
-        pointerEvents: 'none'
-      }}>
-        AR CONTROL INTELIGENTE • AR CONTROL LOTES
-      </div>
+      <Footer companySettings={companySettings} connectionStatus={connectionStatus} />
     </div>
   );
 }
