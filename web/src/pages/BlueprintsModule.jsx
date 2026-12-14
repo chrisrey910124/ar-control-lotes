@@ -512,6 +512,7 @@ export default function BlueprintsModule({ user, projects = [], currentProject, 
               <svg
                 ref={svgRef}
                 viewBox="0 0 1000 650"
+                preserveAspectRatio="xMidYMid meet"
                 onClick={handleSvgClick}
                 style={{ position: 'relative', zIndex: 2, width: '100%', height: '100%', cursor: isTracing ? 'crosshair' : 'default' }}
               >

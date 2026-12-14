@@ -9,6 +9,7 @@ import { QuotationModal } from '../components/QuotationModal';
 import { ProjectImporterModal } from '../components/ProjectImporterModal';
 import { MapBuilderModal } from '../components/MapBuilderModal';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
+import { VoiceMicButton } from '../components/VoiceMicButton';
 
 export default function LotMap({ user, onNavigate, currentProject, viewMode: initialMode = 'map', onToast }) {
   const savedState = (() => {
@@ -423,15 +424,16 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
           <select className="ar-input" value={filterBlock} onChange={(e) => setFilterBlock(e.target.value)} style={{ padding: '7px 12px' }}>
             {blocks.map(b => <option key={b} value={b}>{b === 'ALL' ? 'Todas las Manzanas' : b}</option>)}
           </select>
-          <div style={{ position: 'relative' }}>
-            <span style={{ position: 'absolute', left: '10px', top: '9px', color: 'var(--text-muted)' }}><SearchIcon size={15} /></span>
+          <div className="ar-input-mic-row" style={{ minWidth: '230px', flex: '1 1 230px' }}>
+            <SearchIcon size={15} color="var(--text-muted)" />
             <input
               type="text"
-              className="ar-input"
               placeholder="Buscar lote o cliente..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              style={{ paddingLeft: '32px', width: '210px' }}
+            />
+            <VoiceMicButton
+              onTranscript={(txt) => setSearchTerm(prev => (prev ? `${prev} ${txt}` : txt))}
             />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -574,7 +576,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
           ) : (
             <div className="ar-card" style={{ flex: '2 1 560px', minWidth: 0, padding: '16px', overflow: 'auto', minHeight: '420px', maxHeight: '72dvh', backgroundColor: '#050811' }}>
               <div style={{ transform: `scale(${zoomLevel})`, transformOrigin: 'top left', transition: 'transform 0.15s ease' }}>
-                <svg width="1060" height="680" viewBox="0 0 1060 680" style={{ display: 'block' }}>
+                <svg width="1060" height="680" viewBox="0 0 1060 680" preserveAspectRatio="xMidYMid meet" style={{ display: 'block', maxWidth: '100%' }}>
                   <rect x="20" y="20" width="1020" height="640" rx="20" fill="#070B14" stroke="#1E293B" strokeWidth="2" />
                   <text x="530" y="54" fill="#94A3B8" fontSize="13" fontWeight="800" textAnchor="middle" letterSpacing="2">
                     {(currentProject && currentProject !== '__ALL__' ? currentProject : (activeProjObj?.name || 'PLANO DE LOTIFICACIÓN')).toUpperCase()}
@@ -666,6 +668,22 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                 <div style={{ backgroundColor: 'var(--bg-surface)', padding: '10px 12px', borderRadius: '10px', border: '1px solid var(--border-subtle)', marginBottom: '12px', fontSize: '12px' }}>
                   <div style={{ color: 'var(--text-muted)', fontSize: '11px' }}>Colindancias y Orientación ({selectedLot.stage || 'Etapa 1'})</div>
                   <div style={{ fontWeight: 600, marginTop: '2px' }}>{selectedLot.boundaries || selectedLot.boundaries_text || selectedLot.orientation || 'Sin colindancias capturadas aún.'}</div>
+                  {(() => {
+                    const lat = selectedLot.gps_lat ?? selectedLot.polygon_geojson?.gpsCenter?.lat ?? activeProjGps?.lat;
+                    const lng = selectedLot.gps_lng ?? selectedLot.polygon_geojson?.gpsCenter?.lng ?? activeProjGps?.lng;
+                    if (lat == null || lng == null) return null;
+                    return (
+                      <a
+                        href={`https://www.google.com/maps?q=${lat},${lng}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+                        style={{ marginTop: '8px', minHeight: '30px', fontSize: '11px', textDecoration: 'none' }}
+                      >
+                        <MapPinIcon size={12} /> Ver ubicación en Google Maps
+                      </a>
+                    );
+                  })()}
                 </div>
 
                 {selectedLot.client_name && (

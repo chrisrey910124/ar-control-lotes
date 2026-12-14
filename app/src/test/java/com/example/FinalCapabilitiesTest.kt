@@ -107,7 +107,7 @@ class FinalCapabilitiesTest {
         assertTrue(summary.contains("CARÁTULA COMERCIAL"))
         assertTrue(summary.contains("Lic. Andrea Lozano"))
         assertTrue(summary.contains("MZA-B L-05"))
-        assertTrue(summary.contains("36 Meses"))
+        assertTrue(summary.contains("36 exhibiciones"))
     }
 
     @Test
@@ -132,7 +132,7 @@ class FinalCapabilitiesTest {
         val metadata = json.getJSONObject("metadata")
         assertEquals("AR CONTROL INTELIGENTE", metadata.getString("ecosystem"))
         assertEquals("AR CONTROL LOTES", metadata.getString("product"))
-        assertEquals("ChrisRey91", metadata.getString("author"))
+        assertEquals("AR CONTROL INTELIGENTE", metadata.getString("author"))
 
         val projectsArray = json.getJSONArray("projects")
         assertEquals(1, projectsArray.length())

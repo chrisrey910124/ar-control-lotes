@@ -6,6 +6,7 @@ import { isAdminOrSuper, hasGerenteScope } from '../lib/permissions';
 import { buildExecutiveReportPdf, shareOrDownloadPdf } from '../lib/pdfGenerator';
 import { DocumentOutputCenterModal } from '../components/DocumentOutputCenterModal';
 import { ActionSpinner, ResponsiveActionGroup } from '../components/UIPrimitives';
+import { VoiceMicButton } from '../components/VoiceMicButton';
 import { RefreshIcon, DownloadIcon, SearchIcon, ShieldLockIcon, BarChartIcon, PrinterIcon, ShareIcon } from '../components/Icons';
 
 const FILTER_KEY = 'ar_audit_filter_state';
@@ -80,6 +81,11 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
   const filteredLogs = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return logs.filter(log => {
+      const roleUp = String(log.user_role || '').toUpperCase();
+      const actorUp = String(log.user || '').toUpperCase();
+      if (roleUp === 'SUPERADMIN' || actorUp.includes('(SUPERADMIN)') || actorUp.startsWith('SUPERADMIN')) {
+        return false;
+      }
       const act = (log.action || '').toUpperCase();
       const matchAction = filterAction === 'ALL' || (
         filterAction === 'CONFIG'
@@ -400,18 +406,15 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
           <div className="ar-card" style={{ padding: '16px', marginBottom: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '10px', alignItems: 'end' }}>
               <div>
-                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Buscar usuario, folio, motivo o ID terminal</label>
-                <div style={{ position: 'relative' }}>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Buscar usuario, OS, folio, motivo o ID terminal</label>
+                <div className="ar-input-mic-row">
                   <input
                     className="ar-input"
-                    style={{ width: '100%', paddingLeft: '32px' }}
-                    placeholder="Ej. TERM-WEB, REC-, CANCELACION..."
+                    placeholder="Ej. Windows, TERM-WEB, REC-..."
                     value={searchTerm}
                     onChange={e => setSearchTerm(e.target.value)}
                   />
-                  <span style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}>
-                    <SearchIcon size={14} color="var(--text-muted)" />
-                  </span>
+                  <VoiceMicButton onTranscript={(txt) => setSearchTerm(txt)} title="Dictar búsqueda en bitácora" />
                 </div>
               </div>
 

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { ErpService } from '../lib/erpService';
+import { DataService } from '../lib/supabaseClient';
 import { canEditInterestRate, canPerformAction, hasGerenteScope, MODULES } from '../lib/permissions';
 import {
   PAYMENT_FREQUENCIES,
@@ -12,7 +13,8 @@ import { QuotationModal } from '../components/QuotationModal';
 import { DocumentOutputCenterModal } from '../components/DocumentOutputCenterModal';
 import { buildAccountStatementPdf } from '../lib/pdfGenerator';
 import { SkeletonTable, EmptyState, ActionSpinner, ResponsiveActionGroup } from '../components/UIPrimitives';
-import { ReceiptIcon, PrinterIcon, ShareIcon, BellIcon, CheckIcon, XIcon } from '../components/Icons';
+import { VoiceMicButton } from '../components/VoiceMicButton';
+import { ReceiptIcon, PrinterIcon, ShareIcon, BellIcon, CheckIcon, XIcon, SearchIcon, PlusIcon } from '../components/Icons';
 
 function getCountdownText(expiresAt) {
   if (!expiresAt) return 'Sin vencimiento';
@@ -75,6 +77,17 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
   const [processing, setProcessing] = useState(false);
   const [liquidatingId, setLiquidatingId] = useState(null);
   const [statementSale, setStatementSale] = useState(null);
+  const [localClients, setLocalClients] = useState(clients || []);
+  const [teamUsers, setTeamUsers] = useState([]);
+  const [inlineAdvisors, setInlineAdvisors] = useState([]);
+  const [selectedAdvisorName, setSelectedAdvisorName] = useState(user?.name || '');
+  const [simClientMode, setSimClientMode] = useState('general'); // 'general' | 'registered' | 'new'
+  const [simClientId, setSimClientId] = useState('');
+  const [newQuickClient, setNewQuickClient] = useState({ full_name: '', phone: '', email: '' });
+  const [showNewAdvisorBox, setShowNewAdvisorBox] = useState(false);
+  const [newQuickAdvisor, setNewQuickAdvisor] = useState('');
+  const [saleCashMode, setSaleCashMode] = useState(false);
+  const [commissionSearch, setCommissionSearch] = useState('');
 
   useEffect(() => {
     try {
@@ -92,9 +105,11 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
 
   const notify = (msg, type = 'success') => onToast && onToast(msg, type);
 
+  const activeClients = localClients.length > 0 ? localClients : clients;
+
   const loadAll = async () => {
     setLoading(true);
-    const [q, r, s, inst, p, cs, com, apr] = await Promise.all([
+    const [q, r, s, inst, p, cs, com, apr, cliList, usrList, vndList] = await Promise.all([
       ErpService.getQuotations(),
       ErpService.getReservations(),
       ErpService.getSales(),
@@ -102,7 +117,10 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
       ErpService.getPayments(),
       ErpService.getCashSessions(),
       ErpService.getCommissions(),
-      ErpService.getApprovalRequests()
+      ErpService.getApprovalRequests(),
+      DataService.getClients(),
+      DataService.getUsersWithPermissions(),
+      ErpService.getVendors()
     ]);
     setQuotations(q);
     setReservations(r);
@@ -112,6 +130,9 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
     setSessions(cs);
     setCommissions(com);
     setApprovals(Array.isArray(apr) ? apr : []);
+    if (Array.isArray(cliList) && cliList.length > 0) setLocalClients(cliList);
+    setTeamUsers(Array.isArray(usrList) ? usrList : []);
+    setInlineAdvisors(Array.isArray(vndList) ? vndList.filter(v => (v.category || '').toUpperCase() === 'ASESOR') : []);
     if (s.length > 0 && !paySaleId) {
       const active = s.find(x => x.status !== 'LIQUIDADA') || s[0];
       setPaySaleId(active.id);
@@ -122,6 +143,47 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
   useEffect(() => {
     loadAll();
   }, [viewId]);
+
+  const advisorChoices = Array.from(new Set([
+    user?.name,
+    ...teamUsers.map(u => u.name),
+    ...inlineAdvisors.map(v => v.name)
+  ].filter(Boolean)));
+
+  const handleQuickCreateClient = async () => {
+    if (!newQuickClient.full_name.trim()) {
+      notify('Captura al menos el nombre completo del cliente.', 'error');
+      return null;
+    }
+    const updated = await DataService.addClient({
+      full_name: newQuickClient.full_name.trim(),
+      phone: newQuickClient.phone.trim(),
+      email: newQuickClient.email.trim(),
+      advisor_name: selectedAdvisorName && selectedAdvisorName !== 'Sin asesor' ? selectedAdvisorName : (user?.name || ''),
+      status: 'En Negociación'
+    });
+    setLocalClients(updated);
+    const created = updated[0];
+    if (created) {
+      setSaleClientId(created.id);
+      setSimClientId(created.id);
+      setSimClientMode('registered');
+    }
+    setNewQuickClient({ full_name: '', phone: '', email: '' });
+    notify(`✅ Cliente "${created?.full_name}" registrado en CRM.`);
+    return created;
+  };
+
+  const handleQuickCreateAdvisor = async () => {
+    if (!newQuickAdvisor.trim()) return;
+    await ErpService.saveVendor({ name: newQuickAdvisor.trim(), category: 'ASESOR' }, user);
+    const clean = newQuickAdvisor.trim();
+    setInlineAdvisors(prev => [{ id: `ADV-${Date.now()}`, name: clean, category: 'ASESOR' }, ...prev]);
+    setSelectedAdvisorName(clean);
+    setNewQuickAdvisor('');
+    setShowNewAdvisorBox(false);
+    notify(`✅ Asesor "${clean}" disponible para selección.`);
+  };
 
   const activeSession = sessions.find(s => s.status === 'ABIERTA');
   const canCreateSale = canPerformAction(user, MODULES.SALES, 'create');
@@ -148,10 +210,10 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
     loadAll();
   };
 
-  const handleConvertToSale = async ({ lotId, clientId, clientName, quotationId, discountAmount = 0, downPayment, term = 36, rate = 12, freq = 'MENSUAL' }) => {
+  const handleConvertToSale = async ({ lotId, clientId, clientName, quotationId, discountAmount = 0, downPayment, term = 36, rate = 12, freq = 'MENSUAL', advisorName = null }) => {
     const lot = lots.find(l => l.id === lotId);
     if (!lot) return notify('Lote no encontrado en catálogo.', 'error');
-    const client = clients.find(c => c.id === clientId) || { id: clientId, full_name: clientName || 'Comprador' };
+    const client = activeClients.find(c => c.id === clientId) || { id: clientId || 'CLI-GENERAL', full_name: clientName || 'Cliente General' };
     setProcessing(true);
     const res = await ErpService.createSaleAtomic({
       lot,
@@ -162,6 +224,7 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
       termCount: term,
       annualRate: rate,
       frequency: freq,
+      advisorName: advisorName ?? selectedAdvisorName,
       user
     });
     setProcessing(false);
@@ -511,7 +574,28 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
       <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
         {canCreateSale && selectedLot && (
           <div className="ar-card" style={{ padding: '20px' }}>
-            <h2 style={{ fontSize: '17px', fontWeight: 800, color: 'var(--accent-green)', marginBottom: '12px' }}>Formalizar Nueva Venta Atómica (`create_sale_atomic`)</h2>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+              <h2 style={{ fontSize: '17px', fontWeight: 800, color: 'var(--accent-green)', margin: 0 }}>Formalizar Nueva Venta Atómica (`create_sale_atomic`)</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !saleCashMode;
+                  setSaleCashMode(next);
+                  if (next) {
+                    setSaleDownPct(100);
+                    setSaleTerm(1);
+                    setSaleRate(0);
+                  } else {
+                    setSaleDownPct(20);
+                    setSaleTerm(36);
+                    setSaleRate(12);
+                  }
+                }}
+                className={`ar-btn ar-btn-sm ${saleCashMode ? 'ar-btn-success' : 'ar-btn-outline-cyan'}`}
+              >
+                {saleCashMode ? '✓ Venta Rápida de Contado (100%)' : 'Cambiar a Contado Rápido'}
+              </button>
+            </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px' }}>
               <div>
                 <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Lote Disponible/Apartado</label>
@@ -520,11 +604,21 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
                 </select>
               </div>
               <div>
-                <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Cliente</label>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Cliente / Comprador</label>
                 <select value={saleClientId} onChange={e => setSaleClientId(e.target.value)} className="ar-input" style={{ width: '100%' }}>
-                  {clients.length === 0 && <option value="">Sin clientes CRM registrados</option>}
-                  {clients.map(c => <option key={c.id} value={c.id}>{c.full_name}</option>)}
+                  <option value="CLI-GENERAL">Cliente General (Mostrador)</option>
+                  {activeClients.map(c => <option key={c.id} value={c.id}>{c.full_name}</option>)}
                 </select>
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Asesor Comercial</label>
+                <div style={{ display: 'flex', gap: '4px' }}>
+                  <select value={selectedAdvisorName} onChange={e => setSelectedAdvisorName(e.target.value)} className="ar-input" style={{ flex: 1, minWidth: 0 }}>
+                    <option value="Sin asesor">Sin asesor</option>
+                    {advisorChoices.map(n => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                  <button type="button" onClick={() => setShowNewAdvisorBox(v => !v)} className="ar-btn ar-btn-sm ar-btn-outline-purple" title="Registrar nuevo asesor">+</button>
+                </div>
               </div>
               <div>
                 <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Descuento ($)</label>
@@ -558,6 +652,13 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
               </div>
             </div>
 
+            {showNewAdvisorBox && (
+              <div style={{ marginTop: '10px', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <input className="ar-input" placeholder="Nombre de nuevo asesor..." value={newQuickAdvisor} onChange={e => setNewQuickAdvisor(e.target.value)} style={{ flex: '1 1 200px' }} />
+                <button type="button" onClick={handleQuickCreateAdvisor} className="ar-btn ar-btn-sm ar-btn-purple">Agregar Asesor</button>
+              </div>
+            )}
+
             {salePreview && (
               <div className="tabular-nums" style={{ marginTop: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', padding: '12px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)' }}>
                 <div style={{ fontSize: '13px' }}>
@@ -565,16 +666,17 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
                   {salePreview.warning && <div style={{ color: 'var(--accent-rose)', fontSize: '12px', marginTop: '4px' }}>{salePreview.warning}</div>}
                 </div>
                 <button
-                  disabled={processing || !salePreview.authorizedValid || clients.length === 0}
+                  disabled={processing || !salePreview.authorizedValid}
                   onClick={() => handleConvertToSale({
                     lotId: selectedLot.id,
-                    clientId: saleClientId || clients[0]?.id,
-                    clientName: clients.find(c => c.id === saleClientId)?.full_name || clients[0]?.full_name,
+                    clientId: saleClientId || 'CLI-GENERAL',
+                    clientName: activeClients.find(c => c.id === saleClientId)?.full_name || 'Cliente General',
                     discountAmount: Number(saleDiscount) || 0,
                     downPayment: salePreview.downPaymentAmount,
                     term: saleTerm,
                     rate: saleRate,
-                    freq: saleFreq
+                    freq: saleFreq,
+                    advisorName: selectedAdvisorName
                   })}
                   className="ar-btn ar-btn-success"
                 >
@@ -973,6 +1075,84 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
             <div style={{ padding: '12px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)' }}><div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Cuota {plan.frequencyLabel}</div><div style={{ fontWeight: 800, fontSize: '16px', color: 'var(--accent-green)' }}>${formatMXN(plan.installmentPayment)}</div></div>
             <div style={{ padding: '12px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)' }}><div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Interés Total</div><div style={{ fontWeight: 800, fontSize: '16px', color: 'var(--accent-purple)' }}>${formatMXN(plan.totalInterest)}</div></div>
           </div>
+
+          {/* Cliente General / Registrado / Alta rápida + Asesor */}
+          <div style={{ marginTop: '16px', padding: '14px', borderRadius: '12px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-cyan)' }}>Destinatario de Cotización y Asesor Asignado</span>
+              <div className="ar-toolbar">
+                {[
+                  { id: 'general', label: 'Cliente General' },
+                  { id: 'registered', label: 'Cliente Registrado' },
+                  { id: 'new', label: '+ Registrar Nuevo' }
+                ].map(m => (
+                  <button key={m.id} type="button" onClick={() => setSimClientMode(m.id)} className={`ar-btn ar-btn-sm ${simClientMode === m.id ? 'ar-btn-primary' : 'ar-btn-secondary'}`}>
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px', alignItems: 'end' }}>
+              {simClientMode === 'registered' && (
+                <div>
+                  <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Cliente CRM</label>
+                  <select className="ar-input" value={simClientId} onChange={e => setSimClientId(e.target.value)} style={{ width: '100%' }}>
+                    <option value="">Selecciona un cliente...</option>
+                    {activeClients.map(c => <option key={c.id} value={c.id}>{c.full_name} {c.phone ? `(${c.phone})` : ''}</option>)}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Asesor Comercial</label>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <select className="ar-input" value={selectedAdvisorName} onChange={e => setSelectedAdvisorName(e.target.value)} style={{ flex: 1, minWidth: 0 }}>
+                    <option value="Sin asesor">Sin asesor</option>
+                    {advisorChoices.map(n => <option key={n} value={n}>{n}</option>)}
+                  </select>
+                  <button type="button" onClick={() => setShowNewAdvisorBox(v => !v)} className="ar-btn ar-btn-sm ar-btn-outline-purple">
+                    <PlusIcon size={13} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="ar-toolbar" style={{ justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  disabled={processing}
+                  onClick={async () => {
+                    const targetLot = lots.find(l => l.id === simLotId) || { id: 'SIM-MANUAL', block: 'SIM', lot_number: '01', project_name: 'Simulación Financiera' };
+                    const cli = simClientMode === 'registered'
+                      ? (activeClients.find(c => c.id === simClientId) || { id: 'CLI-GENERAL', full_name: 'Cliente General' })
+                      : { id: 'CLI-GENERAL', full_name: 'Cliente General' };
+                    await ErpService.saveQuotation({ lot: targetLot, client: cli, calc: plan, user });
+                    notify(`✅ Cotización guardada para ${cli.full_name} (${selectedAdvisorName}).`);
+                    loadAll();
+                  }}
+                  className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+                >
+                  Guardar Cotización
+                </button>
+              </div>
+            </div>
+
+            {simClientMode === 'new' && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px', paddingTop: '6px' }}>
+                <input className="ar-input" placeholder="Nombre completo *" value={newQuickClient.full_name} onChange={e => setNewQuickClient({ ...newQuickClient, full_name: e.target.value })} />
+                <input className="ar-input" placeholder="Teléfono" value={newQuickClient.phone} onChange={e => setNewQuickClient({ ...newQuickClient, phone: e.target.value })} />
+                <input className="ar-input" placeholder="Correo electrónico" value={newQuickClient.email} onChange={e => setNewQuickClient({ ...newQuickClient, email: e.target.value })} />
+                <button type="button" onClick={handleQuickCreateClient} className="ar-btn ar-btn-sm ar-btn-success">Guardar Cliente y Seleccionar</button>
+              </div>
+            )}
+
+            {showNewAdvisorBox && (
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <input className="ar-input" placeholder="Nombre completo del nuevo asesor..." value={newQuickAdvisor} onChange={e => setNewQuickAdvisor(e.target.value)} style={{ flex: '1 1 200px' }} />
+                <button type="button" onClick={handleQuickCreateAdvisor} className="ar-btn ar-btn-sm ar-btn-purple">Registrar Asesor</button>
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="ar-card" style={{ padding: '18px', maxHeight: '360px', overflowY: 'auto' }}>
@@ -1009,29 +1189,55 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
 
   // -------------------- VISTA: COMISIONES --------------------
   if (viewId === 'commissions') {
+    const qComm = commissionSearch.trim().toLowerCase();
+    const visibleComms = qComm
+      ? commissions.filter(c => [c.folio, c.advisor_name, c.lot_label, c.sale_id, c.status].some(v => String(v || '').toLowerCase().includes(qComm)))
+      : commissions;
+    const totalPend = round2(commissions.filter(c => c.status !== 'PAGADA').reduce((s, c) => s + (Number(c.commission_amount) || 0), 0));
+    const totalPaid = round2(commissions.filter(c => c.status === 'PAGADA').reduce((s, c) => s + (Number(c.commission_amount) || 0), 0));
+
     return (
-      <div className="ar-card" style={{ padding: '20px', overflowX: 'auto' }}>
-        <h1 style={{ fontSize: '20px', fontWeight: 800, marginBottom: '4px' }}>Comisiones de Asesores (`advisor_commissions`)</h1>
-        <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '16px' }}>Generación automática al cerrar venta atómica, autorización y emisión de recibo oficial de comisión.</p>
-        {commissions.length === 0 ? (
-          <EmptyState title="Sin comisiones registradas" description="Las comisiones se generan automáticamente al formalizar ventas inmobiliarias." actionLabel="Ir a Ventas" onAction={() => onNavigate('sales')} />
-        ) : (
-          <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
-            <thead>
-              <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
-                <th style={{ padding: '10px' }}>Folio</th>
-                <th style={{ padding: '10px' }}>Asesor</th>
-                <th style={{ padding: '10px' }}>Lote / Venta</th>
-                <th style={{ padding: '10px' }}>Base Venta</th>
-                <th style={{ padding: '10px' }}>%</th>
-                <th style={{ padding: '10px' }}>Comisión</th>
-                <th style={{ padding: '10px' }}>Cobrado en Caja</th>
-                <th style={{ padding: '10px' }}>Estatus</th>
-                <th style={{ padding: '10px' }}>Acciones</th>
-              </tr>
-            </thead>
-            <tbody>
-              {commissions.map(c => {
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <div className="tabular-nums" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '12px' }}>
+          <div className="ar-card" style={{ padding: '14px 16px' }}>
+            <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 700 }}>COMISIONES PENDIENTES</div>
+            <div style={{ fontSize: '22px', fontWeight: 800, color: 'var(--accent-amber)' }}>${formatMXN(totalPend)}</div>
+          </div>
+          <div className="ar-card" style={{ padding: '14px 16px' }}>
+            <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 700 }}>COMISIONES LIQUIDADAS</div>
+            <div style={{ fontSize: '22px', fontWeight: 800, color: 'var(--accent-green)' }}>${formatMXN(totalPaid)}</div>
+          </div>
+          <div className="ar-card" style={{ padding: '14px 16px', display: 'flex', alignItems: 'center' }}>
+            <div className="ar-input-mic-row" style={{ width: '100%' }}>
+              <SearchIcon size={15} color="var(--text-subtle)" style={{ flexShrink: 0 }} />
+              <input className="ar-input" placeholder="Filtrar asesor, lote o folio..." value={commissionSearch} onChange={e => setCommissionSearch(e.target.value)} style={{ flex: 1, minWidth: 0 }} />
+              <VoiceMicButton onTranscript={(t) => setCommissionSearch(prev => (prev ? `${prev} ${t}` : t))} />
+            </div>
+          </div>
+        </div>
+
+        <div className="ar-card" style={{ padding: '20px', overflowX: 'auto' }}>
+          <h1 style={{ fontSize: '20px', fontWeight: 800, marginBottom: '4px' }}>Comisiones de Asesores (`advisor_commissions`)</h1>
+          <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '16px' }}>Generación automática al cerrar venta atómica, autorización y emisión de recibo oficial de comisión.</p>
+          {visibleComms.length === 0 ? (
+            <EmptyState title="Sin comisiones registradas" description="Las comisiones se generan automáticamente al formalizar ventas inmobiliarias con asesor asignado." actionLabel="Ir a Ventas" onAction={() => onNavigate('sales')} />
+          ) : (
+            <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+              <thead>
+                <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+                  <th style={{ padding: '10px' }}>Folio</th>
+                  <th style={{ padding: '10px' }}>Asesor</th>
+                  <th style={{ padding: '10px' }}>Lote / Venta</th>
+                  <th style={{ padding: '10px' }}>Base Venta</th>
+                  <th style={{ padding: '10px' }}>%</th>
+                  <th style={{ padding: '10px' }}>Comisión</th>
+                  <th style={{ padding: '10px' }}>Cobrado en Caja</th>
+                  <th style={{ padding: '10px' }}>Estatus</th>
+                  <th style={{ padding: '10px' }}>Acciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleComms.map(c => {
                 const elig = ErpService.computeCommissionCollectionEligibility(c, sales, payments);
                 return (
                 <tr key={c.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
@@ -1083,6 +1289,7 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
             </tbody>
           </table>
         )}
+        </div>
       </div>
     );
   }
@@ -1180,7 +1387,10 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
             </div>
             <div>
               <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Referencia / Concepto</label>
-              <input type="text" placeholder="Ej. SPEI-9981" value={payRef} onChange={e => setPayRef(e.target.value)} className="ar-input" style={{ width: '100%' }} />
+              <div className="ar-input-mic-row">
+                <input type="text" placeholder="Ej. SPEI-9981" value={payRef} onChange={e => setPayRef(e.target.value)} className="ar-input" style={{ flex: 1, minWidth: 0 }} />
+                <VoiceMicButton onTranscript={(t) => setPayRef(prev => (prev ? `${prev} ${t}` : t))} />
+              </div>
             </div>
             <div>
               <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Comprobante Adjunto (Opc.)</label>

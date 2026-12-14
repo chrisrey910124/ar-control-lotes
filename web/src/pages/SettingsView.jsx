@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { BuildingIcon, UsersIcon, ShieldLockIcon, DownloadIcon, PlusIcon, ReceiptIcon, SparklesIcon, CheckIcon, MailIcon } from '../components/Icons';
+import { BuildingIcon, UsersIcon, ShieldLockIcon, DownloadIcon, PlusIcon, ReceiptIcon, SparklesIcon, CheckIcon, MailIcon, CloudCheckIcon } from '../components/Icons';
 import { ActionSpinner } from '../components/UIPrimitives';
+import { VoiceMicButton } from '../components/VoiceMicButton';
 import {
   ROLES,
   MODULE_LIST,
@@ -34,6 +35,10 @@ export default function SettingsView({
     rfc: companySettings?.rfc || 'ACI261019HDR',
     fiscalRegime: companySettings?.fiscalRegime || '601 - General de Ley Personas Morales',
     fiscalAddress: companySettings?.fiscalAddress || '',
+    phone: companySettings?.phone || '',
+    email: companySettings?.email || '',
+    institutionalEmail: companySettings?.institutionalEmail || '',
+    website: companySettings?.website || 'https://www.arcontrolinteligente.com',
     slogan: companySettings?.slogan || 'Control Inmobiliario Inteligente y Trazabilidad Financiera',
     useOfficialLogo: companySettings?.useOfficialLogo !== false,
     logoUrl: companySettings?.logoUrl || OFFICIAL_LOGO,
@@ -48,7 +53,8 @@ export default function SettingsView({
     cancellationLegend: companySettings?.cancellationLegend || 'Cancelación sujeta a autorización administrativa y conservación de historial.',
     showLogoOnReceipts: companySettings?.showLogoOnReceipts !== false,
     uiDensity: companySettings?.uiDensity || 'comfortable',
-    defaultLotsView: companySettings?.defaultLotsView || 'map'
+    defaultLotsView: companySettings?.defaultLotsView || 'map',
+    setupCompleted: companySettings?.setupCompleted ?? true
   });
 
   const [users, setUsers] = useState([]);
@@ -57,6 +63,9 @@ export default function SettingsView({
   const [newUser, setNewUser] = useState({ name: '', email: '', password: '', role: ROLES.ASESOR, assignedProject: '' });
   const [roleGerenteScopes, setRoleGerenteScopes] = useState(() => DataService.getGerenteScopes(null));
   const [userGerenteScopes, setUserGerenteScopes] = useState(() => DataService.getGerenteScopes(null));
+  const [resetRequests, setResetRequests] = useState([]);
+  const [resetPassDrafts, setResetPassDrafts] = useState({});
+  const [cloudDrives, setCloudDrives] = useState(() => ErpService.getCloudDriveConfig());
 
   // AI APIs & Terminal state
   const [aiCfg, setAiCfg] = useState(() => ErpService.getAiConfig());
@@ -73,6 +82,7 @@ export default function SettingsView({
   const [savingCompany, setSavingCompany] = useState(false);
   const [addingUser, setAddingUser] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
 
   const notify = (msg, type = 'success') => onToast && onToast(msg, type);
 
@@ -89,10 +99,12 @@ export default function SettingsView({
   useEffect(() => {
     Promise.all([
       DataService.getUsersWithPermissions(),
-      DataService.getProjects()
-    ]).then(([list, projList]) => {
+      DataService.getProjects(),
+      ErpService.getPasswordResetRequests()
+    ]).then(([list, projList, resets]) => {
       setUsers(list);
       setProjects(Array.isArray(projList) ? projList : []);
+      setResetRequests(Array.isArray(resets) ? resets : []);
       if (list[0]) setSelectedUserId(list[0].id);
     });
   }, []);
@@ -265,24 +277,11 @@ export default function SettingsView({
     if (backingUp) return;
     setBackingUp(true);
     try {
-      const [projects, lots, clients] = await Promise.all([
-        DataService.getProjects(),
-        DataService.getLots(),
-        DataService.getClients()
-      ]);
-      const payload = {
-        timestamp: new Date().toISOString(),
-        version: 'v3.2.0-ERP-PRODUCCION',
-        company: formData,
-        projects,
-        lots,
-        clients,
-        users
-      };
+      const payload = await ErpService.exportFullSystemBackup();
       const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(payload, null, 2));
       const a = document.createElement('a');
       a.setAttribute('href', dataStr);
-      a.setAttribute('download', `AR_CONTROL_LOTES_RESPALDO_${new Date().toISOString().slice(0, 10)}.json`);
+      a.setAttribute('download', `AR_CONTROL_LOTES_RESPALDO_COMPLETO_${new Date().toISOString().slice(0, 10)}.json`);
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -295,6 +294,71 @@ export default function SettingsView({
       notify('✅ Respaldo JSON completo descargado.');
     } finally {
       setBackingUp(false);
+    }
+  };
+
+  const handleImportBackupJson = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || restoringBackup) return;
+    setRestoringBackup(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await ErpService.importFullSystemBackup(parsed, currentUser);
+      if (!res.success) {
+        notify(res.error || 'Archivo de respaldo inválido.', 'error');
+        return;
+      }
+      if (res.companySettings && onSaveSettings) {
+        onSaveSettings(res.companySettings);
+        setFormData(prev => ({ ...prev, ...res.companySettings }));
+      }
+      const refreshedUsers = await DataService.getUsersWithPermissions();
+      setUsers(refreshedUsers);
+      notify(`✅ Base de datos restaurada correctamente (${res.restoredSections} módulos).`);
+    } catch {
+      notify('No se pudo leer el archivo JSON de respaldo.', 'error');
+    } finally {
+      setRestoringBackup(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleResolvePasswordReset = async (reqId, action) => {
+    const draft = String(resetPassDrafts[reqId] || '').trim();
+    if (action === 'RESOLVE' && draft.length < 6) {
+      notify('Ingresa una nueva contraseña (mínimo 6 caracteres) para restablecer el acceso.', 'error');
+      return;
+    }
+    const res = await ErpService.resolvePasswordReset({
+      requestId: reqId,
+      newPassword: draft,
+      action,
+      actorUser: currentUser
+    });
+    if (!res.success) {
+      notify(res.error || 'No se pudo procesar la solicitud.', 'error');
+      return;
+    }
+    setResetRequests(res.list);
+    setUsers(await DataService.getUsersWithPermissions());
+    notify(action === 'RESOLVE' ? '✅ Contraseña restablecida y usuario actualizado.' : 'Solicitud marcada como rechazada.');
+  };
+
+  const handleCloudDriveBackup = async (provider) => {
+    const res = await ErpService.triggerCloudDriveBackup({ provider, user: currentUser });
+    setCloudDrives(res.config);
+    if (res.mode === 'api_uploaded') {
+      notify(`✅ Respaldo subido directamente a ${provider.replace('_', ' ').toUpperCase()}.`);
+    } else if (res.backup) {
+      const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(res.backup, null, 2));
+      const a = document.createElement('a');
+      a.setAttribute('href', dataStr);
+      a.setAttribute('download', `AR_CONTROL_${provider.toUpperCase()}_${new Date().toISOString().slice(0, 10)}.json`);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      notify(`✅ Paquete de respaldo listo para sincronización en ${provider.replace('_', ' ').toUpperCase()}.`);
     }
   };
 
@@ -416,6 +480,40 @@ export default function SettingsView({
                 {addingUser ? 'Registrando...' : 'Registrar Usuario'}
               </button>
             </form>
+          )}
+
+          {isAdminOrSuper && resetRequests.filter(r => r.status === 'PENDIENTE').length > 0 && (
+            <div className="ar-card" style={{ padding: '18px', border: '1px solid var(--accent-amber)', backgroundColor: 'rgba(255,184,0,0.06)' }}>
+              <h3 style={{ fontSize: '15px', fontWeight: 800, color: 'var(--accent-amber)', margin: '0 0 10px 0' }}>
+                Solicitudes de Restablecimiento de Contraseña Pendientes ({resetRequests.filter(r => r.status === 'PENDIENTE').length})
+              </h3>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {resetRequests.filter(r => r.status === 'PENDIENTE').map(req => (
+                  <div key={req.id} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '10px', padding: '10px 12px', borderRadius: '10px', backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
+                    <div style={{ minWidth: '180px' }}>
+                      <div style={{ fontWeight: 800, fontSize: '13px' }}>{req.full_name} · <span style={{ color: 'var(--accent-cyan)' }}>{req.email}</span></div>
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Folio {req.id} · {req.notes || 'Sin nota adicional'}</div>
+                    </div>
+                    <div className="ar-toolbar">
+                      <input
+                        type="password"
+                        className="ar-input"
+                        placeholder="Nueva contraseña (mín. 6)"
+                        value={resetPassDrafts[req.id] || ''}
+                        onChange={e => setResetPassDrafts(p => ({ ...p, [req.id]: e.target.value }))}
+                        style={{ minWidth: '190px' }}
+                      />
+                      <button type="button" onClick={() => handleResolvePasswordReset(req.id, 'RESOLVE')} className="ar-btn ar-btn-sm ar-btn-success">
+                        Asignar Contraseña
+                      </button>
+                      <button type="button" onClick={() => handleResolvePasswordReset(req.id, 'REJECT')} className="ar-btn ar-btn-sm ar-btn-danger">
+                        Rechazar
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
 
           {/* Alcances Granulares del Rol GERENTE (Global) */}
@@ -696,12 +794,31 @@ export default function SettingsView({
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '12px' }}>
               <div>
-                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Razón Social / Marca</label>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Razón Social / Inmobiliaria</label>
                 <input className="ar-input" style={{ width: '100%' }} value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} />
               </div>
               <div>
                 <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Eslogan Institucional</label>
-                <input className="ar-input" style={{ width: '100%' }} value={formData.slogan} onChange={e => setFormData({ ...formData, slogan: e.target.value })} />
+                <div className="ar-input-mic-row">
+                  <input className="ar-input" value={formData.slogan} onChange={e => setFormData({ ...formData, slogan: e.target.value })} />
+                  <VoiceMicButton onTranscript={(t) => setFormData({ ...formData, slogan: t })} />
+                </div>
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Teléfono de Contacto</label>
+                <input className="ar-input" style={{ width: '100%' }} placeholder="+52 ..." value={formData.phone || ''} onChange={e => setFormData({ ...formData, phone: e.target.value })} />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Correo Comercial</label>
+                <input type="email" className="ar-input" style={{ width: '100%' }} placeholder="ventas@inmobiliaria.com" value={formData.email || ''} onChange={e => setFormData({ ...formData, email: e.target.value })} />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Sitio Web Oficial</label>
+                <input className="ar-input" style={{ width: '100%' }} placeholder="https://..." value={formData.website || ''} onChange={e => setFormData({ ...formData, website: e.target.value })} />
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>RFC Fiscal</label>
+                <input className="ar-input" style={{ width: '100%' }} value={formData.rfc} onChange={e => setFormData({ ...formData, rfc: e.target.value })} />
               </div>
               <div>
                 <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>URL de Logotipo Personalizado</label>
@@ -711,10 +828,6 @@ export default function SettingsView({
                   value={formData.useOfficialLogo ? OFFICIAL_LOGO : formData.logoUrl}
                   onChange={e => setFormData({ ...formData, useOfficialLogo: false, logoUrl: e.target.value })}
                 />
-              </div>
-              <div>
-                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>RFC Fiscal</label>
-                <input className="ar-input" style={{ width: '100%' }} value={formData.rfc} onChange={e => setFormData({ ...formData, rfc: e.target.value })} />
               </div>
             </div>
 
@@ -730,21 +843,99 @@ export default function SettingsView({
               />
             </div>
 
-            <button type="submit" disabled={savingCompany} className="ar-btn ar-btn-primary" style={{ alignSelf: 'flex-start' }}>
-              {savingCompany && <ActionSpinner />}
-              {savingCompany ? 'Guardando...' : 'Guardar Marca y Logotipo'}
-            </button>
+            {isAdminOrSuper && (
+              <button type="submit" disabled={savingCompany} className="ar-btn ar-btn-primary" style={{ alignSelf: 'flex-start' }}>
+                {savingCompany && <ActionSpinner />}
+                {savingCompany ? 'Guardando...' : 'Guardar Marca y Logotipo'}
+              </button>
+            )}
           </form>
 
-          <div className="ar-card" style={{ padding: '20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px' }}>
-            <div>
-              <h3 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--accent-green)', margin: '0 0 4px 0' }}>Respaldo Completo del Sistema (.json)</h3>
-              <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: 0 }}>Descarga un snapshot estructurado con proyectos, lotes, clientes, usuarios y configuración real.</p>
+          {/* Respaldo Completo JSON Export + Import */}
+          <div className="ar-card" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '14px' }}>
+              <div>
+                <h3 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--accent-green)', margin: '0 0 4px 0' }}>
+                  Respaldo y Restauración Completa de Base de Datos (.json)
+                </h3>
+                <p style={{ fontSize: '13px', color: 'var(--text-muted)', margin: 0 }}>
+                  Exporta o importa el snapshot estructurado completo (proyectos, lotes, clientes, ventas, cobranza, usuarios y configuración).
+                </p>
+              </div>
+              <div className="ar-toolbar">
+                <button type="button" disabled={backingUp} onClick={handleBackupJson} className="ar-btn ar-btn-outline-green">
+                  {backingUp ? <ActionSpinner /> : <DownloadIcon size={16} />}
+                  {backingUp ? 'Generando...' : 'Exportar Base (.json)'}
+                </button>
+                {isAdminOrSuper && (
+                  <label className="ar-btn ar-btn-outline-purple" style={{ cursor: restoringBackup ? 'not-allowed' : 'pointer' }}>
+                    {restoringBackup && <ActionSpinner />}
+                    {restoringBackup ? 'Restaurando...' : 'Importar Respaldo (.json)'}
+                    <input type="file" accept=".json,application/json" disabled={restoringBackup} onChange={handleImportBackupJson} style={{ display: 'none' }} />
+                  </label>
+                )}
+              </div>
             </div>
-            <button type="button" disabled={backingUp} onClick={handleBackupJson} className="ar-btn ar-btn-outline-green">
-              {backingUp ? <ActionSpinner /> : <DownloadIcon size={16} />}
-              {backingUp ? 'Generando...' : 'Generar Respaldo (.json)'}
-            </button>
+
+            {/* Sincronización con Google Drive / Dropbox / OneDrive */}
+            <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: '14px' }}>
+              <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-cyan)', marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <CloudCheckIcon size={16} color="var(--accent-cyan)" /> Respaldos en Nube Externa (Google Drive · Dropbox · OneDrive)
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '12px' }}>
+                {[
+                  { key: 'google_drive', title: 'Google Drive', color: 'var(--accent-cyan)' },
+                  { key: 'dropbox', title: 'Dropbox', color: 'var(--accent-blue)' },
+                  { key: 'onedrive', title: 'OneDrive', color: 'var(--accent-purple)' }
+                ].map(prov => {
+                  const cfg = cloudDrives[prov.key] || {};
+                  return (
+                    <div key={prov.key} style={{ padding: '12px', borderRadius: '12px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <strong style={{ fontSize: '13px', color: prov.color }}>{prov.title}</strong>
+                        <span style={{ fontSize: '10px', fontWeight: 700, color: cfg.lastSyncAt ? 'var(--accent-green)' : 'var(--text-muted)' }}>
+                          {cfg.lastSyncAt ? `Último: ${cfg.lastSyncAt.slice(0, 10)}` : 'Sin respaldo'}
+                        </span>
+                      </div>
+                      <input
+                        className="ar-input"
+                        placeholder="Cuenta / Correo vinculado"
+                        value={cfg.accountEmail || ''}
+                        onChange={e => setCloudDrives(p => ({ ...p, [prov.key]: { ...cfg, accountEmail: e.target.value } }))}
+                        style={{ minHeight: '36px', fontSize: '12px' }}
+                      />
+                      <input
+                        className="ar-input"
+                        placeholder="Carpeta destino"
+                        value={cfg.folderName || ''}
+                        onChange={e => setCloudDrives(p => ({ ...p, [prov.key]: { ...cfg, folderName: e.target.value } }))}
+                        style={{ minHeight: '36px', fontSize: '12px' }}
+                      />
+                      <div className="ar-toolbar" style={{ gap: '6px' }}>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const updated = await ErpService.saveCloudDriveConfig(prov.key, { ...cfg, connected: Boolean(cfg.accountEmail) }, currentUser);
+                            setCloudDrives(updated);
+                            notify(`Configuración de ${prov.title} guardada.`);
+                          }}
+                          className="ar-btn ar-btn-sm ar-btn-secondary"
+                        >
+                          Vincular
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCloudDriveBackup(prov.key)}
+                          className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+                        >
+                          Respaldar Ahora
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -752,7 +943,7 @@ export default function SettingsView({
       {activeTab === 'receipts' && (
         <form onSubmit={(e) => handleSaveAll(e, 'MODIFICACION_TIPO_COMPROBANTE')} className="ar-card" style={{ padding: '22px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <h3 style={{ fontSize: '17px', fontWeight: 800, margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <ReceiptIcon size={20} color="var(--accent-cyan)" /> Configurador de Tipo de Comprobante (Recibo / Ticket)
+            <ReceiptIcon size={20} color="var(--accent-cyan)" /> Configurador de Tipo de Comprobante (Carta, Oficio, 80mm, 58mm)
           </h3>
 
           <div className="ar-toolbar">
@@ -761,14 +952,28 @@ export default function SettingsView({
               onClick={() => setFormData({ ...formData, receiptDefaultFormat: 'a4' })}
               className={`ar-btn ${formData.receiptDefaultFormat === 'a4' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
             >
-              Formato Carta / A4 (Oficial)
+              Carta / A4
             </button>
             <button
               type="button"
-              onClick={() => setFormData({ ...formData, receiptDefaultFormat: 'pos' })}
-              className={`ar-btn ${formData.receiptDefaultFormat === 'pos' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
+              onClick={() => setFormData({ ...formData, receiptDefaultFormat: 'oficio' })}
+              className={`ar-btn ${formData.receiptDefaultFormat === 'oficio' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
             >
-              Ticket Térmico 80mm (POS)
+              Oficio (216×356mm)
+            </button>
+            <button
+              type="button"
+              onClick={() => setFormData({ ...formData, receiptDefaultFormat: 'pos80' })}
+              className={`ar-btn ${formData.receiptDefaultFormat === 'pos80' || formData.receiptDefaultFormat === 'pos' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
+            >
+              Térmico 80mm
+            </button>
+            <button
+              type="button"
+              onClick={() => setFormData({ ...formData, receiptDefaultFormat: 'pos58' })}
+              className={`ar-btn ${formData.receiptDefaultFormat === 'pos58' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
+            >
+              Térmico 58mm
             </button>
           </div>
 

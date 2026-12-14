@@ -5,7 +5,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -42,6 +48,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
@@ -134,12 +141,14 @@ import com.example.ui.components.ArActionButton
 import com.example.ui.components.ArOutlinedActionButton
 import com.example.ui.components.ArPillFooter
 import com.example.ui.components.FloatingDraggableMenu
+import com.example.ui.components.VoiceMicIconButton
 import com.example.ui.map.InteractiveLotMap
 import com.example.ui.screens.ClientHardwareActionsBar
 import com.example.ui.screens.CreateProjectModal
 import com.example.ui.screens.DeveloperReportDialog
 import com.example.ui.screens.GovernanceAndSettingsDialog
 import com.example.ui.screens.ImmutableAuditLogDialog
+import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PaymentAndProspectRadarCard
 import com.example.ui.screens.PermissionsOnboardingDialog
 import com.example.ui.screens.ReceiptPreValidationPreviewDialog
@@ -179,6 +188,7 @@ class MainActivity : ComponentActivity() {
     setContent {
       val viewModel: MainViewModel = viewModel()
       val isDarkTheme by viewModel.isDarkTheme.collectAsStateWithLifecycle()
+      val isAuthenticated by viewModel.isAuthenticated.collectAsStateWithLifecycle()
       val currentRole by viewModel.currentRole.collectAsStateWithLifecycle()
       val authenticatedUser by viewModel.authenticatedUser.collectAsStateWithLifecycle()
       val previewRole by viewModel.previewRole.collectAsStateWithLifecycle()
@@ -201,6 +211,7 @@ class MainActivity : ComponentActivity() {
         val paymentRadar by viewModel.paymentRadar.collectAsStateWithLifecycle()
         val manualReminders by viewModel.manualReminders.collectAsStateWithLifecycle()
         val registeredUsers by viewModel.registeredUsers.collectAsStateWithLifecycle()
+        val passwordResetRequests by viewModel.passwordResetRequests.collectAsStateWithLifecycle()
         val gerenteTemplateScopes by viewModel.gerenteTemplateScopes.collectAsStateWithLifecycle()
         val permissionsDone by viewModel.permissionsWizardDone.collectAsStateWithLifecycle()
         val floatingPos by viewModel.floatingMenuPos.collectAsStateWithLifecycle()
@@ -214,8 +225,9 @@ class MainActivity : ComponentActivity() {
         val openFormat by viewModel.attachmentOpenFormat.collectAsStateWithLifecycle()
         val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
         val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
-        val companyName by viewModel.companyName.collectAsStateWithLifecycle()
-        val companyCity by viewModel.companyCity.collectAsStateWithLifecycle()
+        val companyProfile by viewModel.companyProfile.collectAsStateWithLifecycle()
+        val companyName = companyProfile.name
+        val companyCity = companyProfile.city
 
         var lotToChangeStatusId by rememberSaveable { mutableStateOf<Long?>(null) }
         var lotToReserveId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -245,6 +257,25 @@ class MainActivity : ComponentActivity() {
         val reservationConfirmationNotice = reservations.firstOrNull { it.reservationFolio == confirmedReservationFolio }
         val activeProject = projects.firstOrNull { it.id == activeProjectId } ?: projects.firstOrNull()
 
+        if (!isAuthenticated) {
+          LoginScreen(
+            companyProfile = companyProfile,
+            ambientLogoUri = ambientUri,
+            syncState = syncState,
+            currentRole = currentRole,
+            onLogin = { loginEmail, loginPass, onResult ->
+              viewModel.loginWithCredentials(loginEmail, loginPass, onResult)
+            },
+            onRequestPasswordReset = { reqEmail, reqName, reqNotes ->
+              viewModel.requestPasswordReset(reqEmail, reqName, reqNotes)
+            },
+            onCompleteSetup = { name, city, rfc, phone, agencyEmail, addr, slogan, sName, sEmail, sPass ->
+              viewModel.completeFirstRunSetup(name, city, rfc, phone, agencyEmail, addr, slogan, sName, sEmail, sPass)
+            },
+            onSyncClick = { viewModel.triggerCloudSync() },
+            onReportClick = { showDeveloperReportDialog = true }
+          )
+        } else {
         BackHandler(enabled = currentTab != MainTab.DASHBOARD) {
           viewModel.setTab(MainTab.DASHBOARD)
         }
@@ -274,7 +305,7 @@ class MainActivity : ComponentActivity() {
                 topBar = {
                   AppHeader(
                     title = currentTab.title,
-                    subtitle = if (previewRole != null) "VISTA PREVIA: ${currentRole.code}" else "AR CONTROL • ${currentRole.code}",
+                    subtitle = if (previewRole != null) "VISTA PREVIA: ${currentRole.code}" else "$companyName • ${currentRole.code}",
                     syncState = syncState,
                     isDarkTheme = isDarkTheme,
                     onToggleTheme = { viewModel.toggleTheme() },
@@ -288,7 +319,8 @@ class MainActivity : ComponentActivity() {
                     onGovernanceClick = { showGovernanceDialog = true },
                     onSyncClick = { viewModel.triggerCloudSync() },
                     onAiClick = { showAiAssistantDialog = true },
-                    onBackupClick = { viewModel.exportBackup(context) }
+                    onBackupClick = { viewModel.exportBackup(context) },
+                    onLogoutClick = { viewModel.logout() }
                   )
                 },
                 bottomBar = {
@@ -301,6 +333,8 @@ class MainActivity : ComponentActivity() {
                     ArPillFooter(
                       syncState = syncState,
                       currentRole = currentRole,
+                      userName = authenticatedUser.fullName,
+                      companyName = companyName,
                       onReportClick = { showDeveloperReportDialog = true }
                     )
                     if (!isExpandedLandscape) {
@@ -313,8 +347,16 @@ class MainActivity : ComponentActivity() {
                 }
               ) { innerPadding ->
                 Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                  when (currentTab) {
-                    MainTab.DASHBOARD -> DashboardContent(
+                  AnimatedContent(
+                    targetState = currentTab,
+                    transitionSpec = {
+                      (fadeIn(tween(190)) + slideInVertically(tween(210)) { it / 28 })
+                        .togetherWith(fadeOut(tween(130)))
+                    },
+                    label = "main_tab_transition"
+                  ) { activeTab ->
+                    when (activeTab) {
+                      MainTab.DASHBOARD -> DashboardContent(
                       projects = projects,
                       activeProjectId = activeProjectId,
                       lots = lots,
@@ -505,26 +547,29 @@ class MainActivity : ComponentActivity() {
                         }
                       }
                     )
+                    }
                   }
                 }
               }
             }
 
-            // Menú flotante movible y hamburguesa desplegable con opacidad configurable y memoria de posición
-            FloatingDraggableMenu(
-              savedOffsetX = floatingPos.first,
-              savedOffsetY = floatingPos.second,
-              savedOpacity = floatingOpacity,
-              onPositionChanged = { x, y -> viewModel.updateFloatingMenuPosition(x, y) },
-              onOpacityChanged = { op -> viewModel.updateFloatingMenuOpacity(op) },
-              currentTab = currentTab,
-              currentRole = currentRole,
-              onSelectTab = { viewModel.setTab(it) },
-              onOpenGovernance = { showGovernanceDialog = true },
-              onOpenAnalytics = { showAnalyticsDialog = true },
-              onOpenAuditLog = { showAuditDialog = true },
-              onOpenPermissions = { showPermissionsWizardManual = true }
-            )
+            // Menú flotante únicamente en pantallas compactas (oculto en horizontal/tablet para evitar navegación duplicada)
+            if (!isExpandedLandscape) {
+              FloatingDraggableMenu(
+                savedOffsetX = floatingPos.first,
+                savedOffsetY = floatingPos.second,
+                savedOpacity = floatingOpacity,
+                onPositionChanged = { x, y -> viewModel.updateFloatingMenuPosition(x, y) },
+                onOpacityChanged = { op -> viewModel.updateFloatingMenuOpacity(op) },
+                currentTab = currentTab,
+                currentRole = currentRole,
+                onSelectTab = { viewModel.setTab(it) },
+                onOpenGovernance = { showGovernanceDialog = true },
+                onOpenAnalytics = { showAnalyticsDialog = true },
+                onOpenAuditLog = { showAuditDialog = true },
+                onOpenPermissions = { showPermissionsWizardManual = true }
+              )
+            }
           }
         }
 
@@ -562,10 +607,12 @@ class MainActivity : ComponentActivity() {
             ambientOpacity = ambientOpacity,
             ambientUri = ambientUri,
             aiConfig = aiConfig,
+            companyProfile = companyProfile,
+            passwordResetRequests = passwordResetRequests,
             deviceName = viewModel.resolveDeviceName(),
             terminalId = viewModel.resolveTerminalId(),
             onDismiss = { showGovernanceDialog = false },
-            onRegisterUser = { n, e, r -> viewModel.registerGovernanceUser(n, e, r) },
+            onRegisterUser = { n, e, r, p -> viewModel.registerGovernanceUser(n, e, r, password = p) },
             onToggleGerenteTemplateScope = { viewModel.toggleGerenteTemplateScope(it) },
             onToggleUserGerenteScope = { uid, sc -> viewModel.toggleUserGerenteScope(uid, sc) },
             onCreateProjectClick = {
@@ -579,6 +626,12 @@ class MainActivity : ComponentActivity() {
             },
             onSaveContractTemplate = { pid, tpl -> viewModel.saveContractTemplateForProject(pid, tpl) },
             onUpdateAmbient = { en, op, uri -> viewModel.updateAmbientWatermark(en, op, uri) },
+            onUpdateCompanyProfile = { n, c, r, p, em, addr, sl ->
+              viewModel.updateCompanySettings(n, c, r, p, em, addr, sl)
+            },
+            onResolvePasswordReset = { reqId, newPass ->
+              viewModel.resolvePasswordReset(reqId, newPass)
+            },
             onSaveAiConfig = { p, m, ep, k -> viewModel.saveAiConfig(p, m, ep, k) },
             onTestAiConnection = { viewModel.testAiConnection() },
             onOpenPermissionsWizard = { showPermissionsWizardManual = true }
@@ -606,15 +659,6 @@ class MainActivity : ComponentActivity() {
           )
         }
 
-        if (showDeveloperReportDialog) {
-          DeveloperReportDialog(
-            deviceName = viewModel.resolveDeviceName(),
-            terminalId = viewModel.resolveTerminalId(),
-            currentRole = currentRole,
-            onDismiss = { showDeveloperReportDialog = false }
-          )
-        }
-
         if (receiptPreview != null) {
           val rp = receiptPreview!!
           ReceiptPreValidationPreviewDialog(
@@ -625,6 +669,7 @@ class MainActivity : ComponentActivity() {
             concept = rp.concept,
             paymentMethod = rp.paymentMethod,
             bodyText = rp.bodyText,
+            companyProfile = companyProfile,
             onDismiss = { receiptPreview = null }
           )
         }
@@ -943,6 +988,16 @@ class MainActivity : ComponentActivity() {
             }
           )
         }
+        } // end else isAuthenticated
+
+        if (showDeveloperReportDialog) {
+          DeveloperReportDialog(
+            deviceName = viewModel.resolveDeviceName(),
+            terminalId = viewModel.resolveTerminalId(),
+            currentRole = currentRole,
+            onDismiss = { showDeveloperReportDialog = false }
+          )
+        }
       }
     }
   }
@@ -963,7 +1018,8 @@ fun AppHeader(
   onGovernanceClick: () -> Unit = {},
   onSyncClick: () -> Unit,
   onAiClick: () -> Unit,
-  onBackupClick: () -> Unit
+  onBackupClick: () -> Unit,
+  onLogoutClick: () -> Unit = {}
 ) {
   TopAppBar(
     title = {
@@ -1000,6 +1056,9 @@ fun AppHeader(
       }
       IconButton(onClick = onBackupClick, modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_backup")) {
         Icon(Icons.Default.Backup, contentDescription = "Backup JSON", tint = MaterialTheme.colorScheme.onSurface)
+      }
+      IconButton(onClick = onLogoutClick, modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_logout")) {
+        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Cerrar sesión", tint = LotSold)
       }
       Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1329,13 +1388,23 @@ fun LotsInventoryContent(
     Text("INVENTARIO COMERCIAL (${filteredLots.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp)
     Spacer(modifier = Modifier.height(8.dp))
 
-    OutlinedTextField(
-      value = searchQuery,
-      onValueChange = { searchQuery = it },
-      modifier = Modifier.fillMaxWidth().testTag("lots_search_input"),
-      placeholder = { Text("Buscar por manzana o lote...") },
-      singleLine = true
-    )
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      OutlinedTextField(
+        value = searchQuery,
+        onValueChange = { searchQuery = it },
+        modifier = Modifier.weight(1f).testTag("lots_search_input"),
+        placeholder = { Text("Buscar por manzana o lote...") },
+        singleLine = true
+      )
+      VoiceMicIconButton(
+        prompt = "Buscar lote o manzana por voz",
+        onResult = { spoken -> searchQuery = spoken }
+      )
+    }
 
     Spacer(modifier = Modifier.height(10.dp))
 
@@ -2054,9 +2123,22 @@ fun AiAssistantDialog(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-          OutlinedTextField(value = promptInput, onValueChange = { promptInput = it }, placeholder = { Text("Pregunta sobre inventario real...", fontSize = 11.sp) }, modifier = Modifier.weight(1f), singleLine = true)
-          Spacer(modifier = Modifier.width(6.dp))
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          OutlinedTextField(
+            value = promptInput,
+            onValueChange = { promptInput = it },
+            placeholder = { Text("Pregunta sobre inventario real...", fontSize = 11.sp) },
+            modifier = Modifier.weight(1f),
+            singleLine = true
+          )
+          VoiceMicIconButton(
+            prompt = "Dictar consulta para AR AI",
+            onResult = { spoken -> promptInput = if (promptInput.isBlank()) spoken else "$promptInput $spoken" }
+          )
           IconButton(
             enabled = !isLoading,
             onClick = {
@@ -2122,6 +2204,17 @@ fun FormalReservationDialog(
         OutlinedTextField(value = advisorInput, onValueChange = { advisorInput = it }, label = { Text("Asesor Responsable") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(value = paymentMethodInput, onValueChange = { paymentMethodInput = it }, label = { Text("Método de Pago") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
         OutlinedTextField(value = referenceInput, onValueChange = { referenceInput = it }, label = { Text("Referencia / Folio SPEI") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          OutlinedTextField(value = notesInput, onValueChange = { notesInput = it }, label = { Text("Notas de apartado") }, modifier = Modifier.weight(1f))
+          VoiceMicIconButton(
+            prompt = "Dictar nota de apartado",
+            onResult = { spoken -> notesInput = if (notesInput.isBlank()) spoken else "$notesInput $spoken" }
+          )
+        }
         if (errorMessage != null) Text(errorMessage!!, color = LotSold, fontSize = 12.sp)
       }
     },
@@ -2232,7 +2325,17 @@ fun NewClientDialog(
         OutlinedTextField(value = rfc, onValueChange = { rfc = it }, label = { Text("RFC o CURP") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(value = advisor, onValueChange = { advisor = it }, label = { Text("Asesor Asignado") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(value = address, onValueChange = { address = it }, label = { Text("Dirección") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notas") }, modifier = Modifier.fillMaxWidth())
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Notas") }, modifier = Modifier.weight(1f))
+          VoiceMicIconButton(
+            prompt = "Dictar notas del cliente",
+            onResult = { spoken -> notes = if (notes.isBlank()) spoken else "$notes $spoken" }
+          )
+        }
       }
     },
     confirmButton = {
@@ -2351,7 +2454,17 @@ fun CancelReservationReasonDialog(
     text = {
       Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Esta acción conserva el registro histórico como CANCELADA y libera el lote a DISPONIBLE.", fontSize = 12.sp)
-        OutlinedTextField(value = reason, onValueChange = { reason = it; error = null }, label = { Text("Motivo obligatorio (mín. 5 caracteres)") }, modifier = Modifier.fillMaxWidth())
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          OutlinedTextField(value = reason, onValueChange = { reason = it; error = null }, label = { Text("Motivo obligatorio (mín. 5 caracteres)") }, modifier = Modifier.weight(1f))
+          VoiceMicIconButton(
+            prompt = "Dictar motivo de cancelación",
+            onResult = { spoken -> reason = if (reason.isBlank()) spoken else "$reason $spoken"; error = null }
+          )
+        }
         if (error != null) Text(error!!, color = LotSold, fontSize = 11.sp)
       }
     },

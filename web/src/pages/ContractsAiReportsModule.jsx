@@ -1,12 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { ErpService } from '../lib/erpService';
+import { DataService } from '../lib/supabaseClient';
 import { canPerformAction, canManageContractTemplates, MODULES } from '../lib/permissions';
 import { formatMXN } from '../lib/financialEngine';
 import { buildContractPdf, buildExecutiveReportPdf } from '../lib/pdfGenerator';
 import { ActionSpinner, SkeletonTable, ResponsiveActionGroup } from '../components/UIPrimitives';
 import { DocumentOutputCenterModal } from '../components/DocumentOutputCenterModal';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
+import { VoiceMicButton } from '../components/VoiceMicButton';
 import { FileTextIcon, SparklesIcon, DownloadIcon, BarChartIcon, EyeIcon, PrinterIcon, PenToolIcon } from '../components/Icons';
 
 const STATE_KEY = 'ar_contracts_state';
@@ -52,6 +54,14 @@ export default function ContractsAiReportsModule({
   const [showExecReportModal, setShowExecReportModal] = useState(false);
   const [showContractModal, setShowContractModal] = useState(false);
   const [previewDoc, setPreviewDoc] = useState(null);
+  const [driveCfg, setDriveCfg] = useState(() => ErpService.getCloudDriveConfig());
+  const [backingUpDrive, setBackingUpDrive] = useState(false);
+  const [assignments, setAssignments] = useState(() => ErpService.getContractAssignments());
+  const [teamUsers, setTeamUsers] = useState([]);
+  const [assignProject, setAssignProject] = useState('Todos');
+  const [assignUserEmail, setAssignUserEmail] = useState('');
+  const [assignPinned, setAssignPinned] = useState(true);
+  const templateTextareaRef = useRef(null);
 
   // Asistente IA AR Control Lotes
   const [aiInput, setAiInput] = useState('');
@@ -78,12 +88,13 @@ export default function ContractsAiReportsModule({
 
   const loadData = async () => {
     setLoading(true);
-    const [tpls, deeds, sls, docList, rep] = await Promise.all([
+    const [tpls, deeds, sls, docList, rep, usrList] = await Promise.all([
       ErpService.getContractTemplates(),
       ErpService.getDeedingDeliveries(),
       ErpService.getSales(),
       ErpService.getRecordDocuments(),
-      ErpService.computeConsolidatedExecutiveReport()
+      ErpService.computeConsolidatedExecutiveReport(),
+      DataService.getUsersWithPermissions()
     ]);
     setTemplates(tpls);
     setDeedingList(deeds);
@@ -91,6 +102,9 @@ export default function ContractsAiReportsModule({
     setDocs(docList);
     setExecReport(rep);
     setAnalytics(rep?.analytics || null);
+    setTeamUsers(Array.isArray(usrList) ? usrList : []);
+    setDriveCfg(ErpService.getCloudDriveConfig());
+    setAssignments(ErpService.getContractAssignments());
     const chosenTpl = tpls.find(t => t.id === selectedTemplateId) || tpls[0];
     if (chosenTpl) {
       setSelectedTemplateId(chosenTpl.id);
@@ -199,15 +213,16 @@ export default function ContractsAiReportsModule({
           </div>
         )}
 
-        <form onSubmit={(e) => { e.preventDefault(); sendAiQuery(aiInput); }} style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+        <form onSubmit={(e) => { e.preventDefault(); sendAiQuery(aiInput); }} className="ar-input-mic-row" style={{ flexWrap: 'wrap' }}>
           <input
             type="text"
             className="ar-input"
             placeholder="Pregunta sobre lotes disponibles, ingresos del mes, cartera vencida..."
             value={aiInput}
             onChange={e => setAiInput(e.target.value)}
-            style={{ flex: '1 1 240px' }}
+            style={{ flex: '1 1 240px', minWidth: 0 }}
           />
+          <VoiceMicButton onTranscript={(t) => setAiInput(prev => (prev ? `${prev} ${t}` : t))} />
           <button type="submit" disabled={aiLoading} className="ar-btn ar-btn-purple">
             {aiLoading && <ActionSpinner />}
             {aiLoading ? 'Consultando...' : 'Consultar IA'}
@@ -385,6 +400,10 @@ export default function ContractsAiReportsModule({
     const vars = {
       '{{empresa_nombre}}': companySettings?.name || 'AR CONTROL INTELIGENTE',
       '{{empresa_rfc}}': companySettings?.rfc || 'ACI261019HDR',
+      '{{empresa_domicilio}}': companySettings?.fiscalAddress || 'Domicilio por configurar',
+      '{{empresa_telefono}}': companySettings?.phone || '—',
+      '{{empresa_correo}}': companySettings?.email || '—',
+      '{{empresa_slogan}}': companySettings?.slogan || 'Control Inmobiliario Inteligente',
       '{{cliente_nombre}}': activeSale?.client_name || '— (Sin venta formalizada seleccionada)',
       '{{proyecto_nombre}}': activeSale?.project_name || matchedLot?.project_name || projects[0]?.name || '—',
       '{{lote_clave}}': lotLabel,
@@ -405,6 +424,44 @@ export default function ContractsAiReportsModule({
       text = text.split(k).join(v);
     });
     return text;
+  };
+
+  const handleEditorClipboard = async (action) => {
+    const el = templateTextareaRef.current;
+    if (action === 'selectAll' && el) {
+      el.focus();
+      el.select();
+      return;
+    }
+    if (action === 'copy') {
+      const sel = el && el.selectionStart !== el.selectionEnd
+        ? editingBody.slice(el.selectionStart, el.selectionEnd)
+        : editingBody;
+      try { await navigator.clipboard.writeText(sel); notify('Texto copiado al portapapeles.'); } catch { /* ignore */ }
+      return;
+    }
+    if (action === 'cut' && el) {
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      if (start !== end) {
+        const sel = editingBody.slice(start, end);
+        try { await navigator.clipboard.writeText(sel); } catch { /* ignore */ }
+        setEditingBody(editingBody.slice(0, start) + editingBody.slice(end));
+        notify('Texto cortado.');
+      }
+      return;
+    }
+    if (action === 'paste') {
+      try {
+        const clip = await navigator.clipboard.readText();
+        if (clip) {
+          setEditingBody(prev => `${prev || ''}${clip}`);
+          notify('Texto pegado desde portapapeles.');
+        }
+      } catch {
+        notify('Usa Ctrl+V / Pegar del dispositivo para insertar desde el portapapeles.', 'info');
+      }
+    }
   };
 
   const handleImportCustomTemplate = (e) => {
@@ -569,7 +626,18 @@ export default function ContractsAiReportsModule({
                     <input type="file" accept=".txt,.md,.html,.json" onChange={handleImportCustomTemplate} style={{ display: 'none' }} />
                   </label>
                 </div>
+                <div className="ar-toolbar" style={{ gap: '6px' }}>
+                  <button type="button" onClick={() => handleEditorClipboard('selectAll')} className="ar-btn ar-btn-sm ar-btn-secondary">Selec. todo</button>
+                  <button type="button" onClick={() => handleEditorClipboard('copy')} className="ar-btn ar-btn-sm ar-btn-secondary">Copiar</button>
+                  <button type="button" onClick={() => handleEditorClipboard('cut')} className="ar-btn ar-btn-sm ar-btn-secondary">Cortar</button>
+                  <button type="button" onClick={() => handleEditorClipboard('paste')} className="ar-btn ar-btn-sm ar-btn-secondary">Pegar</button>
+                  <button type="button" onClick={() => window.print()} className="ar-btn ar-btn-sm ar-btn-outline-cyan">
+                    <PrinterIcon size={13} /> Imprimir
+                  </button>
+                  <VoiceMicButton onTranscript={(t) => setEditingBody(prev => (prev ? `${prev} ${t}` : t))} />
+                </div>
                 <textarea
+                  ref={templateTextareaRef}
                   rows={12}
                   className="ar-input"
                   value={editingBody}
@@ -610,6 +678,91 @@ export default function ContractsAiReportsModule({
             {renderContractText(editingBody)}
           </div>
         </div>
+
+        {/* Asignación y Fijado por Proyecto / Usuario */}
+        {canEditTemplates && (
+          <div className="no-print" style={{ marginTop: '14px', padding: '14px', borderRadius: '12px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-cyan)' }}>
+              Asignación y Fijado de Plantilla por Proyecto o Usuario
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+              <select className="ar-input" value={assignProject} onChange={e => setAssignProject(e.target.value)}>
+                <option value="Todos">Todos los proyectos</option>
+                {projects.map(p => <option key={p.id || p.code} value={p.name}>{p.name}</option>)}
+              </select>
+              <select className="ar-input" value={assignUserEmail} onChange={e => setAssignUserEmail(e.target.value)}>
+                <option value="">Todos los usuarios</option>
+                {teamUsers.map(u => <option key={u.id || u.email} value={u.email}>{u.name} ({u.role})</option>)}
+              </select>
+              <label style={{ fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <input type="checkbox" checked={assignPinned} onChange={e => setAssignPinned(e.target.checked)} />
+                Fijar plantilla
+              </label>
+              <button
+                type="button"
+                onClick={async () => {
+                  const targetUsr = teamUsers.find(u => u.email === assignUserEmail);
+                  const res = await ErpService.assignContractToTarget({
+                    templateId: activeTemplate?.id,
+                    templateTitle: activeTemplate?.title,
+                    projectName: assignProject,
+                    saleId: activeSale?.id || null,
+                    assignedUserEmail: assignUserEmail,
+                    assignedUserName: targetUsr?.name || '',
+                    pinned: assignPinned,
+                    user
+                  });
+                  if (!res.success) return notify(res.error, 'error');
+                  setAssignments(res.list || []);
+                  notify(`✅ Plantilla asignada y fijada para ${assignProject}${targetUsr ? ` / ${targetUsr.name}` : ''}.`);
+                }}
+                className="ar-btn ar-btn-sm ar-btn-outline-purple"
+              >
+                Asignar / Fijar Contrato
+              </button>
+            </div>
+            {assignments.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                {assignments.slice(0, 6).map(a => (
+                  <span key={a.id} style={{ fontSize: '11px', padding: '4px 10px', borderRadius: '8px', backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-subtle)' }}>
+                    {a.pinned ? '📌 ' : ''}{a.template_title} → <strong>{a.project_name}</strong>{a.assigned_user_name ? ` · ${a.assigned_user_name}` : ''}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Estado de Respaldo Google Drive / Nube */}
+      <div className="ar-card no-print" style={{ padding: '16px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+        <div>
+          <div style={{ fontSize: '13px', fontWeight: 800, color: 'var(--accent-green)' }}>
+            Respaldo Documental & Google Drive ({driveCfg?.google_drive?.connected ? 'Conectado' : 'Modo Local Seguro'})
+          </div>
+          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
+            Carpeta destino: {driveCfg?.google_drive?.folderName || 'AR_CONTROL_LOTES_BACKUPS'}
+            {driveCfg?.google_drive?.lastSyncAt ? ` · Último respaldo: ${driveCfg.google_drive.lastSyncAt.slice(0, 16).replace('T', ' ')}` : ''}
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={backingUpDrive}
+          onClick={async () => {
+            setBackingUpDrive(true);
+            try {
+              const res = await ErpService.triggerCloudDriveBackup({ provider: 'google_drive', user });
+              setDriveCfg(res.config);
+              notify(res.mode === 'api_uploaded' ? '✅ Respaldo subido a Google Drive.' : '✅ Respaldo local consolidado generado.');
+            } finally {
+              setBackingUpDrive(false);
+            }
+          }}
+          className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+        >
+          {backingUpDrive ? <ActionSpinner size={12} /> : null}
+          {backingUpDrive ? 'Respaldando...' : 'Respaldar Ahora'}
+        </button>
       </div>
 
       {/* Control de Escrituración y Entrega Física */}

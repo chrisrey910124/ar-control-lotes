@@ -1,10 +1,44 @@
-import React, { useState } from 'react';
-import { SearchIcon, XIcon, UsersIcon, BuildingIcon } from './Icons';
+import React, { useState, useEffect } from 'react';
+import { SearchIcon, XIcon, UsersIcon, BuildingIcon, FileTextIcon, ReceiptIcon, SparklesIcon } from './Icons';
 import { LotStatusBadge } from './UIPrimitives';
 import { VoiceMicButton } from './VoiceMicButton';
+import { ErpService } from '../lib/erpService';
+import { formatMXN } from '../lib/financialEngine';
 
-export const GlobalSearchModal = ({ isOpen, onClose, onNavigate, lots = [], clients = [] }) => {
+export const GlobalSearchModal = ({ isOpen, onClose, onNavigate, lots = [], clients = [], projects = [], user = null }) => {
   const [query, setQuery] = useState('');
+  const [extraIndex, setExtraIndex] = useState({
+    payments: [],
+    quotations: [],
+    contracts: [],
+    staff: [],
+    workspace: [],
+    marketing: []
+  });
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    Promise.all([
+      ErpService.getPayments(),
+      ErpService.getQuotations(),
+      ErpService.getContractTemplates(),
+      ErpService.getStaffMembers(),
+      ErpService.getWorkspaceItems({ user }),
+      ErpService.getMarketingMedia()
+    ]).then(([payments, quotations, contracts, staff, workspace, marketing]) => {
+      if (cancelled) return;
+      setExtraIndex({
+        payments: Array.isArray(payments) ? payments : [],
+        quotations: Array.isArray(quotations) ? quotations : [],
+        contracts: Array.isArray(contracts) ? contracts : [],
+        staff: Array.isArray(staff) ? staff : [],
+        workspace: Array.isArray(workspace) ? workspace : [],
+        marketing: Array.isArray(marketing) ? marketing : []
+      });
+    }).catch(() => { /* fallback safe */ });
+    return () => { cancelled = true; };
+  }, [isOpen, user?.email]);
 
   if (!isOpen) return null;
 
@@ -12,21 +46,94 @@ export const GlobalSearchModal = ({ isOpen, onClose, onNavigate, lots = [], clie
 
   const filteredLots = q
     ? lots.filter(l =>
-        (l.id || '').toLowerCase().includes(q) ||
-        (l.block || '').toLowerCase().includes(q) ||
-        (l.lot_number || '').toLowerCase().includes(q) ||
-        (l.client_name && l.client_name.toLowerCase().includes(q))
+        [l.id, l.block, l.lot_number, l.client_name, l.project_name]
+          .some(v => String(v || '').toLowerCase().includes(q))
       )
     : [];
 
   const filteredClients = q
     ? clients.filter(c =>
-        (c.full_name || c.name || '').toLowerCase().includes(q) ||
-        (c.email || '').toLowerCase().includes(q) ||
-        (c.phone || '').toLowerCase().includes(q) ||
-        (c.interested_lot || '').toLowerCase().includes(q)
+        [c.full_name, c.name, c.email, c.phone, c.interested_lot]
+          .some(v => String(v || '').toLowerCase().includes(q))
       )
     : [];
+
+  const filteredProjects = q
+    ? projects.filter(p =>
+        [p.name, p.code, p.municipality, p.location]
+          .some(v => String(v || '').toLowerCase().includes(q))
+      )
+    : [];
+
+  const filteredPayments = q
+    ? extraIndex.payments.filter(p =>
+        [p.folio, p.client_name, p.lot_label, p.concept, p.bank_reference]
+          .some(v => String(v || '').toLowerCase().includes(q))
+      )
+    : [];
+
+  const filteredQuotations = q
+    ? extraIndex.quotations.filter(qt =>
+        [qt.folio, qt.client_name, qt.lot_label, qt.lot_id]
+          .some(v => String(v || '').toLowerCase().includes(q))
+      )
+    : [];
+
+  const filteredContracts = q
+    ? extraIndex.contracts.filter(ct =>
+        [ct.title, ct.code, ct.doc_type]
+          .some(v => String(v || '').toLowerCase().includes(q))
+      )
+    : [];
+
+  const filteredStaff = q
+    ? extraIndex.staff.filter(st =>
+        [st.full_name, st.role_title, st.department, st.email]
+          .some(v => String(v || '').toLowerCase().includes(q))
+      )
+    : [];
+
+  const filteredWorkspace = q
+    ? extraIndex.workspace.filter(w =>
+        [w.title, w.content, w.related_client, w.type]
+          .some(v => String(v || '').toLowerCase().includes(q))
+      )
+    : [];
+
+  const filteredMarketing = q
+    ? extraIndex.marketing.filter(m =>
+        [m.title, m.category, m.project_name, m.format]
+          .some(v => String(v || '').toLowerCase().includes(q))
+      )
+    : [];
+
+  const jumpTo = (view) => {
+    onNavigate(view);
+    onClose();
+  };
+
+  const renderSection = (title, color, count, items, renderItem) => {
+    if (count === 0) return null;
+    return (
+      <div style={{ marginBottom: '18px' }}>
+        <div style={{ fontSize: '11px', fontWeight: 800, color, textTransform: 'uppercase', letterSpacing: '0.8px', marginBottom: '8px' }}>
+          {title} ({count})
+        </div>
+        {items.slice(0, 5).map(renderItem)}
+      </div>
+    );
+  };
+
+  const totalMatches =
+    filteredLots.length +
+    filteredClients.length +
+    filteredProjects.length +
+    filteredPayments.length +
+    filteredQuotations.length +
+    filteredContracts.length +
+    filteredStaff.length +
+    filteredWorkspace.length +
+    filteredMarketing.length;
 
   return (
     <div
@@ -38,7 +145,7 @@ export const GlobalSearchModal = ({ isOpen, onClose, onNavigate, lots = [], clie
         className="ar-modal-panel"
         onClick={(e) => e.stopPropagation()}
         style={{
-          maxWidth: '660px',
+          maxWidth: '720px',
           backgroundColor: 'var(--bg-card)',
           borderRadius: '18px',
           border: '1px solid var(--accent-cyan)',
@@ -48,18 +155,15 @@ export const GlobalSearchModal = ({ isOpen, onClose, onNavigate, lots = [], clie
         }}
       >
         {/* Search Header */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
+        <div className="ar-input-mic-row" style={{
           padding: '16px 20px',
           borderBottom: '1px solid var(--border-subtle)',
-          gap: '10px',
-          minWidth: 0
+          gap: '10px'
         }}>
           <SearchIcon size={20} color="var(--accent-cyan)" style={{ flexShrink: 0 }} />
           <input
             type="text"
-            placeholder="Buscar lote (ej. LOT-A01, MZA-B), cliente, folio o teléfono..."
+            placeholder="Buscar lote, cliente, proyecto, recibo, cotización, contrato, personal o nota..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             autoFocus
@@ -69,7 +173,7 @@ export const GlobalSearchModal = ({ isOpen, onClose, onNavigate, lots = [], clie
               backgroundColor: 'transparent',
               border: 'none',
               color: 'var(--text-main)',
-              fontSize: '15px',
+              fontSize: '14.5px',
               outline: 'none'
             }}
           />
@@ -88,100 +192,217 @@ export const GlobalSearchModal = ({ isOpen, onClose, onNavigate, lots = [], clie
         </div>
 
         {/* Results Area */}
-        <div style={{ maxHeight: '60dvh', overflowY: 'auto', padding: '16px 20px' }}>
+        <div style={{ maxHeight: '62dvh', overflowY: 'auto', padding: '16px 20px' }}>
           {!q ? (
-            <div style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '32px 16px', fontSize: '13px' }}>
-              Escribe un identificador de lote, manzana, nombre de cliente o teléfono para buscar en todo el inventario y CRM...
+            <div style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '30px 16px', fontSize: '13px' }}>
+              Busca en todo el ERP: inventario de lotes, CRM, proyectos, cobros/recibos, cotizaciones, contratos, personal, notas y marketing.
             </div>
           ) : (
             <div>
-              {/* Lots Results */}
-              <div style={{ marginBottom: '20px' }}>
-                <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--accent-cyan)', textTransform: 'uppercase', letterSpacing: '0.8px', marginBottom: '10px' }}>
-                  Lotes Encontrados ({filteredLots.length})
-                </div>
-                {filteredLots.length === 0 ? (
-                  <div style={{ color: 'var(--text-subtle)', fontSize: '13px' }}>No hay lotes coincidentes.</div>
-                ) : (
-                  filteredLots.slice(0, 6).map(lot => (
-                    <div
-                      key={lot.id}
-                      onClick={() => {
-                        onNavigate('map');
-                        onClose();
-                      }}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        padding: '10px 12px',
-                        borderRadius: '10px',
-                        cursor: 'pointer',
-                        border: '1px solid var(--border-subtle)',
-                        marginBottom: '8px',
-                        backgroundColor: 'var(--bg-surface)'
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <BuildingIcon size={16} color="var(--accent-cyan)" />
-                        <div>
-                          <div style={{ fontWeight: 700, fontSize: '13px' }}>
-                            {lot.id} • {lot.block} Lote {lot.lot_number}
-                          </div>
-                          <div className="tabular-nums" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                            {lot.area} m² • ${Number(lot.total_price || 0).toLocaleString('es-MX')} MXN
-                            {lot.client_name ? ` • ${lot.client_name}` : ''}
-                          </div>
-                        </div>
+              {renderSection('Lotes Encontrados', 'var(--accent-cyan)', filteredLots.length, filteredLots, (lot) => (
+                <div
+                  key={lot.id}
+                  onClick={() => jumpTo('map')}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    padding: '10px 12px', borderRadius: '10px', cursor: 'pointer',
+                    border: '1px solid var(--border-subtle)', marginBottom: '8px', backgroundColor: 'var(--bg-surface)'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <BuildingIcon size={16} color="var(--accent-cyan)" />
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: '13px' }}>{lot.id} • {lot.block} Lote {lot.lot_number}</div>
+                      <div className="tabular-nums" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                        {lot.area} m² • ${Number(lot.total_price || 0).toLocaleString('es-MX')} MXN{lot.client_name ? ` • ${lot.client_name}` : ''}
                       </div>
-                      <LotStatusBadge status={lot.status} />
                     </div>
-                  ))
-                )}
-              </div>
+                  </div>
+                  <LotStatusBadge status={lot.status} />
+                </div>
+              ))}
 
-              {/* Clients Results */}
-              <div>
-                <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--accent-purple)', textTransform: 'uppercase', letterSpacing: '0.8px', marginBottom: '10px' }}>
-                  Clientes / Prospectos CRM ({filteredClients.length})
-                </div>
-                {filteredClients.length === 0 ? (
-                  <div style={{ color: 'var(--text-subtle)', fontSize: '13px' }}>No hay clientes coincidentes.</div>
-                ) : (
-                  filteredClients.slice(0, 6).map(client => (
-                    <div
-                      key={client.id}
-                      onClick={() => {
-                        onNavigate('crm');
-                        onClose();
-                      }}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        padding: '10px 12px',
-                        borderRadius: '10px',
-                        cursor: 'pointer',
-                        border: '1px solid var(--border-subtle)',
-                        marginBottom: '8px',
-                        backgroundColor: 'var(--bg-surface)'
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                        <UsersIcon size={16} color="var(--accent-purple)" />
-                        <div>
-                          <div style={{ fontWeight: 700, fontSize: '13px' }}>{client.full_name || client.name}</div>
-                          <div className="tabular-nums" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                            {client.phone} • {client.email}
-                          </div>
-                        </div>
+              {renderSection('Clientes / Prospectos CRM', 'var(--accent-purple)', filteredClients.length, filteredClients, (client) => (
+                <div
+                  key={client.id}
+                  onClick={() => jumpTo('clients')}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    padding: '10px 12px', borderRadius: '10px', cursor: 'pointer',
+                    border: '1px solid var(--border-subtle)', marginBottom: '8px', backgroundColor: 'var(--bg-surface)'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <UsersIcon size={16} color="var(--accent-purple)" />
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: '13px' }}>{client.full_name || client.name}</div>
+                      <div className="tabular-nums" style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                        {client.phone} • {client.email}
                       </div>
-                      <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--accent-purple)' }}>
-                        {client.status}
-                      </span>
                     </div>
-                  ))
-                )}
+                  </div>
+                  <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--accent-purple)' }}>{client.status}</span>
+                </div>
+              ))}
+
+              {renderSection('Proyectos y Desarrollos', 'var(--accent-green)', filteredProjects.length, filteredProjects, (p) => (
+                <div
+                  key={p.id || p.code}
+                  onClick={() => jumpTo('projects')}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    padding: '10px 12px', borderRadius: '10px', cursor: 'pointer',
+                    border: '1px solid var(--border-subtle)', marginBottom: '8px', backgroundColor: 'var(--bg-surface)'
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '13px' }}>{p.name} ({p.code})</div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{p.municipality || p.location || 'Desarrollo registrado'}</div>
+                  </div>
+                  <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--accent-green)' }}>Proyecto</span>
+                </div>
+              ))}
+
+              {renderSection('Cobros y Recibos', 'var(--accent-green)', filteredPayments.length, filteredPayments, (pay) => (
+                <div
+                  key={pay.id}
+                  onClick={() => jumpTo('cash')}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    padding: '10px 12px', borderRadius: '10px', cursor: 'pointer',
+                    border: '1px solid var(--border-subtle)', marginBottom: '8px', backgroundColor: 'var(--bg-surface)'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <ReceiptIcon size={16} color="var(--accent-green)" />
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: '13px' }}>{pay.folio} • {pay.client_name}</div>
+                      <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{pay.lot_label} · {pay.concept}</div>
+                    </div>
+                  </div>
+                  <strong className="tabular-nums" style={{ color: 'var(--accent-green)', fontSize: '12px' }}>${formatMXN(pay.amount)}</strong>
+                </div>
+              ))}
+
+              {renderSection('Cotizaciones Guardadas', 'var(--accent-amber)', filteredQuotations.length, filteredQuotations, (qt) => (
+                <div
+                  key={qt.id}
+                  onClick={() => jumpTo('quotations')}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    padding: '10px 12px', borderRadius: '10px', cursor: 'pointer',
+                    border: '1px solid var(--border-subtle)', marginBottom: '8px', backgroundColor: 'var(--bg-surface)'
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '13px' }}>{qt.folio} • {qt.client_name}</div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{qt.lot_label || qt.lot_id}</div>
+                  </div>
+                  <strong className="tabular-nums" style={{ color: 'var(--accent-amber)', fontSize: '12px' }}>${formatMXN(qt.final_price)}</strong>
+                </div>
+              ))}
+
+              {renderSection('Contratos y Plantillas', 'var(--accent-cyan)', filteredContracts.length, filteredContracts, (ct) => (
+                <div
+                  key={ct.id}
+                  onClick={() => jumpTo('contracts')}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    padding: '10px 12px', borderRadius: '10px', cursor: 'pointer',
+                    border: '1px solid var(--border-subtle)', marginBottom: '8px', backgroundColor: 'var(--bg-surface)'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <FileTextIcon size={15} color="var(--accent-cyan)" />
+                    <span style={{ fontWeight: 700, fontSize: '13px' }}>{ct.title}</span>
+                  </div>
+                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{ct.code}</span>
+                </div>
+              ))}
+
+              {renderSection('Personal y Nómina CRM', 'var(--accent-purple)', filteredStaff.length, filteredStaff, (st) => (
+                <div
+                  key={st.id}
+                  onClick={() => jumpTo('crm')}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    padding: '10px 12px', borderRadius: '10px', cursor: 'pointer',
+                    border: '1px solid var(--border-subtle)', marginBottom: '8px', backgroundColor: 'var(--bg-surface)'
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '13px' }}>{st.full_name}</div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{st.role_title} · Área {st.department}</div>
+                  </div>
+                  <span style={{ fontSize: '11px', color: 'var(--accent-purple)' }}>{st.status}</span>
+                </div>
+              ))}
+
+              {renderSection('Espacio de Trabajo (Notas / Recordatorios)', 'var(--accent-cyan)', filteredWorkspace.length, filteredWorkspace, (w) => (
+                <div
+                  key={w.id}
+                  onClick={() => jumpTo('chat')}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    padding: '10px 12px', borderRadius: '10px', cursor: 'pointer',
+                    border: '1px solid var(--border-subtle)', marginBottom: '8px', backgroundColor: 'var(--bg-surface)'
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '13px' }}>{w.title}</div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{w.type} {w.related_client ? `· ${w.related_client}` : ''}</div>
+                  </div>
+                  <span style={{ fontSize: '11px', color: 'var(--accent-cyan)' }}>{w.visibility || 'PRIVADO'}</span>
+                </div>
+              ))}
+
+              {renderSection('Marketing Digital', 'var(--accent-purple)', filteredMarketing.length, filteredMarketing, (m) => (
+                <div
+                  key={m.id}
+                  onClick={() => jumpTo('marketing')}
+                  style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    padding: '10px 12px', borderRadius: '10px', cursor: 'pointer',
+                    border: '1px solid var(--border-subtle)', marginBottom: '8px', backgroundColor: 'var(--bg-surface)'
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: '13px' }}>{m.title}</div>
+                    <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{m.category} · {m.project_name}</div>
+                  </div>
+                  <span style={{ fontSize: '11px', color: 'var(--accent-purple)' }}>{m.format}</span>
+                </div>
+              ))}
+
+              {totalMatches === 0 && (
+                <div style={{ textAlign: 'center', padding: '18px 12px', color: 'var(--text-muted)', fontSize: '13px' }}>
+                  Sin coincidencias directas para "{query}".
+                </div>
+              )}
+
+              {/* Asistente IA quick jump */}
+              <div
+                onClick={() => jumpTo('ai')}
+                style={{
+                  marginTop: '10px',
+                  padding: '12px 14px',
+                  borderRadius: '12px',
+                  backgroundColor: 'rgba(176, 38, 255, 0.12)',
+                  border: '1px solid rgba(176, 38, 255, 0.4)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                  cursor: 'pointer'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <SparklesIcon size={17} color="var(--accent-purple)" />
+                  <span style={{ fontSize: '12.5px', fontWeight: 700 }}>
+                    Consultar "{query}" en el Asistente IA ERP →
+                  </span>
+                </div>
+                <span style={{ fontSize: '11px', color: 'var(--accent-cyan)', fontWeight: 800 }}>IA</span>
               </div>
             </div>
           )}
@@ -190,3 +411,4 @@ export const GlobalSearchModal = ({ isOpen, onClose, onNavigate, lots = [], clie
     </div>
   );
 };
+

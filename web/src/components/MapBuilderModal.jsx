@@ -344,6 +344,7 @@ export function MapBuilderModal({ isOpen, onClose, projectName, currentProject, 
               width={900 * zoom}
               height={540 * zoom}
               viewBox="0 0 900 540"
+              preserveAspectRatio="xMidYMid meet"
               style={{ position: 'absolute', inset: 0, cursor: 'crosshair' }}
             >
               {lots.filter(l => l.polygon_geojson?.coordinates?.[0]).map(l => {

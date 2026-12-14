@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { ErpService } from '../lib/erpService';
 import { DataService } from '../lib/supabaseClient';
+import { VoiceMicButton } from '../components/VoiceMicButton';
 import {
   UsersIcon,
   FileTextIcon,
@@ -13,7 +14,8 @@ import {
   PaperclipIcon,
   SendIcon,
   SearchIcon,
-  XIcon
+  XIcon,
+  ShareIcon
 } from '../components/Icons';
 
 const WORKSPACE_TABS = [
@@ -47,7 +49,7 @@ export const TeamChat = ({ user, currentProject, projectsList = [], onToast }) =
   const [dueDate, setDueDate] = useState(new Date().toISOString().slice(0, 10));
   const [dueTime, setDueTime] = useState('10:00');
   const [priority, setPriority] = useState('MEDIA');
-  const [visibility, setVisibility] = useState('EQUIPO');
+  const [visibility, setVisibility] = useState('PRIVADO');
   const [issueKind, setIssueKind] = useState('DUDA');
   const [content, setContent] = useState('');
 
@@ -388,16 +390,17 @@ export const TeamChat = ({ user, currentProject, projectsList = [], onToast }) =
                   </div>
                 </div>
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <SearchIcon size={14} color="var(--text-muted)" />
+              <div className="ar-input-mic-row" style={{ gap: '6px' }}>
+                <SearchIcon size={14} color="var(--text-muted)" style={{ flexShrink: 0 }} />
                 <input
                   type="text"
                   className="ar-input"
                   placeholder="Buscar en mensajes o archivos..."
                   value={chatSearch}
                   onChange={e => setChatSearch(e.target.value)}
-                  style={{ minHeight: '32px', padding: '4px 10px', width: '190px', fontSize: '12px' }}
+                  style={{ minHeight: '34px', padding: '4px 10px', width: '175px', minWidth: 0, fontSize: '12px' }}
                 />
+                <VoiceMicButton onTranscript={(t) => setChatSearch(prev => (prev ? `${prev} ${t}` : t))} />
               </div>
             </div>
 
@@ -498,8 +501,8 @@ export const TeamChat = ({ user, currentProject, projectsList = [], onToast }) =
               </div>
             )}
 
-            <form onSubmit={handleSendMessage} style={{ padding: '10px 14px', borderTop: '1px solid var(--border-subtle)', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-              <label className="ar-btn ar-btn-sm ar-btn-outline-purple" title="Adjuntar PDF, CAD, Excel, Word, Imagen, Audio o ZIP" style={{ cursor: 'pointer', minHeight: '40px' }}>
+            <form onSubmit={handleSendMessage} className="ar-input-mic-row" style={{ padding: '10px 14px', borderTop: '1px solid var(--border-subtle)', flexWrap: 'wrap' }}>
+              <label className="ar-btn ar-btn-sm ar-btn-outline-purple" title="Adjuntar PDF, CAD, Excel, Word, Imagen, Audio o ZIP" style={{ cursor: 'pointer', minHeight: '40px', flexShrink: 0 }}>
                 <PaperclipIcon size={16} />
                 <input
                   type="file"
@@ -514,8 +517,9 @@ export const TeamChat = ({ user, currentProject, projectsList = [], onToast }) =
                 value={inputText}
                 onChange={e => setInputText(e.target.value)}
                 placeholder={`Escribe en ${activeChannel.name} (usa @ para mencionar)...`}
-                style={{ flex: '1 1 200px' }}
+                style={{ flex: '1 1 180px', minWidth: 0 }}
               />
+              <VoiceMicButton onTranscript={(t) => setInputText(prev => (prev ? `${prev} ${t}` : t))} />
               <button type="submit" disabled={sendingChat} className="ar-btn ar-btn-primary">
                 <SendIcon size={15} /> {sendingChat ? 'Enviando...' : 'Enviar'}
               </button>
@@ -572,17 +576,21 @@ export const TeamChat = ({ user, currentProject, projectsList = [], onToast }) =
             )}
 
             <select className="ar-input" value={visibility} onChange={e => setVisibility(e.target.value)}>
+              <option value="PRIVADO">Solo mi espacio personal (Privado)</option>
               <option value="EQUIPO">Visible para el Equipo</option>
-              <option value="PRIVADO">Solo mi espacio personal</option>
             </select>
 
-            <textarea
-              rows={3}
-              className="ar-input"
-              placeholder="Detalles, observaciones, seguimiento o propuesta..."
-              value={content}
-              onChange={e => setContent(e.target.value)}
-            />
+            <div className="ar-input-mic-row" style={{ alignItems: 'flex-start' }}>
+              <textarea
+                rows={3}
+                className="ar-input"
+                placeholder="Detalles, observaciones, seguimiento o propuesta..."
+                value={content}
+                onChange={e => setContent(e.target.value)}
+                style={{ flex: 1, minWidth: 0 }}
+              />
+              <VoiceMicButton onTranscript={(t) => setContent(prev => (prev ? `${prev} ${t}` : t))} />
+            </div>
 
             <button type="submit" className="ar-btn ar-btn-primary">
               <CheckIcon size={15} /> Guardar en {tabMeta.label}
@@ -594,13 +602,16 @@ export const TeamChat = ({ user, currentProject, projectsList = [], onToast }) =
               <h3 style={{ fontSize: '15px', fontWeight: 800, margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <FileTextIcon size={16} color="var(--accent-purple)" /> {tabMeta.label} ({filteredItems.length})
               </h3>
-              <input
-                className="ar-input"
-                placeholder="Filtrar..."
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-                style={{ minHeight: '34px', padding: '4px 10px', width: '180px' }}
-              />
+              <div className="ar-input-mic-row">
+                <input
+                  className="ar-input"
+                  placeholder="Filtrar..."
+                  value={search}
+                  onChange={e => setSearch(e.target.value)}
+                  style={{ minHeight: '34px', padding: '4px 10px', width: '165px', minWidth: 0 }}
+                />
+                <VoiceMicButton onTranscript={(t) => setSearch(prev => (prev ? `${prev} ${t}` : t))} />
+              </div>
             </div>
 
             {loading ? (
@@ -646,7 +657,26 @@ export const TeamChat = ({ user, currentProject, projectsList = [], onToast }) =
                           Por: {item.owner_name || 'Usuario'}
                         </div>
                       </div>
-                      <div style={{ display: 'flex', gap: '6px' }}>
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await ErpService.shareWorkspaceItemToTeam({
+                              itemType: item.type,
+                              title: item.title,
+                              content: item.content || item.related_client || '',
+                              channelId: activeChannelId,
+                              channelName: activeChannel?.name || 'General Corporativo',
+                              user
+                            });
+                            await loadChatData(activeChannelId);
+                            notify(`✅ "${item.title}" compartido en ${activeChannel?.name || 'Chat General'}.`);
+                          }}
+                          className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+                          title="Compartir en Chat del Equipo"
+                        >
+                          <ShareIcon size={13} />
+                        </button>
                         {item.type === 'RECORDATORIO' && (
                           <button type="button" onClick={() => handleToggleDone(item)} className="ar-btn ar-btn-sm ar-btn-outline-green" title="Marcar completado/pendiente">
                             <CheckIcon size={13} />

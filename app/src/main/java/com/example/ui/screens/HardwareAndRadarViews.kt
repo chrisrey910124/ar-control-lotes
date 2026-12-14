@@ -7,7 +7,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.Uri
+import android.print.PrintAttributes
+import android.print.PrintManager
 import android.speech.RecognizerIntent
+import android.text.TextUtils
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -73,6 +78,7 @@ import com.example.domain.security.PaymentRadarSummary
 import com.example.domain.security.RbacManager
 import com.example.ui.components.ArActionButton
 import com.example.ui.components.ArOutlinedActionButton
+import com.example.ui.components.VoiceMicIconButton
 import com.example.ui.theme.ArAccentGold
 import com.example.ui.theme.ArNavyDark
 import com.example.ui.theme.ArPrimaryBlue
@@ -81,6 +87,7 @@ import com.example.ui.theme.LotReserved
 import com.example.ui.theme.LotSold
 import com.example.ui.viewmodel.AttachmentOpenFormat
 import com.example.ui.viewmodel.ClientAttachment
+import com.example.ui.viewmodel.CompanyProfileState
 import com.example.ui.viewmodel.ManualPaymentReminder
 import java.io.File
 import java.text.NumberFormat
@@ -181,7 +188,17 @@ fun PaymentAndProspectRadarCard(
                     OutlinedTextField(value = clientName, onValueChange = { clientName = it }, label = { Text("Cliente / Prospecto") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(value = dueDateText, onValueChange = { dueDateText = it }, label = { Text("Fecha compromiso") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                     OutlinedTextField(value = amountInput, onValueChange = { amountInput = it }, label = { Text("Monto ($ MXN)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                    OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Nota de seguimiento") }, modifier = Modifier.fillMaxWidth())
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Nota de seguimiento") }, modifier = Modifier.weight(1f))
+                        VoiceMicIconButton(
+                            prompt = "Dictar nota de recordatorio",
+                            onResult = { spoken -> note = if (note.isBlank()) spoken else "$note $spoken" }
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -517,6 +534,13 @@ private fun readDeviceLastKnownLocation(context: Context): String? {
     }
 }
 
+enum class ReceiptPrintFormat(val label: String) {
+    CARTA("Carta"),
+    OFICIO("Oficio"),
+    TICKET_80("80mm"),
+    TICKET_58("58mm")
+}
+
 @Composable
 fun ReceiptPreValidationPreviewDialog(
     title: String,
@@ -526,11 +550,29 @@ fun ReceiptPreValidationPreviewDialog(
     concept: String,
     paymentMethod: String,
     bodyText: String,
+    companyProfile: CompanyProfileState = CompanyProfileState(),
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    var printFormatName by rememberSaveable { mutableStateOf(ReceiptPrintFormat.CARTA.name) }
+    val printFormat = ReceiptPrintFormat.entries.firstOrNull { it.name == printFormatName } ?: ReceiptPrintFormat.CARTA
     val validation = remember(folio, recipientName, amount, concept, paymentMethod) {
         RbacManager.validateReceiptPreEmission(folio, recipientName, amount, concept, paymentMethod)
+    }
+
+    val enrichedBody = remember(bodyText, companyProfile) {
+        val headerLines = buildList {
+            add("INMOBILIARIA: ${companyProfile.name} (${companyProfile.city})")
+            if (companyProfile.rfc.isNotBlank()) add("RFC: ${companyProfile.rfc}")
+            if (companyProfile.fiscalAddress.isNotBlank()) add("DOMICILIO: ${companyProfile.fiscalAddress}")
+            if (companyProfile.phone.isNotBlank() || companyProfile.email.isNotBlank()) {
+                add(listOfNotNull(
+                    companyProfile.phone.takeIf { it.isNotBlank() }?.let { "TEL: $it" },
+                    companyProfile.email.takeIf { it.isNotBlank() }?.let { "EMAIL: $it" }
+                ).joinToString(" | "))
+            }
+        }
+        if (headerLines.isEmpty()) bodyText else headerLines.joinToString("\n") + "\n\n" + bodyText
     }
 
     AlertDialog(
@@ -560,12 +602,26 @@ fun ReceiptPreValidationPreviewDialog(
                         modifier = Modifier.padding(8.dp)
                     )
                 }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ReceiptPrintFormat.entries.forEach { fmt ->
+                        FilterChip(
+                            selected = printFormat == fmt,
+                            onClick = { printFormatName = fmt.name },
+                            label = { Text(fmt.label, fontSize = 10.sp) }
+                        )
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = ArNavyDark
                 ) {
                     Text(
-                        text = bodyText,
+                        text = enrichedBody,
                         color = Color(0xFFE2E8F0),
                         fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
@@ -575,23 +631,72 @@ fun ReceiptPreValidationPreviewDialog(
             }
         },
         confirmButton = {
-            ArActionButton(
-                enabled = validation.valid,
-                onClick = {
-                    DocumentGenerator.shareDocument(context, title, bodyText)
-                    onDismiss()
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = ArPrimaryBlue)
-            ) {
-                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Emitir / Compartir")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ArOutlinedActionButton(
+                    enabled = validation.valid,
+                    onClick = {
+                        printReceiptViaPrintManager(context, title, enrichedBody, printFormat)
+                    },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("Imprimir", fontSize = 11.sp)
+                }
+                ArActionButton(
+                    enabled = validation.valid,
+                    onClick = {
+                        DocumentGenerator.shareDocument(context, title, enrichedBody)
+                        onDismiss()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ArPrimaryBlue),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Compartir", fontSize = 11.sp)
+                }
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.minimumInteractiveComponentSize()) { Text("Cerrar") }
         }
     )
+}
+
+private fun printReceiptViaPrintManager(
+    context: Context,
+    title: String,
+    bodyText: String,
+    format: ReceiptPrintFormat
+) {
+    val webView = WebView(context)
+    val fontSizePx = when (format) {
+        ReceiptPrintFormat.TICKET_58 -> "9px"
+        ReceiptPrintFormat.TICKET_80 -> "10px"
+        ReceiptPrintFormat.CARTA, ReceiptPrintFormat.OFICIO -> "12px"
+    }
+    val safeText = TextUtils.htmlEncode(bodyText).replace("\n", "<br/>")
+    val html = """
+        <html><body style="font-family: monospace; font-size: $fontSizePx; color: #0f172a; padding: 12px;">
+        <h3 style="margin-bottom:8px;">${TextUtils.htmlEncode(title)}</h3>
+        <div>$safeText</div>
+        </body></html>
+    """.trimIndent()
+
+    webView.webViewClient = object : WebViewClient() {
+        override fun onPageFinished(view: WebView?, url: String?) {
+            val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+            val adapter = view?.createPrintDocumentAdapter(title) ?: return
+            val mediaSize = when (format) {
+                ReceiptPrintFormat.CARTA -> PrintAttributes.MediaSize.NA_LETTER
+                ReceiptPrintFormat.OFICIO -> PrintAttributes.MediaSize("MX_OFICIO", "Oficio MX", 8500, 14000)
+                ReceiptPrintFormat.TICKET_80 -> PrintAttributes.MediaSize("POS_80MM", "Ticket 80mm", 3150, 11000)
+                ReceiptPrintFormat.TICKET_58 -> PrintAttributes.MediaSize("POS_58MM", "Ticket 58mm", 2280, 11000)
+            }
+            val attrs = PrintAttributes.Builder().setMediaSize(mediaSize).build()
+            printManager.print(title, adapter, attrs)
+        }
+    }
+    webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
 }
 
 @Composable

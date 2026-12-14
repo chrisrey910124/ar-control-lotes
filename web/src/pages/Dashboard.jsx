@@ -241,7 +241,7 @@ export default function Dashboard({ user, onNavigate, currentProject, projectsLi
 
       {/* Real KPI Grid */}
       <div className="tabular-nums" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '16px', marginBottom: '22px' }}>
-        <div className="ar-card" style={{ padding: '18px', borderLeft: '4px solid var(--accent-cyan)' }}>
+        <div className="ar-card ar-card-stagger" style={{ padding: '18px', borderLeft: '4px solid var(--accent-cyan)', animationDelay: '20ms' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)', fontSize: '12px', fontWeight: 700 }}>
             <span>VALOR INVENTARIO REAL</span>
             <BuildingIcon size={17} color="var(--accent-cyan)" />
@@ -252,7 +252,7 @@ export default function Dashboard({ user, onNavigate, currentProject, projectsLi
           </div>
         </div>
 
-        <div className="ar-card" style={{ padding: '18px', borderLeft: '4px solid var(--accent-green)' }}>
+        <div className="ar-card ar-card-stagger" style={{ padding: '18px', borderLeft: '4px solid var(--accent-green)', animationDelay: '65ms' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)', fontSize: '12px', fontWeight: 700 }}>
             <span>COBRANZA REAL (MES / TOTAL)</span>
             <DollarIcon size={17} color="var(--accent-green)" />
@@ -263,7 +263,7 @@ export default function Dashboard({ user, onNavigate, currentProject, projectsLi
           </div>
         </div>
 
-        <div className="ar-card" style={{ padding: '18px', borderLeft: '4px solid var(--accent-rose)' }}>
+        <div className="ar-card ar-card-stagger" style={{ padding: '18px', borderLeft: '4px solid var(--accent-rose)', animationDelay: '110ms' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)', fontSize: '12px', fontWeight: 700 }}>
             <span>CARTERA VENCIDA + MORA</span>
             <TrendingUpIcon size={17} color="var(--accent-rose)" />
@@ -277,7 +277,7 @@ export default function Dashboard({ user, onNavigate, currentProject, projectsLi
         </div>
 
         {canSeeProfit ? (
-          <div className="ar-card" style={{ padding: '18px', borderLeft: '4px solid var(--accent-purple)' }}>
+          <div className="ar-card ar-card-stagger" style={{ padding: '18px', borderLeft: '4px solid var(--accent-purple)', animationDelay: '155ms' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)', fontSize: '12px', fontWeight: 700 }}>
               <span>UTILIDAD REAL DEL PROYECTO</span>
               <UsersIcon size={17} color="var(--accent-purple)" />
@@ -290,7 +290,7 @@ export default function Dashboard({ user, onNavigate, currentProject, projectsLi
             </div>
           </div>
         ) : (
-          <div className="ar-card" style={{ padding: '18px', borderLeft: '4px solid var(--accent-purple)' }}>
+          <div className="ar-card ar-card-stagger" style={{ padding: '18px', borderLeft: '4px solid var(--accent-purple)', animationDelay: '155ms' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)', fontSize: '12px', fontWeight: 700 }}>
               <span>VENTAS Y COMISIONES</span>
               <UsersIcon size={17} color="var(--accent-purple)" />

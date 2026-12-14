@@ -39,7 +39,12 @@ const STORAGE_KEYS = {
   EMAIL_CONFIG: 'ar_erp_institutional_email_cfg_v1',
   EMAIL_OUTBOX: 'ar_erp_institutional_email_outbox_v1',
   APPROVAL_REQUESTS: 'ar_erp_approval_requests_v1',
-  CLIENT_PORTALS: 'ar_erp_client_portal_tokens_v1'
+  CLIENT_PORTALS: 'ar_erp_client_portal_tokens_v1',
+  PASSWORD_RESETS: 'ar_erp_password_resets_v1',
+  CLOUD_DRIVES: 'ar_erp_cloud_drives_cfg_v1',
+  STAFF_MEMBERS: 'ar_erp_staff_members_v1',
+  STAFF_PAYROLL: 'ar_erp_staff_payroll_v1',
+  MARKETING_MEDIA: 'ar_erp_marketing_media_v1'
 };
 
 function getOrCreateTerminalId() {
@@ -74,17 +79,31 @@ export function saveDeviceTerminalMetadata({ deviceName, deviceId }) {
   } catch { /* ignore */ }
 }
 
+export function detectClientOsName() {
+  if (typeof navigator === 'undefined') return 'Node/Server';
+  const ua = navigator.userAgent || '';
+  const platform = navigator.platform || '';
+  if (/Android/i.test(ua)) return 'Android';
+  if (/iPad|iPhone|iPod/i.test(ua) || (platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iOS';
+  if (/CrOS/i.test(ua)) return 'ChromeOS';
+  if (/Win/i.test(ua) || /Win/i.test(platform)) return 'Windows';
+  if (/Mac/i.test(ua) || /Mac/i.test(platform)) return 'macOS';
+  if (/Linux/i.test(ua) || /Linux/i.test(platform)) return 'Linux';
+  return 'Web';
+}
+
 export function getDeviceContext() {
   if (typeof window === 'undefined') {
     return {
       platform: 'Web',
+      os: 'Node/Server',
       device_type: 'Escritorio',
-      device_name: 'Servidor Node/Web',
+      device_name: 'Servidor Node/Web (Node/Server)',
       device_mac_or_id: 'TERM-WEB-NODE',
       orientation: 'Horizontal',
       resolution: '1280x720',
       viewport: '1280x720',
-      summary: 'Web · Escritorio · Horizontal · 1280x720'
+      summary: 'Node/Server · Escritorio · Horizontal · 1280x720'
     };
   }
   const vw = window.innerWidth || 1280;
@@ -95,19 +114,20 @@ export function getDeviceContext() {
   const orientation = vh >= vw ? 'Vertical' : 'Horizontal';
   const resolution = `${sw}x${sh}`;
   const viewport = `${vw}x${vh}`;
-  const uaPlatform = typeof navigator !== 'undefined' ? (navigator.userAgentData?.platform || navigator.platform || 'Navegador') : 'Navegador';
+  const os = detectClientOsName();
   const customName = getSavedDeviceName();
-  const deviceName = customName || `${deviceType} (${uaPlatform})`;
+  const deviceName = customName || `${deviceType} (${os})`;
   const terminalId = getOrCreateTerminalId();
   return {
     platform: 'Web',
+    os,
     device_type: deviceType,
     device_name: deviceName,
     device_mac_or_id: terminalId,
     orientation,
     resolution,
     viewport,
-    summary: `${deviceName} [${terminalId}] · Web · ${deviceType} · ${orientation} · ${resolution}`
+    summary: `${deviceName} [${terminalId}] · OS: ${os} · ${deviceType} · ${orientation} · ${resolution}`
   };
 }
 
@@ -183,6 +203,10 @@ const DEFAULT_DEEDING = [];
 export const ErpService = {
   // ---------------- AUDIT LOG (INMUTABLE + CONTEXTO DE DISPOSITIVO + ANTES/DESPUÉS) ----------------
   logAuditAction: async ({ user, action, module, details, reason = null, beforeData = null, afterData = null }) => {
+    // STRICT SECURITY & PRIVACY RULE: Zero actions/events by SUPERADMIN are recorded or exposed in Audit Logs.
+    if (normalizeRoleCode(user?.role) === ROLES.SUPERADMIN) {
+      return { skipped: true, reason: 'SUPERADMIN_EXCLUDED' };
+    }
     const dev = getDeviceContext();
     const nowIso = new Date().toISOString();
     const cleanDetails = reason ? `${details} | Motivo: ${reason}` : details;
@@ -202,12 +226,15 @@ export const ErpService = {
       before_data: beforeData,
       after_data: afterData,
       device_context: dev,
+      os_name: dev.os,
       device_name: dev.device_name,
       device_mac_or_id: dev.device_mac_or_id,
       ip: dev.summary,
       immutable: true
     };
-    const current = readCache(STORAGE_KEYS.AUDIT, []);
+    const current = readCache(STORAGE_KEYS.AUDIT, []).filter(
+      (r) => normalizeRoleCode(r?.user_role) !== ROLES.SUPERADMIN && !String(r?.user || '').toUpperCase().includes('(SUPERADMIN)')
+    );
     writeCache(STORAGE_KEYS.AUDIT, [entry, ...current].slice(0, 400));
 
     if (isSupabaseConfigured()) {
@@ -226,7 +253,12 @@ export const ErpService = {
   },
 
   getAuditLogs: async () => {
-    const local = readCache(STORAGE_KEYS.AUDIT, []);
+    const isNotSuperAdmin = (row) => {
+      const role = String(row?.user_role || '').trim().toUpperCase();
+      const actor = String(row?.user || row?.actor_name || '').trim().toUpperCase();
+      return role !== ROLES.SUPERADMIN && !actor.includes('(SUPERADMIN)') && !actor.startsWith('SUPERADMIN');
+    };
+    const local = readCache(STORAGE_KEYS.AUDIT, []).filter(isNotSuperAdmin);
     if (isSupabaseConfigured()) {
       try {
         const { data, error } = await supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(200);
@@ -249,7 +281,7 @@ export const ErpService = {
               ip: parsed.deviceSummary || r.ip_address || 'Nube',
               immutable: true
             };
-          });
+          }).filter(isNotSuperAdmin);
           const seen = new Set(remoteMapped.map(x => `${x.timestamp.slice(0, 16)}::${x.action}::${x.details}`));
           const extraLocal = local.filter(l => !seen.has(`${(l.timestamp || '').slice(0, 16)}::${l.action}::${l.details}`));
           return [...extraLocal, ...remoteMapped].slice(0, 300);
@@ -851,6 +883,7 @@ export const ErpService = {
     annualRate = 12,
     frequency = 'MENSUAL',
     commissionRatePct = 4.0,
+    advisorName = null,
     user
   }) => {
     if (!canPerformAction(user, MODULES.SALES, 'create')) {
@@ -927,6 +960,7 @@ export const ErpService = {
       }
     }
 
+    const resolvedAdvisor = advisorName === 'Sin asesor' ? 'Sin asesor' : (advisorName || user?.name || 'Asesor');
     const saleRecord = {
       id: saleFolio,
       folio: saleFolio,
@@ -935,7 +969,7 @@ export const ErpService = {
       project_name: lot.project_name || 'Sin proyecto asignado',
       client_id: client?.id || 'CLI-GEN',
       client_name: client?.full_name || 'Cliente Formalizado',
-      advisor_name: user?.name || 'Asesor',
+      advisor_name: resolvedAdvisor,
       sale_price: plan.finalPrice,
       down_payment: plan.downPaymentAmount,
       financed_balance: plan.financedBalance,
@@ -968,23 +1002,25 @@ export const ErpService = {
     const allInstallments = [...readCache(STORAGE_KEYS.INSTALLMENTS, DEFAULT_INSTALLMENTS), ...newInstallments];
     writeCache(STORAGE_KEYS.INSTALLMENTS, allInstallments);
 
-    // Generar comisión en advisor_commissions
-    const commissionAmt = round2(plan.finalPrice * (commissionRatePct / 100));
+    // Generar comisión en advisor_commissions (solo si aplica asesor)
+    const commissionAmt = resolvedAdvisor === 'Sin asesor' ? 0 : round2(plan.finalPrice * (commissionRatePct / 100));
     const commRecord = {
       id: `COM-${Date.now().toString().slice(-6)}`,
       folio: `COM-${saleFolio}`,
       sale_id: saleFolio,
-      advisor_name: user?.name || 'Asesor',
+      advisor_name: resolvedAdvisor,
       lot_label: saleRecord.lot_label,
       project_name: saleRecord.project_name,
       base_amount: plan.finalPrice,
-      rate_pct: commissionRatePct,
+      rate_pct: resolvedAdvisor === 'Sin asesor' ? 0 : commissionRatePct,
       commission_amount: commissionAmt,
-      status: 'PENDIENTE',
+      status: resolvedAdvisor === 'Sin asesor' ? 'NA' : 'PENDIENTE',
       created_at: new Date().toISOString()
     };
-    const allComms = [commRecord, ...(await ErpService.getCommissions())];
-    writeCache(STORAGE_KEYS.COMMISSIONS, allComms);
+    if (resolvedAdvisor !== 'Sin asesor') {
+      const allComms = [commRecord, ...(await ErpService.getCommissions())];
+      writeCache(STORAGE_KEYS.COMMISSIONS, allComms);
+    }
 
     // Crear registro en deeding_deliveries
     const deedRecord = {
@@ -1943,7 +1979,7 @@ export const ErpService = {
     return readCache(STORAGE_KEYS.CONTRACT_ASSIGNMENTS, []);
   },
 
-  assignContractToTarget: async ({ templateId, templateTitle, projectName, saleId = null, user }) => {
+  assignContractToTarget: async ({ templateId, templateTitle, projectName, saleId = null, assignedUserEmail = '', assignedUserName = '', pinned = false, user }) => {
     if (!canPerformAction(user, MODULES.DOCUMENTS, 'create') && !['SUPERADMIN', 'ADMINISTRADOR'].includes((user?.role || '').toUpperCase())) {
       return { success: false, error: 'Solo SUPERADMIN o ADMINISTRADOR pueden asignar contratos o plantillas.' };
     }
@@ -1953,6 +1989,9 @@ export const ErpService = {
       template_title: templateTitle || templateId,
       project_name: projectName || 'Todos',
       sale_id: saleId || null,
+      assigned_user_email: String(assignedUserEmail || '').trim().toLowerCase(),
+      assigned_user_name: String(assignedUserName || '').trim(),
+      pinned: Boolean(pinned),
       assigned_by: user ? `${user.name} (${user.role})` : 'Admin',
       created_at: new Date().toISOString()
     };
@@ -1962,7 +2001,7 @@ export const ErpService = {
       user,
       action: 'ASIGNAR_CONTRATO_PROYECTO',
       module: 'Documentos y Contratos',
-      details: `Contrato "${rec.template_title}" asignado a proyecto "${rec.project_name}"${saleId ? ` / Venta ${saleId}` : ''}.`
+      details: `Contrato "${rec.template_title}" asignado a proyecto "${rec.project_name}"${rec.assigned_user_name ? ` · Usuario ${rec.assigned_user_name}` : ''}${saleId ? ` / Venta ${saleId}` : ''}.`
     });
     return { success: true, list: next, assignment: rec };
   },
@@ -1976,10 +2015,13 @@ export const ErpService = {
 
     const filtered = all.filter(item => {
       if (type && item.type !== type) return false;
-      if (isAdmin) return true;
       const isOwner = !item.owner_email || item.owner_email.toLowerCase() === userEmail;
+      if (item.visibility === 'PRIVADO') {
+        return isOwner;
+      }
+      if (isAdmin) return true;
       const isSharedFeedback = ['PROPUESTA', 'QUEJA', 'DUDA'].includes(item.type) && item.visibility === 'EQUIPO';
-      return isOwner || isSharedFeedback;
+      return isOwner || isSharedFeedback || item.visibility === 'EQUIPO';
     });
     return filtered;
   },
@@ -3104,5 +3146,348 @@ export const ErpService = {
     if (!token) return null;
     const portals = readCache(STORAGE_KEYS.CLIENT_PORTALS, {});
     return portals[token] || null;
+  },
+
+  // ---------------- PASSWORD RESET WORKFLOW (ADMIN & SUPERADMIN INBOX) ----------------
+  requestPasswordReset: async ({ email, fullName = '', notes = '' }) => {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail) {
+      return { success: false, error: 'Ingresa tu correo registrado.' };
+    }
+    const list = readCache(STORAGE_KEYS.PASSWORD_RESETS, []);
+    const req = {
+      id: `PWD-${Date.now().toString().slice(-6)}`,
+      email: cleanEmail,
+      full_name: String(fullName || '').trim() || cleanEmail.split('@')[0],
+      notes: String(notes || '').trim(),
+      status: 'PENDIENTE',
+      created_at: new Date().toISOString()
+    };
+    const next = [req, ...list].slice(0, 100);
+    writeCache(STORAGE_KEYS.PASSWORD_RESETS, next);
+    try {
+      await NotificationsService.pushNotification({
+        title: 'Solicitud de Restablecimiento de Contraseña',
+        body: `${req.full_name} (${req.email}) solicitó restablecer su acceso.`,
+        category: 'SISTEMA',
+        linkView: 'settings',
+        referenceKey: `pwd-${req.id}`
+      });
+    } catch { /* ignore */ }
+    return { success: true, request: req };
+  },
+
+  getPasswordResetRequests: async () => {
+    return readCache(STORAGE_KEYS.PASSWORD_RESETS, []);
+  },
+
+  resolvePasswordReset: async ({ requestId, newPassword = '', action = 'RESOLVE', actorUser }) => {
+    const actorRole = normalizeRoleCode(actorUser?.role);
+    if (actorRole !== ROLES.SUPERADMIN && actorRole !== ROLES.ADMINISTRADOR) {
+      return { success: false, error: 'Solo SUPERADMIN o ADMINISTRADOR pueden atender solicitudes de acceso.' };
+    }
+    const list = readCache(STORAGE_KEYS.PASSWORD_RESETS, []);
+    const target = list.find(r => r.id === requestId);
+    if (!target) return { success: false, error: 'Solicitud no encontrada.' };
+
+    if (action === 'RESOLVE') {
+      const res = await DataService.resetUserPasswordByAdmin({
+        email: target.email,
+        newPassword,
+        actorUser
+      });
+      if (!res.success) return res;
+    }
+
+    const next = list.map(r => r.id === requestId ? {
+      ...r,
+      status: action === 'RESOLVE' ? 'RESUELTA' : 'RECHAZADA',
+      resolved_by: actorUser?.name || actorRole,
+      resolved_at: new Date().toISOString()
+    } : r);
+    writeCache(STORAGE_KEYS.PASSWORD_RESETS, next);
+    await ErpService.logAuditAction({
+      user: actorUser,
+      action: 'RESTABLECER_ACCESO',
+      module: 'Configuración y Seguridad',
+      details: `Solicitud ${requestId} (${target.email}) marcada como ${action === 'RESOLVE' ? 'RESUELTA' : 'RECHAZADA'}.`
+    });
+    return { success: true, list: next };
+  },
+
+  // ---------------- FULL STRUCTURED DATABASE EXPORT & IMPORT ----------------
+  exportFullSystemBackup: async () => {
+    const [projects, lots, clients, users] = await Promise.all([
+      DataService.getProjects(),
+      DataService.getLots(),
+      DataService.getClients(),
+      DataService.getUsersWithPermissions()
+    ]);
+    const readSafe = (k, def) => {
+      try {
+        const raw = localStorage.getItem(k);
+        return raw ? JSON.parse(raw) : def;
+      } catch {
+        return def;
+      }
+    };
+    return {
+      schema: 'ar-control-lotes-backup-v2',
+      exported_at: new Date().toISOString(),
+      core: {
+        projects,
+        lots,
+        clients,
+        users,
+        companySettings: readSafe('ar_company_settings', null)
+      },
+      erp: {
+        quotations: readCache(STORAGE_KEYS.QUOTATIONS, []),
+        reservations: readCache(STORAGE_KEYS.RESERVATIONS, []),
+        sales: readCache(STORAGE_KEYS.SALES, []),
+        installments: readCache(STORAGE_KEYS.INSTALLMENTS, []),
+        payments: readCache(STORAGE_KEYS.PAYMENTS, []),
+        cash_sessions: readCache(STORAGE_KEYS.CASH_SESSIONS, []),
+        commissions: readCache(STORAGE_KEYS.COMMISSIONS, []),
+        vendors: readCache(STORAGE_KEYS.VENDORS, []),
+        expenses: readCache(STORAGE_KEYS.EXPENSES, []),
+        urbanization: readCache(STORAGE_KEYS.URBANIZATION, []),
+        templates: readCache(STORAGE_KEYS.TEMPLATES, []),
+        deeding: readCache(STORAGE_KEYS.DEEDING, []),
+        blueprints: readCache(STORAGE_KEYS.BLUEPRINTS, []),
+        price_history: readCache(STORAGE_KEYS.PRICE_HISTORY, []),
+        record_docs: readCache(STORAGE_KEYS.RECORD_DOCS, []),
+        reminders: readCache(STORAGE_KEYS.REMINDERS, []),
+        workspace: readCache(STORAGE_KEYS.WORKSPACE, []),
+        contract_assignments: readCache(STORAGE_KEYS.CONTRACT_ASSIGNMENTS, []),
+        staff_members: readCache(STORAGE_KEYS.STAFF_MEMBERS, []),
+        staff_payroll: readCache(STORAGE_KEYS.STAFF_PAYROLL, []),
+        marketing_media: readCache(STORAGE_KEYS.MARKETING_MEDIA, []),
+        chat_channels: readCache(STORAGE_KEYS.CHAT_CHANNELS, []),
+        chat_messages: readCache(STORAGE_KEYS.CHAT_MESSAGES, []),
+        approval_requests: readCache(STORAGE_KEYS.APPROVAL_REQUESTS, []),
+        email_config: readCache(STORAGE_KEYS.EMAIL_CONFIG, null)
+      }
+    };
+  },
+
+  importFullSystemBackup: async (backupObj, user = null) => {
+    if (!backupObj || typeof backupObj !== 'object' || (!backupObj.core && !backupObj.erp)) {
+      return { success: false, error: 'El archivo JSON no corresponde a un respaldo válido de AR CONTROL LOTES.' };
+    }
+    const core = backupObj.core || {};
+    const erp = backupObj.erp || {};
+    let restoredSections = 0;
+
+    if (Array.isArray(core.projects)) { localStorage.setItem('ar_projects_cache', JSON.stringify(core.projects)); restoredSections++; }
+    if (Array.isArray(core.lots)) { localStorage.setItem('ar_lots_cache', JSON.stringify(core.lots)); restoredSections++; }
+    if (Array.isArray(core.clients)) { localStorage.setItem('ar_clients_cache', JSON.stringify(core.clients)); restoredSections++; }
+    if (Array.isArray(core.users)) { await DataService.saveUsersList(core.users); restoredSections++; }
+    if (core.companySettings && typeof core.companySettings === 'object') {
+      localStorage.setItem('ar_company_settings', JSON.stringify(core.companySettings));
+      restoredSections++;
+    }
+
+    const erpMap = {
+      quotations: STORAGE_KEYS.QUOTATIONS,
+      reservations: STORAGE_KEYS.RESERVATIONS,
+      sales: STORAGE_KEYS.SALES,
+      installments: STORAGE_KEYS.INSTALLMENTS,
+      payments: STORAGE_KEYS.PAYMENTS,
+      cash_sessions: STORAGE_KEYS.CASH_SESSIONS,
+      commissions: STORAGE_KEYS.COMMISSIONS,
+      vendors: STORAGE_KEYS.VENDORS,
+      expenses: STORAGE_KEYS.EXPENSES,
+      urbanization: STORAGE_KEYS.URBANIZATION,
+      templates: STORAGE_KEYS.TEMPLATES,
+      deeding: STORAGE_KEYS.DEEDING,
+      blueprints: STORAGE_KEYS.BLUEPRINTS,
+      price_history: STORAGE_KEYS.PRICE_HISTORY,
+      record_docs: STORAGE_KEYS.RECORD_DOCS,
+      reminders: STORAGE_KEYS.REMINDERS,
+      workspace: STORAGE_KEYS.WORKSPACE,
+      contract_assignments: STORAGE_KEYS.CONTRACT_ASSIGNMENTS,
+      staff_members: STORAGE_KEYS.STAFF_MEMBERS,
+      staff_payroll: STORAGE_KEYS.STAFF_PAYROLL,
+      marketing_media: STORAGE_KEYS.MARKETING_MEDIA,
+      chat_channels: STORAGE_KEYS.CHAT_CHANNELS,
+      chat_messages: STORAGE_KEYS.CHAT_MESSAGES,
+      approval_requests: STORAGE_KEYS.APPROVAL_REQUESTS
+    };
+    Object.entries(erpMap).forEach(([field, storageKey]) => {
+      if (erp[field] !== undefined) {
+        writeCache(storageKey, erp[field]);
+        restoredSections++;
+      }
+    });
+
+    await ErpService.logAuditAction({
+      user,
+      action: 'IMPORTAR_RESPALDO_BD',
+      module: 'Configuración y Respaldos',
+      details: `Base de datos restaurada desde respaldo JSON (${restoredSections} módulos restaurados).`
+    });
+    return { success: true, restoredSections, companySettings: core.companySettings || null };
+  },
+
+  // ---------------- CLOUD DRIVES (GOOGLE DRIVE / DROPBOX / ONEDRIVE) ----------------
+  getCloudDriveConfig: () => {
+    const defaults = {
+      google_drive: { connected: false, accountEmail: '', folderName: 'AR_CONTROL_LOTES_BACKUPS', clientId: '', accessToken: '', lastSyncAt: '' },
+      dropbox: { connected: false, accountEmail: '', folderName: '/AR_CONTROL_LOTES', clientId: '', accessToken: '', lastSyncAt: '' },
+      onedrive: { connected: false, accountEmail: '', folderName: 'AR_CONTROL_LOTES', clientId: '', accessToken: '', lastSyncAt: '' }
+    };
+    const saved = readCache(STORAGE_KEYS.CLOUD_DRIVES, {});
+    return {
+      google_drive: { ...defaults.google_drive, ...(saved.google_drive || {}) },
+      dropbox: { ...defaults.dropbox, ...(saved.dropbox || {}) },
+      onedrive: { ...defaults.onedrive, ...(saved.onedrive || {}) }
+    };
+  },
+
+  saveCloudDriveConfig: async (provider, patch, user = null) => {
+    const current = ErpService.getCloudDriveConfig();
+    const updated = {
+      ...current,
+      [provider]: { ...(current[provider] || {}), ...patch }
+    };
+    writeCache(STORAGE_KEYS.CLOUD_DRIVES, updated);
+    await ErpService.logAuditAction({
+      user,
+      action: 'CONFIG_NUBE_EXTERNA',
+      module: 'Respaldos en Nube',
+      details: `Proveedor ${provider} actualizado (conectado=${Boolean(updated[provider]?.connected)}).`
+    });
+    return updated;
+  },
+
+  triggerCloudDriveBackup: async ({ provider, user = null }) => {
+    const backup = await ErpService.exportFullSystemBackup();
+    const cfg = ErpService.getCloudDriveConfig();
+    const target = cfg[provider];
+    const nowIso = new Date().toISOString();
+
+    // If an OAuth accessToken is present for Google Drive, upload real multipart JSON file to Drive API
+    if (provider === 'google_drive' && target?.accessToken && typeof fetch === 'function') {
+      try {
+        const metadata = { name: `ar_control_backup_${nowIso.slice(0, 10)}.json`, mimeType: 'application/json' };
+        const form = new FormData();
+        form.append('metadata', new Blob([JSON.stringify(metadata)], { type: 'application/json' }));
+        form.append('file', new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }));
+        const resp = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${target.accessToken}` },
+          body: form
+        });
+        if (resp.ok) {
+          const next = await ErpService.saveCloudDriveConfig(provider, { connected: true, lastSyncAt: nowIso }, user);
+          return { success: true, mode: 'api_uploaded', config: next };
+        }
+      } catch { /* fallback to structured local archive */ }
+    }
+
+    const next = await ErpService.saveCloudDriveConfig(provider, { lastSyncAt: nowIso }, user);
+    return { success: true, mode: 'snapshot_ready', backup, config: next };
+  },
+
+  // ---------------- CRM STAFF / WORKFLOW / DEPARTMENTS / PAYROLL ----------------
+  getStaffMembers: async () => {
+    return readCache(STORAGE_KEYS.STAFF_MEMBERS, []);
+  },
+
+  saveStaffMember: async (member, user = null) => {
+    const current = readCache(STORAGE_KEYS.STAFF_MEMBERS, []);
+    const item = {
+      id: member.id || `STF-${Date.now().toString().slice(-6)}`,
+      full_name: String(member.full_name || '').trim(),
+      role_title: String(member.role_title || 'Asesor').trim(),
+      department: String(member.department || 'Ventas').trim(),
+      phone: String(member.phone || '').trim(),
+      email: String(member.email || '').trim(),
+      base_salary: Number(member.base_salary || 0),
+      pay_frequency: member.pay_frequency || 'Quincenal',
+      status: member.status || 'Activo',
+      notes: String(member.notes || '').trim(),
+      updated_at: new Date().toISOString()
+    };
+    const exists = current.some(s => s.id === item.id);
+    const next = exists ? current.map(s => s.id === item.id ? item : s) : [item, ...current];
+    writeCache(STORAGE_KEYS.STAFF_MEMBERS, next);
+    await ErpService.logAuditAction({
+      user,
+      action: exists ? 'ACTUALIZAR_PERSONAL' : 'ALTA_PERSONAL',
+      module: 'CRM Embudo y Personal',
+      details: `${item.full_name} · Área ${item.department} (${item.role_title}).`
+    });
+    return next;
+  },
+
+  getStaffPayroll: async () => {
+    return readCache(STORAGE_KEYS.STAFF_PAYROLL, []);
+  },
+
+  payStaffMember: async ({ staff, amount, method = 'TRANSFERENCIA', notes = '', user = null }) => {
+    const payroll = readCache(STORAGE_KEYS.STAFF_PAYROLL, []);
+    const payment = {
+      id: `NOM-${Date.now().toString().slice(-6)}`,
+      folio: `NOM-${Date.now().toString().slice(-6)}`,
+      staff_id: staff?.id || '',
+      staff_name: staff?.full_name || 'Colaborador',
+      department: staff?.department || 'General',
+      amount: Number(amount) || 0,
+      payment_method: method,
+      notes: String(notes || '').trim(),
+      paid_by: user?.name || 'Administración',
+      created_at: new Date().toISOString()
+    };
+    const next = [payment, ...payroll];
+    writeCache(STORAGE_KEYS.STAFF_PAYROLL, next);
+    await ErpService.logAuditAction({
+      user,
+      action: 'PAGO_NOMINA_PERSONAL',
+      module: 'CRM Embudo y Personal',
+      details: `Pago ${payment.folio} a ${payment.staff_name} por $${formatMXN(payment.amount)} MXN.`
+    });
+    return { payment, list: next };
+  },
+
+  // ---------------- MARKETING DIGITAL LIBRARY ----------------
+  getMarketingMedia: async () => {
+    return readCache(STORAGE_KEYS.MARKETING_MEDIA, []);
+  },
+
+  saveMarketingMedia: async (item, user = null) => {
+    const current = readCache(STORAGE_KEYS.MARKETING_MEDIA, []);
+    const nextItem = {
+      id: item.id || `MKT-${Date.now().toString().slice(-6)}`,
+      title: String(item.title || 'Material Promocional').trim(),
+      category: item.category || 'Brochure',
+      project_name: item.project_name || 'Todos',
+      format: item.format || 'PDF',
+      url_or_data: item.url_or_data || '',
+      description: String(item.description || '').trim(),
+      created_by: user?.name || 'Marketing',
+      created_at: new Date().toISOString()
+    };
+    const next = [nextItem, ...current];
+    writeCache(STORAGE_KEYS.MARKETING_MEDIA, next);
+    await ErpService.logAuditAction({
+      user,
+      action: 'ALTA_MATERIAL_MARKETING',
+      module: 'Marketing',
+      details: `Material "${nextItem.title}" (${nextItem.category} · ${nextItem.format}) publicado.`
+    });
+    return next;
+  },
+
+  // ---------------- SELECTIVE TEAMCHAT SHARING (ONLY WHEN EXPLICITLY TRIGGERED) ----------------
+  shareWorkspaceItemToTeam: async ({ itemType = 'NOTA', title = '', content = '', channelId = 'CH-GENERAL', channelName = 'General Corporativo', recipientLabel = '', user = null }) => {
+    const bodyText = `[${itemType.toUpperCase()} COMPARTIDO${recipientLabel ? ` → ${recipientLabel}` : ''}] ${title ? `${title}: ` : ''}${content}`;
+    return ErpService.sendChatMessage({
+      channelId,
+      channelName,
+      text: bodyText,
+      user
+    });
   }
 };

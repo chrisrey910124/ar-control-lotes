@@ -50,13 +50,34 @@ export function getClientOsInfo() {
   if (/iPad|iPhone|iPod/i.test(ua) || (platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
     return { os: 'ios', label: 'iOS / iPadOS', isMobile: true, isSafari };
   }
+  if (/CrOS/i.test(ua)) {
+    return { os: 'chromeos', label: 'ChromeOS', isMobile: false, isSafari: false };
+  }
   if (/Win/i.test(ua) || /Win/i.test(platform)) {
     return { os: 'windows', label: 'Windows', isMobile: false, isSafari: false };
   }
   if (/Mac/i.test(ua) || /Mac/i.test(platform)) {
     return { os: 'macos', label: 'macOS', isMobile: false, isSafari };
   }
-  return { os: 'linux', label: 'Linux / ChromeOS', isMobile: false, isSafari: false };
+  return { os: 'linux', label: 'Linux', isMobile: false, isSafari: false };
+}
+
+export const OS_ONBOARDING_KEY = 'ar_device_perms_prompted_v1';
+
+export function hasPromptedOsPermissions() {
+  try {
+    return localStorage.getItem(OS_ONBOARDING_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function markOsPermissionsPrompted() {
+  try {
+    localStorage.setItem(OS_ONBOARDING_KEY, 'true');
+  } catch {
+    // ignore storage restrictions
+  }
 }
 
 export function getManualInstallSteps(os) {

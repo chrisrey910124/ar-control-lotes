@@ -44,6 +44,10 @@ const DEFAULT_COMPANY_SETTINGS = {
   rfc: 'ACI261019HDR',
   fiscalRegime: '601 - General de Ley Personas Morales',
   fiscalAddress: 'Carretera Nacional Km 42, Monterrey, Nuevo León',
+  phone: '',
+  email: '',
+  institutionalEmail: '',
+  website: 'https://www.arcontrolinteligente.com',
   slogan: 'Control Inmobiliario Inteligente y Trazabilidad Financiera',
   useOfficialLogo: true,
   logoUrl: '/app_logo_action.png',
@@ -58,7 +62,8 @@ const DEFAULT_COMPANY_SETTINGS = {
   defaultLotsView: 'map',
   ambientBackgroundEnabled: true,
   ambientBackgroundLogo: '/app_logo_action.png',
-  ambientBackgroundIntensity: 0.055
+  ambientBackgroundIntensity: 0.055,
+  setupCompleted: false
 };
 
 const NAV_GROUPS = [
@@ -117,16 +122,9 @@ const NAV_GROUPS = [
 ];
 
 export default function App() {
-  const [showIntro, setShowIntro] = useState(() => {
-    try { return !sessionStorage.getItem('ar_intro_seen'); } catch { return true; }
-  });
-
-  const [currentUser, setCurrentUser] = useState(() => {
-    try {
-      const saved = localStorage.getItem('ar_control_user');
-      return saved ? JSON.parse(saved) : null;
-    } catch { return null; }
-  });
+  const [showIntro, setShowIntro] = useState(true);
+  // Strict startup flow: Intro -> Login -> App (never auto-bypass Login on cold open)
+  const [currentUser, setCurrentUser] = useState(null);
 
   const [previewRole, setPreviewRole] = useState(null);
   const [currentView, setCurrentView] = useState(() => {
@@ -139,6 +137,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try { return localStorage.getItem('ar_sidebar_collapsed') === 'true'; } catch { return false; }
   });
+  const [isDesktopViewport, setIsDesktopViewport] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true));
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
@@ -168,7 +167,8 @@ export default function App() {
         ...DEFAULT_COMPANY_SETTINGS,
         ...parsed,
         logoUrl: fixLogo(parsed.logoUrl),
-        ambientBackgroundLogo: fixLogo(parsed.ambientBackgroundLogo)
+        ambientBackgroundLogo: fixLogo(parsed.ambientBackgroundLogo),
+        setupCompleted: Boolean(parsed.setupCompleted ?? (parsed.name && parsed.name !== 'AR CONTROL INTELIGENTE'))
       };
     } catch {
       return DEFAULT_COMPANY_SETTINGS;
@@ -178,7 +178,7 @@ export default function App() {
   const effectiveUser = useMemo(() => {
     if (!currentUser) return null;
     const realR = normalizeRoleCode(currentUser.role);
-    if (previewRole && realR === ROLES.SUPERADMIN && canPreviewRoles(currentUser)) {
+    if (previewRole && canPreviewRoles(currentUser)) {
       return {
         ...currentUser,
         role: previewRole,
@@ -215,7 +215,9 @@ export default function App() {
 
   useEffect(() => {
     const handleResize = () => {
-      if (window.innerWidth > 1024) {
+      const desktop = window.innerWidth >= 1024;
+      setIsDesktopViewport(desktop);
+      if (desktop) {
         setMobileMenuOpen(false);
       }
     };
@@ -226,6 +228,21 @@ export default function App() {
       window.removeEventListener('orientationchange', handleResize);
     };
   }, []);
+
+  useEffect(() => {
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        if (!currentUser && hiddenAt > 0 && Date.now() - hiddenAt > 4000) {
+          setShowIntro(true);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [currentUser]);
 
   useEffect(() => {
     const verifyConnection = async () => {
@@ -276,8 +293,8 @@ export default function App() {
       ]);
       const validProjects = Array.isArray(projData) ? projData : [];
       setProjects(validProjects);
-      const resolvedScope = resolveEffectiveProjectScope(effectiveUser, validProjects, currentProject);
-      if (resolvedScope !== currentProject) {
+      const resolvedScope = resolveEffectiveProjectScope(effectiveUser, currentProject || '__ALL__');
+      if (resolvedScope !== currentProject && resolvedScope !== '__NONE__') {
         setCurrentProject(resolvedScope);
       }
       setLots(Array.isArray(lotsData) ? lotsData : []);
@@ -336,7 +353,7 @@ export default function App() {
   };
 
   const handleTriggerPwaInstall = async () => {
-    if (pwa.canNativePrompt) {
+    if (pwa.canNativeInstall) {
       const res = await pwa.promptInstall();
       if (res?.outcome === 'accepted') {
         showToast('AR CONTROL LOTES instalada como aplicación.', 'success');
@@ -427,6 +444,7 @@ export default function App() {
       <Login
         onLoginSuccess={handleLoginSuccess}
         companySettings={companySettings}
+        onSaveCompanySettings={(nextCfg) => setCompanySettings(nextCfg)}
         connectionStatus={connectionStatus}
       />
     );
@@ -483,6 +501,7 @@ export default function App() {
       {notification && (
         <div
           role="status"
+          className="ar-toast-enter"
           style={{
             position: 'fixed',
             top: '72px',
@@ -1052,6 +1071,7 @@ export default function App() {
         {/* Active View Content + Always-Visible Pill Footer */}
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
           <main className="ar-app-main" style={{ flex: 1, minWidth: 0, overflowX: 'hidden' }}>
+            <div key={currentView} className="ar-module-stage">
             {currentView === 'dashboard' && (
               <Dashboard
                 user={effectiveUser}
@@ -1074,7 +1094,20 @@ export default function App() {
             )}
 
             {['crm', 'clients'].includes(currentView) && (
-              <CRM user={effectiveUser} currentProject={currentProject} onNavigate={handleNavigate} onToast={showToast} />
+              <CRM
+                user={effectiveUser}
+                viewId={currentView}
+                currentProject={currentProject}
+                lots={scopedLots}
+                projects={visibleProjects}
+                companySettings={companySettings}
+                onOpenReceipt={(receiptPayload) => {
+                  setActiveReceiptData(receiptPayload || null);
+                  setShowReceiptModal(true);
+                }}
+                onNavigate={handleNavigate}
+                onToast={showToast}
+              />
             )}
 
             {currentView === 'marketing' && (
@@ -1132,22 +1165,26 @@ export default function App() {
                 onToast={showToast}
               />
             )}
+            </div>
           </main>
 
-          <FloatingMenu
-            currentView={currentView}
-            onNavigate={handleNavigate}
-            currentUser={effectiveUser}
-            projects={visibleProjects}
-            currentProject={currentProject}
-            onProjectChange={canSwitchProjects ? setCurrentProject : undefined}
-            onOpenDeveloperReport={() => setShowDevReportModal(true)}
-          />
+          {!isDesktopViewport && (
+            <FloatingMenu
+              currentView={currentView}
+              onNavigate={handleNavigate}
+              currentUser={effectiveUser}
+              projects={visibleProjects}
+              currentProject={currentProject}
+              onProjectChange={canSwitchProjects ? setCurrentProject : undefined}
+              onOpenDeveloperReport={() => setShowDevReportModal(true)}
+            />
+          )}
 
           <Footer
             companySettings={companySettings}
             connectionStatus={connectionStatus}
             userRole={userRole}
+            userName={effectiveUser?.name}
             onOpenDeveloperReport={() => setShowDevReportModal(true)}
           />
         </div>
@@ -1158,6 +1195,8 @@ export default function App() {
         onClose={() => setIsSearchOpen(false)}
         lots={scopedLots}
         clients={scopedClients}
+        projects={visibleProjects}
+        user={effectiveUser}
         onNavigate={(view) => {
           handleNavigate(view);
           setIsSearchOpen(false);

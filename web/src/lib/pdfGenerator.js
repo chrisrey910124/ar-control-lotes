@@ -420,22 +420,30 @@ class PdfDocumentBuilder {
 export function buildReceiptPdf({ receipt, format = 'a4', companySettings = {}, notes = '', signature = null }) {
   const is58 = format === 'pos58';
   const is80 = format === 'pos80' || format === 'pos';
+  const isOficio = format === 'oficio';
   const widthPt = is58 ? 165 : is80 ? 227 : 612;
-  const heightPt = (is58 || is80) ? 520 : 792;
+  const heightPt = isOficio ? 1008 : (is58 || is80) ? 520 : 792;
   const margin = (is58 || is80) ? 12 : 36;
 
   const doc = new PdfDocumentBuilder({ widthPt, heightPt, margin });
   const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
   const rfc = companySettings?.rfc || 'ACI261019HDR';
+  const brandPhone = companySettings?.phone || '';
+  const brandEmail = companySettings?.email || '';
+  const brandAddress = companySettings?.fiscalAddress || '';
+  const contactLine = [brandPhone ? `Tel: ${brandPhone}` : '', brandEmail].filter(Boolean).join(' · ');
 
   if (is58 || is80) {
     doc.addParagraph(brandName, { size: is58 ? 9.5 : 11, bold: true, rgb: [0.01, 0.52, 0.78] });
-    doc.addParagraph(`RFC: ${rfc}\n${receipt.projectName || 'Desarrollo Inmobiliario'}\nFOLIO: ${receipt.folio} · ${receipt.date}`, { size: is58 ? 7.2 : 8 });
+    doc.addParagraph(
+      `RFC: ${rfc}${brandAddress ? `\n${brandAddress}` : ''}${contactLine ? `\n${contactLine}` : ''}\n${receipt.projectName || 'Desarrollo Inmobiliario'}\nFOLIO: ${receipt.folio} · ${receipt.date}`,
+      { size: is58 ? 7.0 : 7.8 }
+    );
     doc.drawLine(margin, doc.y, widthPt - margin, doc.y, [0.4, 0.45, 0.52], 0.6);
     doc.y -= 8;
     doc.addParagraph(
-      `Cliente: ${receipt.clientName}\nLote: ${receipt.lotNumber}\nConcepto: ${receipt.concept}\nMétodo: ${receipt.method}\nRef: ${receipt.reference || 'N/A'}`,
-      { size: is58 ? 7.5 : 8.2 }
+      `Cliente: ${receipt.clientName}\nLote: ${receipt.lotNumber}\nConcepto: ${receipt.concept}\nMétodo: ${receipt.method}\nRef: ${receipt.reference || 'N/A'}\nCajero: ${receipt.cashierName || 'Caja Central'}`,
+      { size: is58 ? 7.4 : 8.1 }
     );
     doc.drawLine(margin, doc.y, widthPt - margin, doc.y, [0.4, 0.45, 0.52], 0.6);
     doc.y -= 10;
@@ -444,7 +452,15 @@ export function buildReceiptPdf({ receipt, format = 'a4', companySettings = {}, 
       { size: is58 ? 8 : 9, bold: true }
     );
   } else {
-    doc.addBanner(brandName, `${companySettings?.slogan || 'Control Inmobiliario Inteligente'} · RFC: ${rfc}`, `RECIBO ${receipt.folio}`, receipt.date);
+    doc.addBanner(
+      brandName,
+      `${companySettings?.slogan || 'Control Inmobiliario Inteligente'} · RFC: ${rfc}${contactLine ? ` · ${contactLine}` : ''}`,
+      `RECIBO ${receipt.folio}${isOficio ? ' (OFICIO)' : ''}`,
+      receipt.date
+    );
+    if (brandAddress) {
+      doc.addParagraph(`Domicilio Fiscal: ${brandAddress}`, { size: 8.2, rgb: [0.35, 0.42, 0.52] });
+    }
     doc.addHeading('DATOS DEL COMPROBANTE');
     doc.addKeyValues([
       { label: 'Cliente', value: receipt.clientName, bold: true },

@@ -155,8 +155,18 @@ export default function ProjectsUrbanizationModule({
                     </span>
                   </div>
                   <h3 style={{ fontSize: '16px', fontWeight: 800, marginBottom: '4px' }}>{p.name}</h3>
-                  <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '12px' }}>
-                    {p.location_text || 'Ubicación pendiente'} {p.gps_lat && p.gps_lng ? `· GPS (${p.gps_lat}, ${p.gps_lng})` : ''}
+                  <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '12px', display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                    <span>{p.location_text || 'Ubicación pendiente'}</span>
+                    {p.gps_lat && p.gps_lng && (
+                      <a
+                        href={`https://www.google.com/maps?q=${p.gps_lat},${p.gps_lng}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ color: 'var(--accent-cyan)', fontWeight: 700, textDecoration: 'none' }}
+                      >
+                        📍 Google Maps ({p.gps_lat}, {p.gps_lng})
+                      </a>
+                    )}
                   </p>
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '12px', backgroundColor: 'var(--bg-surface)', padding: '10px', borderRadius: '12px' }}>
                     <div>Lotes: <strong>{pLots.length}</strong></div>

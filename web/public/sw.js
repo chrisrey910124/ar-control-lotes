@@ -1,17 +1,27 @@
-const CACHE_NAME = 'ar-control-lotes-v4';
-const STATIC_ASSETS = [
+const CACHE_NAME = 'ar-control-lotes-v5';
+const MEDIA_CACHE = 'ar-control-media-v2';
+
+const CORE_ASSETS = [
   '/',
   '/index.html',
   '/manifest.json',
   '/app_logo_action.png',
-  '/ar_control_lotes_logo.png',
-  '/favicon.png'
+  '/ar_control_lotes_logo.png'
 ];
+
+function fetchWithTimeout(request, timeoutMs = 2000) {
+  if (typeof AbortController === 'undefined') {
+    return fetch(request);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(request, { signal: controller.signal }).finally(() => clearTimeout(timer));
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(STATIC_ASSETS).catch(() => {}))
+      .then((cache) => cache.addAll(CORE_ASSETS).catch(() => {}))
       .then(() => self.skipWaiting())
   );
 });
@@ -19,57 +29,14 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(
-        keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
-      ))
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((k) => k !== CACHE_NAME && k !== MEDIA_CACHE)
+            .map((k) => caches.delete(k))
+        )
+      )
       .then(() => self.clients.claim())
-  );
-});
-
-self.addEventListener('push', (event) => {
-  let payload = {
-    title: 'AR CONTROL LOTES',
-    body: 'Tienes una nueva actualización operativa.',
-    tag: 'ar-control-push',
-    url: '/'
-  };
-  try {
-    if (event.data) {
-      const parsed = event.data.json();
-      payload = { ...payload, ...parsed };
-    }
-  } catch {
-    if (event.data) {
-      payload.body = event.data.text() || payload.body;
-    }
-  }
-  event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
-      icon: '/app_logo_action.png',
-      badge: '/app_logo_action.png',
-      tag: payload.tag || 'ar-control-push',
-      data: { url: payload.url || '/' }
-    })
-  );
-});
-
-self.addEventListener('notificationclick', (event) => {
-  event.notification.close();
-  const targetUrl = event.notification?.data?.url || '/';
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
-      for (const client of clientList) {
-        if ('focus' in client) {
-          client.focus();
-          return client;
-        }
-      }
-      if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
-      }
-      return null;
-    })
   );
 });
 
@@ -78,35 +45,46 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  if (url.hostname.includes('supabase.co') || url.pathname.startsWith('/rest/') || url.pathname.startsWith('/auth/')) {
-    return;
-  }
+  if (url.origin !== self.location.origin) return;
 
-  if (request.mode === 'navigate') {
+  // Never serve stale video bytes across byte-range requests; bypass SW cache for ranged media
+  if (request.headers.has('range') || url.pathname.endsWith('.mp4')) {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
-          return response;
-        })
-        .catch(() => caches.match('/index.html'))
+      fetch(request).catch(() => caches.match(request))
     );
     return;
   }
 
+  // HTML / navigation requests: network with 2s max timeout and immediate cache fallback so PWA never hangs on slow/null internet
+  if (request.mode === 'navigate' || url.pathname === '/' || url.pathname.endsWith('.html')) {
+    event.respondWith(
+      fetchWithTimeout(request, 2000)
+        .then((resp) => {
+          if (resp && resp.status === 200) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(request, copy)).catch(() => {});
+            return resp;
+          }
+          return caches.match('/index.html').then((cached) => cached || resp);
+        })
+        .catch(() => caches.match('/index.html').then((r) => r || caches.match(request)))
+    );
+    return;
+  }
+
+  // Static JS/CSS/Image assets: stale-while-revalidate
   event.respondWith(
     caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request)
-        .then((response) => {
-          if (response && response.status === 200 && url.origin === self.location.origin) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+      const fetchPromise = fetch(request)
+        .then((resp) => {
+          if (resp && resp.status === 200) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(request, copy)).catch(() => {});
           }
-          return response;
+          return resp;
         })
         .catch(() => cached);
+      return cached || fetchPromise;
     })
   );
 });

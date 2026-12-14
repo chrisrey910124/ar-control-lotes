@@ -3,6 +3,7 @@ import { XIcon, PrinterIcon, PenToolIcon, DownloadIcon, ShareIcon, CheckCircleIc
 import { ActionSpinner } from './UIPrimitives';
 import { ErpService } from '../lib/erpService';
 import { SignaturePadModal } from './SignaturePadModal';
+import { VoiceMicButton } from './VoiceMicButton';
 import { shareOrDownloadPdf, downloadBlobFile } from '../lib/pdfGenerator';
 
 export function DocumentOutputCenterModal({
@@ -145,6 +146,7 @@ export function DocumentOutputCenterModal({
           <div className="ar-toolbar no-print">
             {[
               { id: 'a4', label: 'Carta / A4 (Oficial)' },
+              { id: 'oficio', label: 'Oficio (Legal MX)' },
               { id: 'pos80', label: 'Ticket Térmico 80mm' },
               { id: 'pos58', label: 'Ticket Térmico 58mm' }
             ].map(fmt => (
@@ -162,7 +164,7 @@ export function DocumentOutputCenterModal({
 
         {/* Integrated Preview Paper */}
         <div
-          className={`ar-print-sheet ${format === 'pos58' ? 'ar-print-58mm' : (format === 'pos80' || format === 'pos') ? 'ar-print-80mm' : 'ar-print-a4'}`}
+          className={`ar-print-sheet ${format === 'pos58' ? 'ar-print-58mm' : (format === 'pos80' || format === 'pos') ? 'ar-print-80mm' : format === 'oficio' ? 'ar-print-oficio' : 'ar-print-a4'}`}
           style={{
             margin: '0 auto',
             width: '100%',
@@ -171,7 +173,7 @@ export function DocumentOutputCenterModal({
             color: '#0F172A',
             borderRadius: '12px',
             border: '1px solid #CBD5E1',
-            padding: format === 'a4' ? '22px' : '14px',
+            padding: format === 'a4' || format === 'oficio' ? '22px' : '14px',
             boxShadow: '0 8px 24px rgba(0,0,0,0.2)'
           }}
         >
@@ -225,14 +227,19 @@ export function DocumentOutputCenterModal({
               {savingNotes ? 'Guardando...' : 'Guardar Nota Auditada'}
             </button>
           </div>
-          <textarea
-            rows={2}
-            className="ar-input"
-            style={{ width: '100%', resize: 'vertical' }}
-            placeholder="Agrega acuerdos, aclaraciones de pago, entrega o condiciones especiales..."
-            value={notes}
-            onChange={e => setNotes(e.target.value)}
-          />
+          <div className="ar-input-mic-row" style={{ alignItems: 'flex-start' }}>
+            <textarea
+              rows={2}
+              className="ar-input"
+              style={{ flex: 1, minWidth: 0, resize: 'vertical' }}
+              placeholder="Agrega acuerdos, aclaraciones de pago, entrega o condiciones especiales..."
+              value={notes}
+              onChange={e => setNotes(e.target.value)}
+            />
+            <VoiceMicButton
+              onTranscript={(t) => setNotes(prev => (prev ? `${prev} ${t}` : t))}
+            />
+          </div>
         </div>
 
         {/* Action Toolbar */}
@@ -244,7 +251,7 @@ export function DocumentOutputCenterModal({
 
           <div className="ar-toolbar">
             <button type="button" onClick={() => window.print()} className="ar-btn ar-btn-secondary">
-              <PrinterIcon size={15} /> Imprimir ({format === 'pos58' ? '58mm' : format === 'pos80' || format === 'pos' ? '80mm' : 'A4'})
+              <PrinterIcon size={15} /> Imprimir ({format === 'pos58' ? '58mm' : format === 'pos80' || format === 'pos' ? '80mm' : format === 'oficio' ? 'Oficio' : 'A4'})
             </button>
             {buildPdfBlob && (
               <>

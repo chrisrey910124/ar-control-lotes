@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { PlusIcon, XIcon } from '../components/Icons';
+import { PlusIcon, XIcon, SearchIcon, EyeIcon, SparklesIcon } from '../components/Icons';
 import { ActionSpinner } from '../components/UIPrimitives';
+import { VoiceMicButton } from '../components/VoiceMicButton';
+import { ErpService } from '../lib/erpService';
 
 const MARKETING_STORAGE_KEY = 'ar_marketing_media_v1';
 
@@ -8,6 +10,7 @@ export const Marketing = ({ currentProject }) => {
   const [selectedCategory, setSelectedCategory] = useState(() => {
     try { return sessionStorage.getItem('ar_marketing_cat') || 'all'; } catch { return 'all'; }
   });
+  const [searchTerm, setSearchTerm] = useState('');
   const [mediaList, setMediaList] = useState(() => {
     try {
       const saved = localStorage.getItem(MARKETING_STORAGE_KEY);
@@ -16,11 +19,39 @@ export const Marketing = ({ currentProject }) => {
   });
 
   const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const [previewItem, setPreviewItem] = useState(null);
   const [newTitle, setNewTitle] = useState('');
   const [newCategory, setNewCategory] = useState('flyer');
   const [selectedFile, setSelectedFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [toast, setToast] = useState(null);
+
+  useEffect(() => {
+    ErpService.getMarketingMedia().then((erpItems) => {
+      if (Array.isArray(erpItems) && erpItems.length > 0) {
+        setMediaList(prev => {
+          const seen = new Set(prev.map(x => String(x.id)));
+          const merged = [...prev];
+          erpItems.forEach(item => {
+            if (!seen.has(String(item.id))) {
+              merged.push({
+                id: item.id,
+                title: item.title,
+                category: (item.category || 'flyer').toLowerCase(),
+                project: item.project_name || 'General',
+                type: item.format || 'PDF',
+                size: 'Archivo',
+                date: (item.created_at || '').slice(0, 10) || new Date().toLocaleDateString('es-MX'),
+                thumbnail: (item.category || '').toLowerCase() === 'video' ? '🎬' : (item.category || '').toLowerCase() === 'render' ? '🖼️' : '📄',
+                url: item.url_or_data || ''
+              });
+            }
+          });
+          return merged;
+        });
+      }
+    });
+  }, []);
 
   useEffect(() => {
     try { sessionStorage.setItem('ar_marketing_cat', selectedCategory); } catch { /* ignore */ }
@@ -35,10 +66,12 @@ export const Marketing = ({ currentProject }) => {
     setTimeout(() => setToast(null), 3200);
   };
 
+  const q = searchTerm.trim().toLowerCase();
   const filteredMedia = mediaList.filter(item => {
     const matchesProject = !currentProject || currentProject === '__ALL__' || item.project === currentProject;
     const matchesCategory = selectedCategory === 'all' || item.category === selectedCategory;
-    return matchesProject && matchesCategory;
+    const matchesSearch = !q || [item.title, item.category, item.type, item.project].some(v => String(v || '').toLowerCase().includes(q));
+    return matchesProject && matchesCategory && matchesSearch;
   });
 
   const handleUpload = async (e) => {
@@ -54,12 +87,13 @@ export const Marketing = ({ currentProject }) => {
       });
       const sizeMb = `${Math.max(0.01, selectedFile.size / (1024 * 1024)).toFixed(2)} MB`;
       const ext = (selectedFile.name.split('.').pop() || 'FILE').toUpperCase();
+      const projLabel = currentProject && currentProject !== '__ALL__' ? currentProject : 'General';
       const newItem = {
         id: Date.now(),
         title: newTitle.trim(),
         fileName: selectedFile.name,
         category: newCategory,
-        project: currentProject && currentProject !== '__ALL__' ? currentProject : 'General',
+        project: projLabel,
         type: ext,
         size: sizeMb,
         date: new Date().toLocaleDateString('es-MX'),
@@ -67,6 +101,14 @@ export const Marketing = ({ currentProject }) => {
         url: dataUrl
       };
       setMediaList(prev => [newItem, ...prev]);
+      await ErpService.saveMarketingMedia({
+        id: String(newItem.id),
+        title: newItem.title,
+        category: newItem.category,
+        project_name: projLabel,
+        format: ext,
+        url_or_data: dataUrl
+      });
       setNewTitle('');
       setSelectedFile(null);
       setIsUploadOpen(false);
@@ -91,7 +133,7 @@ export const Marketing = ({ currentProject }) => {
       {/* Header */}
       <div className="ar-card" style={{
         padding: '22px 26px',
-        marginBottom: '22px',
+        marginBottom: '18px',
         display: 'flex',
         flexWrap: 'wrap',
         alignItems: 'center',
@@ -123,6 +165,32 @@ export const Marketing = ({ currentProject }) => {
             <PlusIcon size={16} color="#030712" />
             Subir Material
           </button>
+        </div>
+      </div>
+
+      {/* Search & AI Keywords Strip */}
+      <div className="ar-card" style={{ padding: '14px 18px', marginBottom: '18px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+        <div className="ar-input-mic-row" style={{ flex: '1 1 260px', minWidth: 0 }}>
+          <SearchIcon size={16} color="var(--text-subtle)" style={{ flexShrink: 0 }} />
+          <input
+            type="text"
+            className="ar-input"
+            value={searchTerm}
+            onChange={e => setSearchTerm(e.target.value)}
+            placeholder="Buscar brochure, render, video, proyecto..."
+            style={{ flex: 1, minWidth: 0 }}
+          />
+          <VoiceMicButton onTranscript={(t) => setSearchTerm(prev => (prev ? `${prev} ${t}` : t))} />
+        </div>
+        <div className="ar-toolbar" style={{ gap: '6px' }}>
+          <span style={{ fontSize: '11px', color: 'var(--accent-purple)', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+            <SparklesIcon size={13} /> Sugerencias:
+          </span>
+          {['Brochure', 'Render', 'Enganche', 'Plano'].map(kw => (
+            <button key={kw} type="button" onClick={() => setSearchTerm(kw)} className="ar-btn ar-btn-sm ar-btn-secondary">
+              {kw}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -172,7 +240,11 @@ export const Marketing = ({ currentProject }) => {
               borderBottom: '1px solid var(--border-subtle)',
               position: 'relative'
             }}>
-              <span>{item.thumbnail}</span>
+              {item.url && String(item.url).startsWith('data:image') ? (
+                <img src={item.url} alt={item.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              ) : (
+                <span>{item.thumbnail}</span>
+              )}
               <span style={{
                 position: 'absolute',
                 top: '12px',
@@ -203,6 +275,15 @@ export const Marketing = ({ currentProject }) => {
               </div>
 
               <div className="ar-toolbar" style={{ marginTop: '16px' }}>
+                {item.url && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviewItem(item)}
+                    className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+                  >
+                    <EyeIcon size={13} /> Ver
+                  </button>
+                )}
                 {item.url ? (
                   <a
                     href={item.url}
@@ -264,6 +345,27 @@ export const Marketing = ({ currentProject }) => {
         </div>
       )}
 
+      {/* Preview Modal */}
+      {previewItem && (
+        <div className="ar-modal-backdrop" onClick={() => setPreviewItem(null)}>
+          <div className="ar-card ar-modal-panel" onClick={e => e.stopPropagation()} style={{ maxWidth: '760px', padding: '20px', border: '1px solid var(--accent-cyan)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 800 }}>{previewItem.title} ({previewItem.type})</h3>
+              <button type="button" onClick={() => setPreviewItem(null)} className="ar-btn ar-btn-sm ar-btn-secondary" style={{ width: '34px', padding: 0 }}>
+                <XIcon size={17} />
+              </button>
+            </div>
+            {String(previewItem.url || '').startsWith('data:image') ? (
+              <img src={previewItem.url} alt={previewItem.title} style={{ maxHeight: '62dvh', width: '100%', objectFit: 'contain', borderRadius: '10px' }} />
+            ) : String(previewItem.url || '').startsWith('data:video') ? (
+              <video src={previewItem.url} controls style={{ maxHeight: '62dvh', width: '100%', borderRadius: '10px' }} />
+            ) : (
+              <iframe title={previewItem.title} src={previewItem.url} style={{ width: '100%', height: '60dvh', border: 'none', borderRadius: '10px', backgroundColor: '#FFF' }} />
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Upload Modal */}
       {isUploadOpen && (
         <div className="ar-modal-backdrop" onClick={() => setIsUploadOpen(false)}>
@@ -292,15 +394,18 @@ export const Marketing = ({ currentProject }) => {
                 <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '6px' }}>
                   Título del Documento / Render / Video
                 </label>
-                <input
-                  type="text"
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="Ej. Brochure Lote Fases 2 y 3"
-                  required
-                  className="ar-input"
-                  style={{ width: '100%' }}
-                />
+                <div className="ar-input-mic-row">
+                  <input
+                    type="text"
+                    value={newTitle}
+                    onChange={(e) => setNewTitle(e.target.value)}
+                    placeholder="Ej. Brochure Lote Fases 2 y 3"
+                    required
+                    className="ar-input"
+                    style={{ flex: 1, minWidth: 0 }}
+                  />
+                  <VoiceMicButton onTranscript={(t) => setNewTitle(prev => (prev ? `${prev} ${t}` : t))} />
+                </div>
               </div>
 
               <div>

@@ -2,8 +2,10 @@ import React, { useState, useEffect, useRef } from 'react';
 import { DataService } from '../lib/supabaseClient';
 import { ErpService } from '../lib/erpService';
 import { canPerformAction, hasGerenteScope, isAdminOrSuper, MODULES, normalizeRoleCode, ROLES } from '../lib/permissions';
+import { calculateAmortization, formatMXN } from '../lib/financialEngine';
 import { ActionSpinner, SkeletonTable, EmptyState } from '../components/UIPrimitives';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
+import { VoiceMicButton } from '../components/VoiceMicButton';
 import {
   UsersIcon,
   SearchIcon,
@@ -14,11 +16,12 @@ import {
   EyeIcon,
   XIcon,
   CameraIcon,
-  MicIcon,
-  MapPinIcon
+  MapPinIcon,
+  MailIcon,
+  ReceiptIcon
 } from '../components/Icons';
 
-export default function CRM({ user, onNavigate, onToast }) {
+export default function CRM({ viewId = 'clients', user, lots: propLots = [], projects = [], companySettings, onNavigate, onOpenReceipt, onToast }) {
   const savedCrm = (() => {
     try { return JSON.parse(sessionStorage.getItem('ar_crm_state') || '{}'); } catch { return {}; }
   })();
@@ -43,14 +46,29 @@ export default function CRM({ user, onNavigate, onToast }) {
   const [newFollowupNote, setNewFollowupNote] = useState('');
   const [savingNote, setSavingNote] = useState(false);
 
-  // Hardware: Cámara, Micrófono (SpeechRecognition) y GPS
+  // CRM Embudo & Gestión de Personal + Cotizaciones embebidas
+  const [crmSection, setCrmSection] = useState(viewId === 'crm' ? 'pipeline' : 'directory');
+  const [staffList, setStaffList] = useState([]);
+  const [payrollList, setPayrollList] = useState([]);
+  const [staffForm, setStaffForm] = useState({ full_name: '', role_title: 'Asesor Comercial', department: 'Ventas', phone: '', email: '', base_salary: 8000, pay_frequency: 'Quincenal', notes: '' });
+  const [savingStaff, setSavingStaff] = useState(false);
+  const [payTargetStaff, setPayTargetStaff] = useState(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState('TRANSFERENCIA');
+  const [payNotes, setPayNotes] = useState('');
+
+  const [quoteLotId, setQuoteLotId] = useState('');
+  const [quoteDownPct, setQuoteDownPct] = useState(20);
+  const [quoteTerm, setQuoteTerm] = useState(36);
+  const [quoteRate, setQuoteRate] = useState(12);
+  const [savingQuote, setSavingQuote] = useState(false);
+
+  // Hardware: Cámara y GPS (Dictado por voz delega en VoiceMicButton)
   const [showCameraModal, setShowCameraModal] = useState(false);
   const [cameraError, setCameraError] = useState('');
   const [capturedPhotoUrl, setCapturedPhotoUrl] = useState('');
   const videoRef = useRef(null);
   const streamRef = useRef(null);
-  const recognitionRef = useRef(null);
-  const [isListeningTarget, setIsListeningTarget] = useState(null); // 'add' | 'expediente' | null
   const [capturingGps, setCapturingGps] = useState(false);
 
   const canCreateClient = canPerformAction(user, MODULES.CLIENTS, 'create');
@@ -96,12 +114,13 @@ export default function CRM({ user, onNavigate, onToast }) {
   }, [selectedClientForView]);
 
   useEffect(() => {
+    setCrmSection(viewId === 'crm' ? 'pipeline' : 'directory');
+  }, [viewId]);
+
+  useEffect(() => {
     loadClients();
     return () => {
       stopCameraStream();
-      if (recognitionRef.current) {
-        try { recognitionRef.current.stop(); } catch { /* ignore */ }
-      }
     };
   }, []);
 
@@ -115,14 +134,18 @@ export default function CRM({ user, onNavigate, onToast }) {
     if (isManual) setRefreshing(true);
     else setLoading(true);
     try {
-      const [clientsData, usersData, lotsData] = await Promise.all([
+      const [clientsData, usersData, lotsData, stf, pay] = await Promise.all([
         DataService.getClients(),
         DataService.getUsersWithPermissions(),
-        DataService.getLots()
+        propLots.length > 0 ? Promise.resolve(propLots) : DataService.getLots(),
+        ErpService.getStaffMembers(),
+        ErpService.getStaffPayroll()
       ]);
       setClients(clientsData || []);
       setAdvisors(usersData || []);
       setLots(lotsData || []);
+      setStaffList(Array.isArray(stf) ? stf : []);
+      setPayrollList(Array.isArray(pay) ? pay : []);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -170,49 +193,71 @@ export default function CRM({ user, onNavigate, onToast }) {
     );
   };
 
-  // ---------------- HARDWARE 2: MICRÓFONO + TRANSCRIPCIÓN ----------------
-  const toggleSpeechDictation = (target = 'add') => {
-    if (isListeningTarget) {
-      try { recognitionRef.current?.stop(); } catch { /* ignore */ }
-      setIsListeningTarget(null);
-      return;
-    }
-    const SpeechRec = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
-    if (!SpeechRec) {
-      showNotification('Dictado por voz no soportado en este navegador. Usa Chrome, Edge o Android WebView.', 'info');
-      return;
-    }
+  const handleSaveStaff = async (e) => {
+    e.preventDefault();
+    if (!staffForm.full_name.trim() || savingStaff) return;
+    setSavingStaff(true);
     try {
-      const rec = new SpeechRec();
-      rec.lang = 'es-MX';
-      rec.continuous = true;
-      rec.interimResults = false;
-      rec.onresult = (event) => {
-        let transcript = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          if (event.results[i].isFinal) {
-            transcript += `${event.results[i][0].transcript} `;
-          }
-        }
-        const clean = transcript.trim();
-        if (!clean) return;
-        if (target === 'add') {
-          setFormData(prev => ({ ...prev, notes: prev.notes ? `${prev.notes} ${clean}` : clean }));
-        } else {
-          setNewFollowupNote(prev => (prev ? `${prev} ${clean}` : clean));
-        }
-      };
-      rec.onerror = (err) => {
-        setIsListeningTarget(null);
-        showNotification(`Micrófono: ${err.error === 'not-allowed' ? 'permiso denegado' : err.error}.`, 'info');
-      };
-      rec.onend = () => setIsListeningTarget(null);
-      recognitionRef.current = rec;
-      rec.start();
-      setIsListeningTarget(target);
-      showNotification('🎙️ Dictado por voz activo (es-MX). Habla para transcribir.');
-    } catch (err) {
-      showNotification(`No se pudo iniciar el micrófono: ${err.message}`, 'error');
+      const updated = await ErpService.saveStaffMember(staffForm, user);
+      setStaffList(updated);
+      setStaffForm({ full_name: '', role_title: 'Asesor Comercial', department: 'Ventas', phone: '', email: '', base_salary: 8000, pay_frequency: 'Quincenal', notes: '' });
+      showNotification('✅ Personal registrado en plantilla CRM.');
+    } finally {
+      setSavingStaff(false);
+    }
+  };
+
+  const handlePayStaff = async (e) => {
+    e.preventDefault();
+    if (!payTargetStaff || !Number(payAmount)) return;
+    const res = await ErpService.payStaffMember({
+      staff: payTargetStaff,
+      amount: Number(payAmount),
+      method: payMethod,
+      notes: payNotes,
+      user
+    });
+    setPayrollList(res.list || []);
+    setPayTargetStaff(null);
+    setPayAmount('');
+    setPayNotes('');
+    showNotification(`✅ Pago de nómina ${res.payment?.folio} emitido.`);
+    if (onOpenReceipt && res.payment) {
+      onOpenReceipt({
+        folio: res.payment.folio,
+        date: new Date().toLocaleString('es-MX'),
+        clientName: res.payment.staff_name,
+        lotNumber: `Nómina · ${res.payment.department}`,
+        projectName: companySettings?.name || 'Administración Interna',
+        amount: res.payment.amount,
+        previousBalance: res.payment.amount,
+        balanceRemaining: 0,
+        method: res.payment.payment_method,
+        concept: `Pago de Nómina (${payTargetStaff.pay_frequency || 'Quincenal'})`,
+        reference: res.payment.notes || res.payment.folio,
+        cashierName: user?.name || 'Administración'
+      });
+    }
+  };
+
+  const handleSaveClientQuote = async (client) => {
+    const lot = lots.find(l => l.id === quoteLotId) || lots[0];
+    if (!lot || savingQuote) return;
+    setSavingQuote(true);
+    try {
+      const calc = calculateAmortization({
+        areaM2: lot.area || lot.area_m2 || 0,
+        pricePerM2: lot.price_per_m2 || 0,
+        listPrice: lot.total_price || 0,
+        downPaymentPercent: Number(quoteDownPct) || 20,
+        termCount: Number(quoteTerm) || 36,
+        annualRate: Number(quoteRate) || 0,
+        frequency: 'MENSUAL'
+      });
+      await ErpService.saveQuotation({ lot, client, calc, user });
+      showNotification(`✅ Cotización para ${client.full_name} guardada (${lot.block} Lote ${lot.lot_number}).`);
+    } finally {
+      setSavingQuote(false);
     }
   };
 
@@ -511,6 +556,24 @@ export default function CRM({ user, onNavigate, onToast }) {
         </div>
 
         <div className="ar-toolbar">
+          {viewId === 'crm' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setCrmSection('pipeline')}
+                className={`ar-btn ar-btn-sm ${crmSection === 'pipeline' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
+              >
+                Embudo Comercial
+              </button>
+              <button
+                type="button"
+                onClick={() => setCrmSection('staff')}
+                className={`ar-btn ar-btn-sm ${crmSection === 'staff' ? 'ar-btn-purple' : 'ar-btn-secondary'}`}
+              >
+                Personal y Nómina ({staffList.length})
+              </button>
+            </>
+          )}
           <button onClick={() => loadClients(true)} disabled={refreshing} className="ar-btn ar-btn-sm ar-btn-secondary">
             {refreshing ? <ActionSpinner size={13} /> : <RefreshIcon size={15} />}
             {refreshing ? 'Actualizando...' : 'Actualizar'}
@@ -530,7 +593,7 @@ export default function CRM({ user, onNavigate, onToast }) {
       </div>
 
       {/* KPI Cards */}
-      <div className="tabular-nums" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '14px', marginBottom: '20px' }}>
+      <div className="tabular-nums" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '14px', marginBottom: '16px' }}>
         <div className="ar-card" style={{ padding: '14px 18px' }}>
           <div style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700 }}>Total Cartera</div>
           <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--text-main)', marginTop: '2px' }}>
@@ -555,20 +618,132 @@ export default function CRM({ user, onNavigate, onToast }) {
         </div>
       </div>
 
+      {/* Pipeline & Visits Conversion Bar */}
+      <div className="ar-card" style={{ padding: '14px 18px', marginBottom: '20px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px', fontSize: '12px' }}>
+          <strong style={{ color: 'var(--accent-cyan)' }}>Conversión de Embudo y Visitas Agendadas</strong>
+          <span className="tabular-nums" style={{ color: 'var(--text-muted)' }}>
+            Conversión a Cierre/Apartado: <strong>{totalCount > 0 ? Math.round(((reservedCount + closedCount) / totalCount) * 100) : 0}%</strong> ({reservedCount + closedCount} de {totalCount})
+          </span>
+        </div>
+        <div style={{ height: '8px', borderRadius: '999px', backgroundColor: 'var(--bg-surface)', overflow: 'hidden', display: 'flex' }}>
+          <div style={{ width: `${totalCount ? (prospectsCount / totalCount) * 100 : 0}%`, backgroundColor: 'var(--accent-blue)' }} />
+          <div style={{ width: `${totalCount ? (visitsCount / totalCount) * 100 : 0}%`, backgroundColor: 'var(--accent-cyan)' }} />
+          <div style={{ width: `${totalCount ? (reservedCount / totalCount) * 100 : 0}%`, backgroundColor: 'var(--accent-amber)' }} />
+          <div style={{ width: `${totalCount ? (closedCount / totalCount) * 100 : 0}%`, backgroundColor: 'var(--accent-green)' }} />
+        </div>
+      </div>
+
+      {/* Staff & Payroll Section (CRM Embudo -> Personal y Nómina) */}
+      {viewId === 'crm' && crmSection === 'staff' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginBottom: '22px' }}>
+          <form onSubmit={handleSaveStaff} className="ar-card" style={{ padding: '18px' }}>
+            <h2 style={{ fontSize: '16px', fontWeight: 800, color: 'var(--accent-purple)', margin: '0 0 12px 0' }}>
+              Alta de Personal, Asignación de Área y Salario Base
+            </h2>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px', marginBottom: '12px' }}>
+              <input className="ar-input" required placeholder="Nombre completo *" value={staffForm.full_name} onChange={e => setStaffForm({ ...staffForm, full_name: e.target.value })} />
+              <input className="ar-input" placeholder="Puesto / Rol operativo" value={staffForm.role_title} onChange={e => setStaffForm({ ...staffForm, role_title: e.target.value })} />
+              <select className="ar-input" value={staffForm.department} onChange={e => setStaffForm({ ...staffForm, department: e.target.value })}>
+                <option value="Ventas">Ventas y Asesoría</option>
+                <option value="Cobranza">Caja y Cobranza</option>
+                <option value="Obra">Obra y Urbanización</option>
+                <option value="Marketing">Marketing</option>
+                <option value="Administración">Administración</option>
+              </select>
+              <input className="ar-input" type="tel" placeholder="Teléfono" value={staffForm.phone} onChange={e => setStaffForm({ ...staffForm, phone: e.target.value })} />
+              <input className="ar-input" type="email" placeholder="Correo" value={staffForm.email} onChange={e => setStaffForm({ ...staffForm, email: e.target.value })} />
+              <input className="ar-input tabular-nums" type="number" min="0" placeholder="Salario base MXN" value={staffForm.base_salary} onChange={e => setStaffForm({ ...staffForm, base_salary: Number(e.target.value) || 0 })} />
+              <select className="ar-input" value={staffForm.pay_frequency} onChange={e => setStaffForm({ ...staffForm, pay_frequency: e.target.value })}>
+                <option value="Semanal">Semanal</option>
+                <option value="Quincenal">Quincenal</option>
+                <option value="Mensual">Mensual</option>
+              </select>
+            </div>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <div className="ar-input-mic-row" style={{ flex: '1 1 260px' }}>
+                <input className="ar-input" placeholder="Observaciones del colaborador..." value={staffForm.notes} onChange={e => setStaffForm({ ...staffForm, notes: e.target.value })} style={{ flex: 1, minWidth: 0 }} />
+                <VoiceMicButton onTranscript={(t) => setStaffForm(prev => ({ ...prev, notes: prev.notes ? `${prev.notes} ${t}` : t }))} />
+              </div>
+              <button type="submit" disabled={savingStaff} className="ar-btn ar-btn-primary">
+                {savingStaff ? <ActionSpinner size={13} /> : <PlusIcon size={15} color="#030712" />}
+                Registrar Personal
+              </button>
+            </div>
+          </form>
+
+          <div className="ar-card ar-table-scroll" style={{ padding: '16px' }}>
+            <h3 style={{ fontSize: '15px', fontWeight: 800, margin: '0 0 10px 0' }}>Plantilla de Personal y Pagos de Nómina ({staffList.length})</h3>
+            {staffList.length === 0 ? (
+              <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>Sin colaboradores registrados aún.</div>
+            ) : (
+              <table className="tabular-nums" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+                <thead>
+                  <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+                    <th style={{ padding: '8px' }}>Colaborador</th>
+                    <th style={{ padding: '8px' }}>Área / Puesto</th>
+                    <th style={{ padding: '8px' }}>Contacto</th>
+                    <th style={{ padding: '8px' }}>Salario ({staffList[0]?.pay_frequency || 'Quincenal'})</th>
+                    <th style={{ padding: '8px' }}>Acción</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {staffList.map(st => (
+                    <tr key={st.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                      <td style={{ padding: '8px', fontWeight: 700 }}>{st.full_name}</td>
+                      <td style={{ padding: '8px' }}>{st.department} · {st.role_title}</td>
+                      <td style={{ padding: '8px' }}>
+                        {st.phone && <a href={`tel:${st.phone}`} style={{ color: 'var(--accent-cyan)', marginRight: '8px', textDecoration: 'none' }}>{st.phone}</a>}
+                        {st.email && <a href={`mailto:${st.email}`} style={{ color: 'var(--accent-purple)', textDecoration: 'none' }}>{st.email}</a>}
+                      </td>
+                      <td style={{ padding: '8px', fontWeight: 800, color: 'var(--accent-green)' }}>${formatMXN(st.base_salary)} MXN</td>
+                      <td style={{ padding: '8px' }}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPayTargetStaff(st);
+                            setPayAmount(String(st.base_salary || ''));
+                            setPayNotes('');
+                          }}
+                          className="ar-btn ar-btn-sm ar-btn-outline-green"
+                        >
+                          <ReceiptIcon size={13} /> Pagar Nómina
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {payrollList.length > 0 && (
+              <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--border-subtle)' }}>
+                <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-cyan)', marginBottom: '6px' }}>Últimos Recibos de Nómina Emitidos ({payrollList.length})</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  {payrollList.slice(0, 6).map(p => (
+                    <span key={p.id} style={{ fontSize: '11.5px', padding: '4px 10px', borderRadius: '8px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)' }}>
+                      <strong>{p.folio}</strong> · {p.staff_name} · <strong style={{ color: 'var(--accent-green)' }}>${formatMXN(p.amount)}</strong>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Filters & Search */}
       <div className="ar-card" style={{ padding: '14px 18px', marginBottom: '20px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-        <div style={{ position: 'relative', minWidth: '240px', flex: '1 1 280px' }}>
-          <span style={{ position: 'absolute', left: '12px', top: '12px', color: 'var(--text-subtle)' }}>
-            <SearchIcon size={16} />
-          </span>
+        <div className="ar-input-mic-row" style={{ minWidth: '240px', flex: '1 1 300px' }}>
+          <SearchIcon size={16} color="var(--text-subtle)" style={{ flexShrink: 0 }} />
           <input
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             placeholder="Buscar por nombre, teléfono, correo o lote..."
             className="ar-input"
-            style={{ width: '100%', paddingLeft: '36px' }}
+            style={{ flex: 1, minWidth: 0 }}
           />
+          <VoiceMicButton onTranscript={(t) => setSearchTerm(prev => (prev ? `${prev} ${t}` : t))} />
         </div>
 
         <div className="ar-toolbar">
@@ -650,8 +825,16 @@ export default function CRM({ user, onNavigate, onToast }) {
                       </td>
 
                       <td style={{ padding: '14px 18px' }}>
-                        <div style={{ color: 'var(--text-main)', fontWeight: 600 }}>{client.phone || '—'}</div>
-                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{client.email || 'Sin correo'}</div>
+                        <div style={{ fontWeight: 600 }}>
+                          {client.phone ? (
+                            <a href={`tel:${client.phone}`} style={{ color: 'var(--accent-cyan)', textDecoration: 'none' }}>{client.phone}</a>
+                          ) : '—'}
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                          {client.email ? (
+                            <a href={`mailto:${client.email}`} style={{ color: 'var(--accent-purple)', textDecoration: 'none' }}>{client.email}</a>
+                          ) : 'Sin correo'}
+                        </div>
                       </td>
 
                       <td style={{ padding: '14px 18px' }}>
@@ -922,27 +1105,22 @@ export default function CRM({ user, onNavigate, onToast }) {
                 </div>
 
                 <div style={{ gridColumn: '1 / -1' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                    <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)' }}>
-                      Notas Iniciales y Bitácora
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => toggleSpeechDictation('add')}
-                      className={`ar-btn ar-btn-sm ${isListeningTarget === 'add' ? 'ar-btn-danger' : 'ar-btn-outline-purple'}`}
-                    >
-                      <MicIcon size={13} />
-                      {isListeningTarget === 'add' ? 'Detener Dictado' : 'Dictar por Voz'}
-                    </button>
+                  <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '6px' }}>
+                    Notas Iniciales y Bitácora
+                  </label>
+                  <div className="ar-input-mic-row" style={{ alignItems: 'flex-start' }}>
+                    <textarea
+                      rows={3}
+                      placeholder="Detalles de la conversación, preferencias de enganche o dictado por voz..."
+                      value={formData.notes}
+                      onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
+                      className="ar-input"
+                      style={{ flex: 1, minWidth: 0, resize: 'vertical' }}
+                    />
+                    <VoiceMicButton
+                      onTranscript={(t) => setFormData(prev => ({ ...prev, notes: prev.notes ? `${prev.notes} ${t}` : t }))}
+                    />
                   </div>
-                  <textarea
-                    rows={3}
-                    placeholder="Detalles de la conversación, preferencias de enganche o dictado por voz..."
-                    value={formData.notes}
-                    onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-                    className="ar-input"
-                    style={{ width: '100%', resize: 'vertical' }}
-                  />
                 </div>
               </div>
 
@@ -1039,27 +1217,57 @@ export default function CRM({ user, onNavigate, onToast }) {
               <p style={{ margin: '0 0 10px 0', fontSize: '13px', color: 'var(--text-main)', lineHeight: 1.5, whiteSpace: 'pre-wrap' }}>
                 {selectedClientForView.notes || 'Sin notas registradas aún.'}
               </p>
-              <form onSubmit={handleSaveFollowupNote} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <form onSubmit={handleSaveFollowupNote} className="ar-input-mic-row" style={{ flexWrap: 'wrap' }}>
                 <input
                   type="text"
                   className="ar-input"
                   placeholder="Agregar seguimiento o usar micrófono..."
                   value={newFollowupNote}
                   onChange={e => setNewFollowupNote(e.target.value)}
-                  style={{ flex: '1 1 200px', minHeight: '36px' }}
+                  style={{ flex: '1 1 200px', minWidth: 0, minHeight: '38px' }}
                 />
-                <button
-                  type="button"
-                  onClick={() => toggleSpeechDictation('expediente')}
-                  className={`ar-btn ar-btn-sm ${isListeningTarget === 'expediente' ? 'ar-btn-danger' : 'ar-btn-outline-purple'}`}
-                >
-                  <MicIcon size={14} /> {isListeningTarget === 'expediente' ? 'Parar' : 'Voz'}
-                </button>
+                <VoiceMicButton
+                  onTranscript={(t) => setNewFollowupNote(prev => (prev ? `${prev} ${t}` : t))}
+                />
                 <button type="submit" disabled={savingNote || !newFollowupNote.trim()} className="ar-btn ar-btn-sm ar-btn-primary">
                   {savingNote ? <ActionSpinner size={12} /> : 'Guardar Nota'}
                 </button>
               </form>
             </div>
+
+            {/* Cotizador Embebido en Expediente de Cliente */}
+            {lots.length > 0 && (
+              <div style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: '12px', padding: '14px', marginBottom: '16px' }}>
+                <div style={{ fontSize: '11px', color: 'var(--accent-green)', textTransform: 'uppercase', marginBottom: '8px', fontWeight: 800 }}>
+                  Cotización Rápida para {selectedClientForView.full_name}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: '8px', marginBottom: '10px' }}>
+                  <select className="ar-input" value={quoteLotId || lots[0]?.id || ''} onChange={e => setQuoteLotId(e.target.value)} style={{ gridColumn: 'span 2' }}>
+                    {lots.map(l => <option key={l.id} value={l.id}>{l.block} Lote {l.lot_number} (${formatMXN(l.total_price)})</option>)}
+                  </select>
+                  <input type="number" className="ar-input tabular-nums" value={quoteDownPct} onChange={e => setQuoteDownPct(Number(e.target.value) || 0)} placeholder="Enganche %" />
+                  <input type="number" className="ar-input tabular-nums" value={quoteTerm} onChange={e => setQuoteTerm(Number(e.target.value) || 1)} placeholder="Meses" />
+                  <input type="number" className="ar-input tabular-nums" value={quoteRate} onChange={e => setQuoteRate(Number(e.target.value) || 0)} placeholder="Tasa %" />
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    {selectedClientForView.phone && (
+                      <a href={`tel:${selectedClientForView.phone}`} className="ar-btn ar-btn-sm ar-btn-outline-cyan" style={{ textDecoration: 'none' }}>
+                        <PhoneIcon size={13} /> Llamar
+                      </a>
+                    )}
+                    {selectedClientForView.email && (
+                      <a href={`mailto:${selectedClientForView.email}`} className="ar-btn ar-btn-sm ar-btn-outline-purple" style={{ textDecoration: 'none' }}>
+                        <MailIcon size={13} /> Correo
+                      </a>
+                    )}
+                  </div>
+                  <button type="button" disabled={savingQuote} onClick={() => handleSaveClientQuote(selectedClientForView)} className="ar-btn ar-btn-sm ar-btn-success">
+                    {savingQuote ? <ActionSpinner size={12} /> : 'Guardar Cotización'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Documents + Camera Capture */}
             <div style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', borderRadius: '12px', padding: '14px', marginBottom: '20px' }}>
@@ -1176,6 +1384,28 @@ export default function CRM({ user, onNavigate, onToast }) {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {payTargetStaff && (
+        <div className="ar-modal-backdrop" style={{ zIndex: 10250 }} onClick={() => setPayTargetStaff(null)}>
+          <form onSubmit={handlePayStaff} onClick={e => e.stopPropagation()} className="ar-card ar-modal-panel" style={{ maxWidth: '440px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 800, color: 'var(--accent-green)' }}>Pago de Nómina · {payTargetStaff.full_name}</h3>
+            <input type="number" step="0.01" required className="ar-input tabular-nums" value={payAmount} onChange={e => setPayAmount(e.target.value)} placeholder="Importe MXN" />
+            <select className="ar-input" value={payMethod} onChange={e => setPayMethod(e.target.value)}>
+              <option value="TRANSFERENCIA">Transferencia SPEI</option>
+              <option value="EFECTIVO">Efectivo en Caja</option>
+              <option value="CHEQUE">Cheque</option>
+            </select>
+            <div className="ar-input-mic-row">
+              <input className="ar-input" placeholder="Periodo / Observación" value={payNotes} onChange={e => setPayNotes(e.target.value)} style={{ flex: 1, minWidth: 0 }} />
+              <VoiceMicButton onTranscript={(t) => setPayNotes(prev => (prev ? `${prev} ${t}` : t))} />
+            </div>
+            <div className="ar-toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" onClick={() => setPayTargetStaff(null)} className="ar-btn ar-btn-sm ar-btn-secondary">Cancelar</button>
+              <button type="submit" className="ar-btn ar-btn-sm ar-btn-success">Emitir Pago y Recibo</button>
+            </div>
+          </form>
         </div>
       )}
 

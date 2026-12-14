@@ -1,7 +1,14 @@
 package com.example.ui.components
 
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -14,8 +21,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +61,7 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Security
@@ -73,6 +83,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -98,6 +109,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.example.R
 import com.example.data.repository.CloudSyncState
 import com.example.domain.security.ErpRole
@@ -114,6 +126,92 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private const val DEVELOPER_BRAND_TEXT = "By ChrisRey91 / www.arcontrolinteligente.com"
+
+/**
+ * Reusable non-overlapping Speech-to-Text microphone trigger configured for es-MX.
+ * Place inside a Row alongside OutlinedTextField(Modifier.weight(1f)) with Arrangement.spacedBy(8.dp).
+ */
+@Composable
+fun VoiceMicIconButton(
+    onResult: (String) -> Unit,
+    prompt: String = "Dictar texto (es-MX)",
+    modifier: Modifier = Modifier,
+    onError: ((String) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    var isListening by remember { mutableStateOf(false) }
+
+    val speechLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        isListening = false
+        if (res.resultCode == Activity.RESULT_OK) {
+            val matches = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spoken = matches?.firstOrNull().orEmpty().trim()
+            if (spoken.isNotBlank()) {
+                onResult(spoken)
+            }
+        }
+    }
+
+    fun launchSpeech() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-MX")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "es-MX")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
+        }
+        try {
+            isListening = true
+            speechLauncher.launch(intent)
+        } catch (_: Exception) {
+            isListening = false
+            onError?.invoke("Dictado por voz no disponible en este dispositivo.")
+        }
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchSpeech()
+        } else {
+            onError?.invoke("Permiso de micrófono requerido para dictado por voz.")
+        }
+    }
+
+    val containerColor = if (isListening) Color(0xFF00F5FF).copy(alpha = 0.22f) else ArPrimaryBlue.copy(alpha = 0.14f)
+    val borderColor = if (isListening) Color(0xFF00F5FF) else ArPrimaryBlue.copy(alpha = 0.45f)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .testTag("btn_voice_mic")
+    ) {
+        IconButton(
+            onClick = {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    launchSpeech()
+                } else {
+                    permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            },
+            modifier = Modifier.minimumInteractiveComponentSize()
+        ) {
+            Icon(
+                imageVector = Icons.Default.Mic,
+                contentDescription = "Dictar por voz",
+                tint = if (isListening) Color(0xFF00F5FF) else ArPrimaryBlue,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
 
 @Composable
 fun ArActionButton(
@@ -301,18 +399,24 @@ fun AmbientLogoWatermark(
 }
 
 /**
- * Always-visible capsule Pill Footer (~32dp height) with live 24h clock,
- * green validation shield, Supabase status dot, and direct Developer Report action.
+ * Always-visible capsule Pill Footer with animated developer attribution
+ * ("By ChrisRey91 / www.arcontrolinteligente.com" letter-by-letter, 50s hold, 7s pause),
+ * glowing emblem, live 24h device clock, cloud status, active user & role, and Developer Report.
  */
 @Composable
 fun ArPillFooter(
     syncState: CloudSyncState,
     currentRole: ErpRole,
+    userName: String = "",
+    companyName: String = "",
     onReportClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    val timeFormatter = remember { SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()) }
     var currentTimeText by remember { mutableStateOf(timeFormatter.format(Date())) }
+    var brandCharCount by remember { mutableIntStateOf(0) }
+    var brandHighlighted by remember { mutableStateOf(false) }
+
     LaunchedEffect(Unit) {
         while (true) {
             currentTimeText = timeFormatter.format(Date())
@@ -320,8 +424,38 @@ fun ArPillFooter(
         }
     }
 
+    LaunchedEffect(Unit) {
+        delay(250L)
+        while (true) {
+            brandHighlighted = false
+            for (i in 1..DEVELOPER_BRAND_TEXT.length) {
+                brandCharCount = i
+                delay(110L)
+            }
+            brandHighlighted = true
+            delay(50_000L)
+            brandHighlighted = false
+            for (i in (DEVELOPER_BRAND_TEXT.length - 1) downTo 0) {
+                brandCharCount = i
+                delay(55L)
+            }
+            delay(7_000L)
+        }
+    }
+
     val isSynced = syncState == CloudSyncState.SYNCED
     val statusColor = if (isSynced) LotAvailable else LotReserved
+    val neonCyan = Color(0xFF00F5FF)
+    val canSupport = currentRole == ErpRole.SUPERADMIN || currentRole == ErpRole.ADMINISTRADOR
+    val displayedBrand = DEVELOPER_BRAND_TEXT.take(brandCharCount.coerceIn(0, DEVELOPER_BRAND_TEXT.length))
+    val logoScale by animateFloatAsState(
+        targetValue = if (brandHighlighted) 1.1f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessLow
+        ),
+        label = "footer_logo_scale"
+    )
 
     Box(
         modifier = modifier
@@ -333,17 +467,57 @@ fun ArPillFooter(
         Surface(
             shape = RoundedCornerShape(999.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-            shadowElevation = 6.dp,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (brandHighlighted) neonCyan.copy(alpha = 0.75f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+            ),
+            shadowElevation = if (brandHighlighted) 10.dp else 6.dp,
             modifier = Modifier
-                .height(34.dp)
+                .height(36.dp)
                 .testTag("ar_pill_footer")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp),
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Animated official logo frame
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .graphicsLayer {
+                            scaleX = logoScale
+                            scaleY = logoScale
+                        }
+                        .clip(CircleShape)
+                        .background(Color(0xFF030712))
+                        .border(
+                            width = if (brandHighlighted) 1.5.dp else 1.dp,
+                            color = if (brandHighlighted) neonCyan else ArPrimaryBlue.copy(alpha = 0.5f),
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ar_control_lotes_logo),
+                        contentDescription = "AR CONTROL INTELIGENTE",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                    )
+                }
+
+                // Typewriter brand attribution
+                Text(
+                    text = if (displayedBrand.isEmpty()) "AR CONTROL" else displayedBrand,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (brandHighlighted) neonCyan else MaterialTheme.colorScheme.onSurface
+                )
+
                 // Green verification shield
                 Icon(
                     imageVector = Icons.Default.VerifiedUser,
@@ -352,12 +526,14 @@ fun ArPillFooter(
                     modifier = Modifier.size(14.dp)
                 )
 
-                Text(
-                    text = "AR CONTROL INTELIGENTE",
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                if (companyName.isNotBlank()) {
+                    Text(
+                        text = companyName,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 // Status dot
                 Box(
@@ -370,52 +546,54 @@ fun ArPillFooter(
                 // Live 24h clock
                 Text(
                     text = currentTimeText,
-                    fontSize = 10.sp,
+                    fontSize = 9.5.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
                 )
 
-                // Role badge
+                // Active user & role badge
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     Text(
-                        text = currentRole.code,
-                        fontSize = 8.sp,
+                        text = if (userName.isNotBlank()) "$userName · ${currentRole.code}" else currentRole.code,
+                        fontSize = 8.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
 
-                // Developer report trigger
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = ArPrimaryBlue.copy(alpha = 0.14f),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable { onReportClick() }
-                        .testTag("btn_footer_report")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                // Developer report trigger (for Admin / SuperAdmin)
+                if (canSupport) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = ArPrimaryBlue.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { onReportClick() }
+                            .testTag("btn_footer_report")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.BugReport,
-                            contentDescription = "Reportar al desarrollador",
-                            tint = ArPrimaryBlue,
-                            modifier = Modifier.size(11.dp)
-                        )
-                        Text(
-                            text = "Reporte",
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = ArPrimaryBlue
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.BugReport,
+                                contentDescription = "Reportar al desarrollador",
+                                tint = ArPrimaryBlue,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "Reporte",
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = ArPrimaryBlue
+                            )
+                        }
                     }
                 }
             }

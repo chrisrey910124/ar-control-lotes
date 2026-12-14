@@ -36,6 +36,7 @@ const {
   canManageContractTemplates,
   canPreviewRoles
 } = await import('../src/lib/permissions.js');
+const { buildReceiptPdf } = await import('../src/lib/pdfGenerator.js');
 
 const SUPERADMIN_USER = {
   id: 'u-superadmin',
@@ -421,6 +422,7 @@ test('Auditoría Inmutable, Precios, Documentos con Versiones, Firma Digital y R
   assert.equal(stamp.signerName, 'Cliente Firmante');
   assert.equal(ErpService.getDigitalSignatureStamp('REC-TEST-01').strokesCount, 3);
 
+
   const report = await ErpService.computeConsolidatedExecutiveReport();
   assert.ok(report.summary);
   assert.equal(
@@ -428,4 +430,81 @@ test('Auditoría Inmutable, Precios, Documentos con Versiones, Firma Digital y R
     round2(report.summary.overdueCapital + report.summary.overdueMoratory)
   );
   assert.equal(report.availableLotsRows.length, report.summary.availableLotsCount);
+});
+
+test('Auditoría estricta: SUPERADMIN excluido de logAuditAction y de getAuditLogs incluso con caché heredado', async () => {
+  localStorage.clear();
+
+  const superResult = await ErpService.logAuditAction({
+    user: SUPERADMIN_USER,
+    action: 'PRUEBA_OCULTA',
+    module: 'Gobernanza',
+    details: 'No debe aparecer en auditoría'
+  });
+  assert.equal(superResult.skipped, true);
+  assert.equal(superResult.reason, 'SUPERADMIN_EXCLUDED');
+
+  // Simular registro legado de SUPERADMIN en caché local
+  const legacyRaw = JSON.parse(localStorage.getItem('ar_control_audit_cache_v2') || '[]');
+  legacyRaw.push({
+    id: 'AUD-LEGACY-SA',
+    user: 'ChrisRey91 (SUPERADMIN)',
+    user_role: 'SUPERADMIN',
+    action: 'LEGACY_SA_ACTION',
+    module: 'Sistema',
+    details: 'Registro legado'
+  });
+  localStorage.setItem('ar_control_audit_cache_v2', JSON.stringify(legacyRaw));
+
+  await ErpService.logAuditAction({
+    user: ADMIN_USER,
+    action: 'ACCION_ADMIN_VISIBLE',
+    module: 'Inventario',
+    details: 'Acción operativa normal'
+  });
+
+  const logs = await ErpService.getAuditLogs();
+  assert.equal(logs.some(l => l.user_role === 'SUPERADMIN'), false);
+  assert.equal(logs.some(l => l.action === 'PRUEBA_OCULTA' || l.action === 'LEGACY_SA_ACTION'), false);
+  assert.equal(logs.some(l => l.action === 'ACCION_ADMIN_VISIBLE'), true);
+});
+
+test('PDF Recibo formato Oficio (612x1008 pt) y espacio de trabajo PRIVADO aislado por usuario', async () => {
+  localStorage.clear();
+
+  const pdfBlob = buildReceiptPdf({
+    receipt: {
+      folio: 'REC-OF-001',
+      date: '2026-12-14',
+      clientName: 'Cliente Oficio',
+      projectName: 'Residencial Test',
+      lotNumber: 'MZA-A L-01',
+      concept: 'MENSUALIDAD',
+      method: 'TRANSFERENCIA',
+      amount: 12500,
+      balanceRemaining: 87500,
+      cashierName: 'Caja Central'
+    },
+    companySettings: { name: 'Inmobiliaria MX', rfc: 'IMX010101AAA', phone: '8110001122' },
+    format: 'oficio'
+  });
+  const pdfText = await pdfBlob.text();
+  assert.match(pdfText, /\/MediaBox \[0 0 612 1008\]/);
+  assert.match(pdfText, /\\\(OFICIO\\\)/);
+
+  // Espacio de usuario: un registro PRIVADO de ASESOR_USER no es visible para ADMIN_USER
+  await ErpService.saveWorkspaceItem({
+    item: {
+      type: 'NOTA',
+      title: 'Nota Privada Asesor',
+      content: 'Seguimiento confidencial',
+      visibility: 'PRIVADO'
+    },
+    user: ASESOR_USER
+  });
+
+  const asesorItems = await ErpService.getWorkspaceItems({ user: ASESOR_USER });
+  const adminItems = await ErpService.getWorkspaceItems({ user: ADMIN_USER });
+  assert.equal(asesorItems.some(i => i.title === 'Nota Privada Asesor'), true);
+  assert.equal(adminItems.some(i => i.title === 'Nota Privada Asesor'), false);
 });

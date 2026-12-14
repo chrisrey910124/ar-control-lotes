@@ -58,8 +58,18 @@ export const INITIAL_USERS = [
 // SERVICIO DE DATOS UNIFICADO (SUPABASE + LOCAL STORAGE OFFLINE FIRST)
 // ============================================================================
 
+const withTimeout = (promise, ms = 2000) => Promise.race([
+  promise,
+  new Promise((_, reject) => setTimeout(() => reject(new Error('SUPABASE_TIMEOUT')), ms))
+]);
+
+const canQueryOnline = () => (
+  isSupabaseConfigured() &&
+  (typeof navigator === 'undefined' || navigator.onLine !== false)
+);
+
 export const DataService = {
-  // Verificar estado de conexión con Supabase
+  // Verificar estado de conexión con Supabase (máximo 2s para no congelar arranque)
   checkSupabaseHealth: async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       return { online: false, mode: 'offline' };
@@ -68,11 +78,11 @@ export const DataService = {
       return { online: false, mode: 'unconfigured' };
     }
     try {
-      const { error } = await supabase.from('roles').select('code').limit(1);
+      const { error } = await withTimeout(supabase.from('roles').select('code').limit(1), 2000);
       if (error && error.message && error.message.toLowerCase().includes('fetch')) {
         return { online: false, mode: 'offline' };
       }
-      return { online: true, mode: 'synced' };
+      return { online: !error, mode: error ? 'offline' : 'synced' };
     } catch {
       return { online: false, mode: 'offline' };
     }
@@ -262,9 +272,9 @@ export const DataService = {
   },
 
   getProjects: async () => {
-    if (isSupabaseConfigured()) {
+    if (canQueryOnline()) {
       try {
-        const { data, error } = await supabase.from('projects').select('*').order('created_at');
+        const { data, error } = await withTimeout(supabase.from('projects').select('*').order('created_at'), 2000);
         if (!error && data) {
           localStorage.setItem('ar_projects_cache', JSON.stringify(data));
           return data;
@@ -385,12 +395,12 @@ export const DataService = {
   },
 
   getUsersWithPermissions: async () => {
-    if (isSupabaseConfigured()) {
+    if (canQueryOnline()) {
       try {
-        const { data: profiles, error } = await supabase
-          .from('users_profile')
-          .select('*, roles(code, name)')
-          .order('created_at');
+        const { data: profiles, error } = await withTimeout(
+          supabase.from('users_profile').select('*, roles(code, name)').order('created_at'),
+          2000
+        );
         if (!error && profiles && profiles.length > 0) {
           const { data: overrides } = await supabase
             .from('user_permission_overrides')
@@ -624,11 +634,74 @@ export const DataService = {
     return scopes;
   },
 
+  resetUserPasswordByAdmin: async ({ email, newPassword, actorUser }) => {
+    const actorRole = normalizeRoleCode(actorUser?.role);
+    if (actorRole !== ROLES.SUPERADMIN && actorRole !== ROLES.ADMINISTRADOR) {
+      return { success: false, error: 'Solo SUPERADMIN o ADMINISTRADOR pueden restablecer contraseñas.' };
+    }
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPass = String(newPassword || '').trim();
+    if (!cleanEmail || cleanPass.length < 6) {
+      return { success: false, error: 'Correo válido y nueva contraseña (mínimo 6 caracteres) son requeridos.' };
+    }
+    const users = DataService.getUsersLocal();
+    const target = users.find(u => (u.email || '').toLowerCase() === cleanEmail);
+    if (!target) {
+      return { success: false, error: `No existe usuario registrado con el correo ${cleanEmail}.` };
+    }
+    if (normalizeRoleCode(target.role) === ROLES.SUPERADMIN && actorRole !== ROLES.SUPERADMIN) {
+      return { success: false, error: 'Solo el SUPERADMIN puede restablecer su propia contraseña maestra.' };
+    }
+    const updated = users.map(u => (u.email || '').toLowerCase() === cleanEmail ? { ...u, password: cleanPass, updated_at: new Date().toISOString() } : u);
+    await DataService.saveUsersList(updated);
+    return { success: true, user: updated.find(u => (u.email || '').toLowerCase() === cleanEmail), users: updated };
+  },
+
+  updateSuperAdminProfile: async ({ fullName, email, password }) => {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanName = String(fullName || '').trim();
+    const cleanPass = String(password || '').trim();
+    if (!cleanEmail || !cleanName || cleanPass.length < 6) {
+      return { success: false, error: 'Nombre, correo y contraseña (mínimo 6 caracteres) son obligatorios.' };
+    }
+    const users = DataService.getUsersLocal();
+    const idx = users.findIndex(u => u.id === 'u-superadmin' || normalizeRoleCode(u.role) === ROLES.SUPERADMIN);
+    let updated;
+    if (idx >= 0) {
+      updated = users.map((u, i) => i === idx ? {
+        ...u,
+        name: cleanName,
+        full_name: cleanName,
+        email: cleanEmail,
+        password: cleanPass,
+        role: ROLES.SUPERADMIN,
+        is_active: true,
+        status: 'Activo'
+      } : u);
+    } else {
+      updated = [{
+        id: 'u-superadmin',
+        name: cleanName,
+        full_name: cleanName,
+        email: cleanEmail,
+        password: cleanPass,
+        role: ROLES.SUPERADMIN,
+        status: 'Activo',
+        is_active: true,
+        avatar: cleanName.split(' ').slice(0, 2).map(w => w[0]).join('').toUpperCase() || 'SA',
+        permissionsOverrides: {},
+        gerenteScopes: {}
+      }, ...users];
+    }
+    await DataService.saveUsersList(updated);
+    return { success: true, users: updated };
+  },
+
   // Obtener todos los lotes
   getLots: async () => {
-    if (isSupabaseConfigured()) {
+    if (canQueryOnline()) {
       try {
-        const { data, error } = await supabase.from('lots').select('*').order('lot_number');
+        const { data, error } = await withTimeout(supabase.from('lots').select('*').order('lot_number'), 2000);
         if (!error && data) {
           const normalized = data.map(d => ({
             ...d,
@@ -690,9 +763,9 @@ export const DataService = {
 
   // Obtener prospectos y clientes
   getClients: async () => {
-    if (isSupabaseConfigured()) {
+    if (canQueryOnline()) {
       try {
-        const { data, error } = await supabase.from('clients').select('*').order('created_at', { ascending: false });
+        const { data, error } = await withTimeout(supabase.from('clients').select('*').order('created_at', { ascending: false }), 2000);
         if (!error && data) {
           localStorage.setItem('ar_clients_cache', JSON.stringify(data));
           return data;

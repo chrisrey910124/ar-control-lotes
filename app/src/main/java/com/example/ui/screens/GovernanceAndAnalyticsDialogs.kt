@@ -78,6 +78,7 @@ import com.example.domain.security.GerenteScope
 import com.example.domain.security.RbacManager
 import com.example.ui.components.ArActionButton
 import com.example.ui.components.ArOutlinedActionButton
+import com.example.ui.components.VoiceMicIconButton
 import com.example.ui.theme.ArAccentGold
 import com.example.ui.theme.ArNavyDark
 import com.example.ui.theme.ArPrimaryBlue
@@ -86,6 +87,8 @@ import com.example.ui.theme.LotReserved
 import com.example.ui.theme.LotSold
 import com.example.ui.viewmodel.AiApiConfigState
 import com.example.ui.viewmodel.AuditLogEntry
+import com.example.ui.viewmodel.CompanyProfileState
+import com.example.ui.viewmodel.PasswordResetRequest
 import kotlin.math.roundToInt
 
 @Composable
@@ -204,16 +207,20 @@ fun GovernanceAndSettingsDialog(
     ambientOpacity: Float,
     ambientUri: String?,
     aiConfig: AiApiConfigState,
+    companyProfile: CompanyProfileState,
+    passwordResetRequests: List<PasswordResetRequest>,
     deviceName: String,
     terminalId: String,
     onDismiss: () -> Unit,
-    onRegisterUser: (String, String, ErpRole) -> Result<ErpUserAccount>,
+    onRegisterUser: (String, String, ErpRole, String) -> Result<ErpUserAccount>,
     onToggleGerenteTemplateScope: (GerenteScope) -> Unit,
     onToggleUserGerenteScope: (String, GerenteScope) -> Unit,
     onCreateProjectClick: () -> Unit,
     onImportLotsCsv: (Long, String) -> Unit,
     onSaveContractTemplate: (Long, String) -> Unit,
     onUpdateAmbient: (Boolean, Float, String?) -> Unit,
+    onUpdateCompanyProfile: (String, String, String, String, String, String, String) -> Unit,
+    onResolvePasswordReset: (String, String) -> Result<Unit>,
     onSaveAiConfig: (String, String, String, String) -> Unit,
     onTestAiConnection: () -> Unit,
     onOpenPermissionsWizard: () -> Unit
@@ -222,12 +229,22 @@ fun GovernanceAndSettingsDialog(
     var selectedSection by rememberSaveable { mutableIntStateOf(0) }
     var newUserName by rememberSaveable { mutableStateOf("") }
     var newUserEmail by rememberSaveable { mutableStateOf("") }
+    var newUserPassword by rememberSaveable { mutableStateOf("") }
     var newUserRoleCode by rememberSaveable {
         mutableStateOf(
             if (authenticatedUser.role == ErpRole.SUPERADMIN) ErpRole.ADMINISTRADOR.code else ErpRole.ASESOR.code
         )
     }
     var statusNotice by rememberSaveable { mutableStateOf<String?>(null) }
+
+    var companyNameEdit by rememberSaveable { mutableStateOf(companyProfile.name) }
+    var companyCityEdit by rememberSaveable { mutableStateOf(companyProfile.city) }
+    var companyRfcEdit by rememberSaveable { mutableStateOf(companyProfile.rfc) }
+    var companyPhoneEdit by rememberSaveable { mutableStateOf(companyProfile.phone) }
+    var companyEmailEdit by rememberSaveable { mutableStateOf(companyProfile.email) }
+    var companyAddrEdit by rememberSaveable { mutableStateOf(companyProfile.fiscalAddress) }
+    var companySloganEdit by rememberSaveable { mutableStateOf(companyProfile.slogan) }
+    var resetTempPasswords by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     var aiProvider by rememberSaveable { mutableStateOf(aiConfig.provider) }
     var aiModel by rememberSaveable { mutableStateOf(aiConfig.modelName) }
@@ -337,6 +354,13 @@ fun GovernanceAndSettingsDialog(
                                     modifier = Modifier.fillMaxWidth(),
                                     singleLine = true
                                 )
+                                OutlinedTextField(
+                                    value = newUserPassword,
+                                    onValueChange = { newUserPassword = it },
+                                    label = { Text("Contraseña inicial (para modo local/offline)") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true
+                                )
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -354,11 +378,12 @@ fun GovernanceAndSettingsDialog(
                                 ArActionButton(
                                     onClick = {
                                         val role = ErpRole.fromCode(newUserRoleCode)
-                                        val res = onRegisterUser(newUserName, newUserEmail, role)
+                                        val res = onRegisterUser(newUserName, newUserEmail, role, newUserPassword)
                                         res.onSuccess {
                                             statusNotice = "Usuario ${it.fullName} (${it.role.code}) registrado."
                                             newUserName = ""
                                             newUserEmail = ""
+                                            newUserPassword = ""
                                         }.onFailure {
                                             statusNotice = it.message ?: "No autorizado."
                                         }
@@ -373,6 +398,45 @@ fun GovernanceAndSettingsDialog(
                                     fontSize = 11.sp,
                                     color = LotReserved
                                 )
+                            }
+
+                            if (RbacManager.canPreviewRoles(authenticatedUser.role) && passwordResetRequests.isNotEmpty()) {
+                                HorizontalDivider()
+                                val pendingCount = passwordResetRequests.count { it.status == "PENDIENTE" }
+                                Text("Solicitudes de Contraseña ($pendingCount pendientes)", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = ArAccentGold)
+                                passwordResetRequests.forEach { req ->
+                                    Card(modifier = Modifier.fillMaxWidth()) {
+                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text("${req.fullName} (${req.email})", fontWeight = FontWeight.Bold, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                                Text(req.status, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (req.status == "PENDIENTE") LotReserved else LotAvailable)
+                                            }
+                                            if (req.notes.isNotBlank()) {
+                                                Text(req.notes, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            if (req.status == "PENDIENTE") {
+                                                val tempPass = resetTempPasswords[req.id] ?: ""
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                    OutlinedTextField(
+                                                        value = tempPass,
+                                                        onValueChange = { resetTempPasswords = resetTempPasswords + (req.id to it) },
+                                                        label = { Text("Nueva clave (mín 6)", fontSize = 10.sp) },
+                                                        modifier = Modifier.weight(1f),
+                                                        singleLine = true
+                                                    )
+                                                    ArActionButton(
+                                                        onClick = {
+                                                            onResolvePasswordReset(req.id, tempPass)
+                                                                .onSuccess { statusNotice = "Solicitud ${req.id} atendida." }
+                                                                .onFailure { statusNotice = it.message }
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                                    ) { Text("Atender", fontSize = 10.sp) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             HorizontalDivider()
@@ -507,6 +571,30 @@ fun GovernanceAndSettingsDialog(
                             }
 
                             HorizontalDivider()
+                            Text("Datos de la Inmobiliaria (Login, Recibos y Contratos)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            OutlinedTextField(value = companyNameEdit, onValueChange = { companyNameEdit = it }, label = { Text("Nombre Inmobiliaria") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            OutlinedTextField(value = companySloganEdit, onValueChange = { companySloganEdit = it }, label = { Text("Eslogan") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = companyCityEdit, onValueChange = { companyCityEdit = it }, label = { Text("Ciudad") }, modifier = Modifier.weight(1f), singleLine = true)
+                                OutlinedTextField(value = companyRfcEdit, onValueChange = { companyRfcEdit = it }, label = { Text("RFC") }, modifier = Modifier.weight(1f), singleLine = true)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = companyPhoneEdit, onValueChange = { companyPhoneEdit = it }, label = { Text("Teléfono") }, modifier = Modifier.weight(1f), singleLine = true)
+                                OutlinedTextField(value = companyEmailEdit, onValueChange = { companyEmailEdit = it }, label = { Text("Correo") }, modifier = Modifier.weight(1f), singleLine = true)
+                            }
+                            OutlinedTextField(value = companyAddrEdit, onValueChange = { companyAddrEdit = it }, label = { Text("Domicilio fiscal") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            ArActionButton(
+                                onClick = {
+                                    onUpdateCompanyProfile(
+                                        companyNameEdit, companyCityEdit, companyRfcEdit,
+                                        companyPhoneEdit, companyEmailEdit, companyAddrEdit, companySloganEdit
+                                    )
+                                    statusNotice = "Datos de inmobiliaria actualizados."
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("Guardar Datos de Inmobiliaria", fontSize = 11.sp) }
+
+                            HorizontalDivider()
                             Text("APIs de IA y Terminal Registrada", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             Text("Terminal: $deviceName ($terminalId)", fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                             OutlinedTextField(value = aiProvider, onValueChange = { aiProvider = it }, label = { Text("Proveedor IA") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
@@ -590,7 +678,7 @@ fun UsageAnalyticsDialog(
                 )
 
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("TODOS", "SUPERADMIN", "ADMINISTRADOR", "GERENTE", "CAJA", "ASESOR").forEach { r ->
+                    listOf("TODOS", "ADMINISTRADOR", "GERENTE", "CAJA", "ASESOR").forEach { r ->
                         FilterChip(selected = roleFilter == r, onClick = { roleFilter = r }, label = { Text(r, fontSize = 10.sp) })
                     }
                 }
@@ -673,13 +761,23 @@ fun ImmutableAuditLogDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = search,
-                    onValueChange = { search = it },
-                    label = { Text("Filtrar por usuario, movimiento o terminal") },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        label = { Text("Filtrar por usuario, movimiento o terminal") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    VoiceMicIconButton(
+                        prompt = "Dictar filtro de auditoría",
+                        onResult = { spoken -> search = spoken }
+                    )
+                }
                 filtered.take(60).forEach { entry ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -737,13 +835,23 @@ fun DeveloperReportDialog(
                 Text("Destinatario: chrisrey910124@gmail.com", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = ArPrimaryBlue)
                 Text("Terminal: $deviceName ($terminalId) · Rol: ${currentRole.code}", fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                 OutlinedTextField(value = subject, onValueChange = { subject = it }, label = { Text("Asunto") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("Describe la incidencia o sugerencia") },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    minLines = 3
-                )
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it },
+                        label = { Text("Describe la incidencia o sugerencia") },
+                        modifier = Modifier.weight(1f),
+                        minLines = 3
+                    )
+                    VoiceMicIconButton(
+                        prompt = "Dictar descripción de reporte",
+                        onResult = { spoken -> description = if (description.isBlank()) spoken else "$description $spoken" }
+                    )
+                }
             }
         },
         confirmButton = {

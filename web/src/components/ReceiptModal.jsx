@@ -5,13 +5,16 @@ import { formatMXN } from '../lib/financialEngine';
 import { ErpService } from '../lib/erpService';
 import { buildReceiptPdf, buildCommissionReceiptPdf, downloadBlobFile, shareOrDownloadPdf } from '../lib/pdfGenerator';
 import { SignaturePadModal } from './SignaturePadModal';
+import { VoiceMicButton } from './VoiceMicButton';
 
 export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, user, onToast }) => {
   const defaultFmt = companySettings?.receiptDefaultFormat === 'pos58'
     ? 'pos58'
-    : companySettings?.receiptDefaultFormat === 'pos'
+    : companySettings?.receiptDefaultFormat === 'pos' || companySettings?.receiptDefaultFormat === 'pos80'
       ? 'pos80'
-      : 'a4';
+      : companySettings?.receiptDefaultFormat === 'oficio'
+        ? 'oficio'
+        : 'a4';
   const [receiptFormat, setReceiptFormat] = useState(defaultFmt);
   const [notes, setNotes] = useState('');
   const [signature, setSignature] = useState(null);
@@ -57,6 +60,8 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
   const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
   const brandRfc = companySettings?.rfc || 'ACI261019HDR';
   const brandAddress = companySettings?.fiscalAddress || '';
+  const brandPhone = companySettings?.phone || '';
+  const brandEmail = companySettings?.email || '';
   const brandRegime = companySettings?.fiscalRegime || '';
   const brandSlogan = companySettings?.slogan || 'Control Inmobiliario Inteligente';
   const paymentLegend = companySettings?.paymentLegend || 'Este comprobante acredita el abono aplicado a su estado de cuenta inmobiliario.';
@@ -174,6 +179,7 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
           <div className="ar-toolbar no-print" style={{ justifyContent: 'center', marginBottom: '16px' }}>
             {[
               { id: 'a4', label: 'Carta / A4 (Oficial)' },
+              { id: 'oficio', label: 'Oficio (Legal MX)' },
               { id: 'pos80', label: 'Ticket 80mm' },
               { id: 'pos58', label: 'Ticket 58mm' }
             ].map(f => (
@@ -191,7 +197,7 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
         )}
 
         {/* Printable Sheet */}
-        <div className={receiptFormat === 'pos58' ? 'ar-print-58mm' : receiptFormat === 'pos80' ? 'ar-print-80mm' : 'ar-print-a4'}>
+        <div className={receiptFormat === 'pos58' ? 'ar-print-58mm' : receiptFormat === 'pos80' ? 'ar-print-80mm' : receiptFormat === 'oficio' ? 'ar-print-oficio' : 'ar-print-a4'}>
           {!isTicket ? (
             <div style={{ padding: '20px', border: '1px solid #CBD5E1', borderRadius: '12px', backgroundColor: '#FFF', color: '#0F172A' }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '12px', borderBottom: '2px solid #0284C7', paddingBottom: '14px', marginBottom: '18px' }}>
@@ -202,7 +208,9 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
                   <div>
                     <h2 style={{ fontSize: '18px', fontWeight: 800, margin: 0 }}>{brandName}</h2>
                     <p style={{ fontSize: '10.5px', color: '#0284C7', fontWeight: 700, margin: '2px 0 0 0' }}>{brandSlogan}</p>
-                    <p style={{ fontSize: '11px', color: '#475569', margin: '3px 0 0 0' }}>RFC: {brandRfc}{brandRegime ? ` • ${brandRegime}` : ''}</p>
+                    <p style={{ fontSize: '11px', color: '#475569', margin: '3px 0 0 0' }}>
+                      RFC: {brandRfc}{brandRegime ? ` • ${brandRegime}` : ''}{brandPhone ? ` • Tel: ${brandPhone}` : ''}{brandEmail ? ` • ${brandEmail}` : ''}
+                    </p>
                     <p style={{ fontSize: '10.5px', color: '#64748B', margin: '1px 0 0 0' }}>{brandAddress ? `${brandAddress} • ` : ''}Emitió: {receipt.cashierName || user?.name || 'Caja Central'}</p>
                   </div>
                 </div>
@@ -362,18 +370,23 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
               Guardar Nota
             </button>
           </div>
-          <textarea
-            rows={2}
-            value={notes}
-            onChange={e => setNotes(e.target.value)}
-            placeholder="Notas aclaratorias o referencia..."
-            style={{
-              width: '100%', padding: '8px', borderRadius: '8px', fontSize: '12px',
-              backgroundColor: isTicket ? '#1E293B' : '#FFFFFF',
-              color: isTicket ? '#F8FAFC' : '#0F172A',
-              border: '1px solid #64748B'
-            }}
-          />
+          <div className="ar-input-mic-row" style={{ alignItems: 'flex-start' }}>
+            <textarea
+              rows={2}
+              value={notes}
+              onChange={e => setNotes(e.target.value)}
+              placeholder="Notas aclaratorias o referencia..."
+              style={{
+                flex: 1, minWidth: 0, padding: '8px', borderRadius: '8px', fontSize: '12px',
+                backgroundColor: isTicket ? '#1E293B' : '#FFFFFF',
+                color: isTicket ? '#F8FAFC' : '#0F172A',
+                border: '1px solid #64748B'
+              }}
+            />
+            <VoiceMicButton
+              onTranscript={(t) => setNotes(prev => (prev ? `${prev} ${t}` : t))}
+            />
+          </div>
         </div>
 
         {/* Output Actions */}

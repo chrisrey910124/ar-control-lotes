@@ -1,14 +1,17 @@
 import React, { useState, useEffect, memo } from 'react';
 import { ShieldLockIcon, SparklesIcon } from './Icons';
 
-const BRAND_TEXT = 'AR CONTROL';
+const BRAND_TEXT = 'By ChrisRey91 / www.arcontrolinteligente.com';
 const OFFICIAL_LOGO_PATH = '/app_logo_action.png';
 
 /**
- * Isolated progressive Typewriter for "AR CONTROL" (~1,800ms write, ~2,000ms pause,
- * controlled erase/restart), completely decoupled from the 1-second system clock.
+ * Animated developer/brand typewriter:
+ * - Types letter by letter
+ * - Holds highlighted with glow for 50 seconds (50,000 ms) alongside animated logo
+ * - Erases letter by letter
+ * - Pauses 7 seconds (7,000 ms) before restarting
  */
-const TypewriterBrand = memo(function TypewriterBrand() {
+const TypewriterBrand = memo(function TypewriterBrand({ onHighlightChange }) {
   const [reducedMotion, setReducedMotion] = useState(() => {
     try {
       return typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -17,6 +20,7 @@ const TypewriterBrand = memo(function TypewriterBrand() {
     }
   });
   const [displayed, setDisplayed] = useState(reducedMotion ? BRAND_TEXT : '');
+  const [highlighted, setHighlighted] = useState(reducedMotion);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return undefined;
@@ -27,8 +31,15 @@ const TypewriterBrand = memo(function TypewriterBrand() {
   }, []);
 
   useEffect(() => {
+    if (typeof onHighlightChange === 'function') {
+      onHighlightChange(highlighted);
+    }
+  }, [highlighted, onHighlightChange]);
+
+  useEffect(() => {
     if (reducedMotion) {
       setDisplayed(BRAND_TEXT);
+      setHighlighted(true);
       return undefined;
     }
 
@@ -42,18 +53,21 @@ const TypewriterBrand = memo(function TypewriterBrand() {
         setDisplayed(BRAND_TEXT.slice(0, index));
         if (index >= BRAND_TEXT.length) {
           deleting = true;
-          timerId = setTimeout(tick, 2000);
+          setHighlighted(true);
+          timerId = setTimeout(tick, 50000);
         } else {
-          timerId = setTimeout(tick, 180);
+          setHighlighted(false);
+          timerId = setTimeout(tick, 110);
         }
       } else {
+        setHighlighted(false);
         index -= 1;
         setDisplayed(BRAND_TEXT.slice(0, Math.max(0, index)));
         if (index <= 0) {
           deleting = false;
-          timerId = setTimeout(tick, 400);
+          timerId = setTimeout(tick, 7000);
         } else {
-          timerId = setTimeout(tick, 75);
+          timerId = setTimeout(tick, 55);
         }
       }
     };
@@ -65,10 +79,18 @@ const TypewriterBrand = memo(function TypewriterBrand() {
   }, [reducedMotion]);
 
   return (
-    <span className="ar-pill-typewriter" aria-label={BRAND_TEXT}>
+    <a
+      href="https://www.arcontrolinteligente.com"
+      target="_blank"
+      rel="noopener noreferrer"
+      className={`ar-pill-typewriter ${highlighted ? 'ar-brand-highlight' : ''}`}
+      style={{ textDecoration: 'none', fontSize: '10.5px' }}
+      aria-label={BRAND_TEXT}
+      title={BRAND_TEXT}
+    >
       <span>{displayed}</span>
       {!reducedMotion && <span className="ar-pill-cursor" aria-hidden="true" />}
-    </span>
+    </a>
   );
 });
 
@@ -83,9 +105,6 @@ function formatDeviceClock(date) {
   return `${dd}/${mm}/${yyyy} ${hh}:${min}:${ss}`;
 }
 
-/**
- * Isolated 1-second device clock so ticking never restarts animations or Typewriter.
- */
 const LiveClock = memo(function LiveClock() {
   const [clockText, setClockText] = useState(() => formatDeviceClock(new Date()));
 
@@ -113,9 +132,10 @@ const LiveClock = memo(function LiveClock() {
   );
 });
 
-export const Footer = memo(function Footer({ companySettings, connectionStatus, userRole, onOpenDeveloperReport }) {
+export const Footer = memo(function Footer({ companySettings, connectionStatus, userRole, userName, onOpenDeveloperReport }) {
+  const [brandHighlighted, setBrandHighlighted] = useState(false);
   const isOnline = connectionStatus?.online !== false;
-  const slogan = companySettings?.slogan;
+  const agencyName = companySettings?.companyName || companySettings?.name || '';
   const logoSrc = companySettings?.useOfficialLogo === false && companySettings?.logoUrl
     ? companySettings.logoUrl
     : OFFICIAL_LOGO_PATH;
@@ -124,9 +144,12 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
   return (
     <footer className="ar-pill-footer-wrap no-print" aria-label="Pie institucional AR CONTROL INTELIGENTE">
       <div className="ar-pill-footer">
-        {/* Left: Official Logo + Typewriter */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, position: 'relative', zIndex: 1 }}>
-          <span className="ar-pill-logo-frame">
+        {/* Left: Animated Logo + Slow Typewriter (50s hold / 7s pause) */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flexWrap: 'wrap', position: 'relative', zIndex: 1 }}>
+          <span
+            className="ar-pill-logo-frame"
+            style={brandHighlighted ? { boxShadow: '0 0 14px rgba(0, 245, 255, 0.85)' } : undefined}
+          >
             <img
               src={logoSrc}
               alt="AR CONTROL INTELIGENTE"
@@ -138,7 +161,7 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
               }}
             />
           </span>
-          <TypewriterBrand />
+          <TypewriterBrand onHighlightChange={setBrandHighlighted} />
           <span
             className="ar-hide-sm"
             title="Sistema validado con auditoría inmutable y trazabilidad RBAC"
@@ -159,7 +182,7 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
             <ShieldLockIcon size={10} color="#00F5FF" />
             Validado
           </span>
-          {slogan && (
+          {agencyName && (
             <span
               className="ar-hide-sm"
               style={{
@@ -170,36 +193,14 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap'
               }}
-              title={slogan}
+              title={agencyName}
             >
-              · {slogan}
+              · {agencyName}
             </span>
           )}
         </div>
 
-        {/* Center: Official Website + Developer */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', position: 'relative', zIndex: 1 }}>
-          <a
-            href="https://www.arcontrolinteligente.com"
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              color: '#00F5FF',
-              textDecoration: 'none',
-              fontWeight: 700,
-              fontSize: '10.5px',
-              letterSpacing: '0.15px',
-              whiteSpace: 'nowrap'
-            }}
-          >
-            www.arcontrolinteligente.com
-          </a>
-          <span className="ar-hide-sm" style={{ fontSize: '9.5px', color: '#64748B', fontWeight: 600 }}>
-            · ChrisRey91
-          </span>
-        </div>
-
-        {/* Right: Device 24h Live Clock + Compact Sync & Role + Support */}
+        {/* Right: Device 24h Live Clock + Cloud/Local Status + Active User & Role + Support */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', position: 'relative', zIndex: 1 }}>
           <LiveClock />
           <span
@@ -225,19 +226,23 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
                 backgroundColor: isOnline ? '#00FF7F' : '#F97316'
               }}
             />
-            {isOnline ? 'Nube' : 'Local'}
+            {isOnline ? 'Nube Activa' : 'Modo Local'}
           </span>
-          {userRole && (
+          {(userName || userRole) && (
             <span
+              title="Usuario activo en sesión"
               style={{
                 fontFamily: 'var(--font-mono)',
                 fontSize: '9.5px',
                 fontWeight: 700,
-                color: '#94A3B8',
+                color: '#CBD5E1',
+                maxWidth: '180px',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap'
               }}
             >
-              {userRole}
+              {userName ? `${userName} (${userRole || 'SESIÓN'})` : userRole}
             </span>
           )}
           {canSupport && onOpenDeveloperReport && (
