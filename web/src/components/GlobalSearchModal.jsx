@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { SearchIcon, XIcon, UsersIcon, BuildingIcon } from './Icons';
 import { LotStatusBadge } from './UIPrimitives';
+import { VoiceMicButton } from './VoiceMicButton';
 
 export const GlobalSearchModal = ({ isOpen, onClose, onNavigate, lots = [], clients = [] }) => {
   const [query, setQuery] = useState('');
@@ -52,9 +53,10 @@ export const GlobalSearchModal = ({ isOpen, onClose, onNavigate, lots = [], clie
           alignItems: 'center',
           padding: '16px 20px',
           borderBottom: '1px solid var(--border-subtle)',
-          gap: '12px'
+          gap: '10px',
+          minWidth: 0
         }}>
-          <SearchIcon size={20} color="var(--accent-cyan)" />
+          <SearchIcon size={20} color="var(--accent-cyan)" style={{ flexShrink: 0 }} />
           <input
             type="text"
             placeholder="Buscar lote (ej. LOT-A01, MZA-B), cliente, folio o teléfono..."
@@ -71,12 +73,15 @@ export const GlobalSearchModal = ({ isOpen, onClose, onNavigate, lots = [], clie
               outline: 'none'
             }}
           />
+          <VoiceMicButton
+            onTranscript={(transcript) => setQuery(prev => (prev ? prev + ' ' + transcript : transcript))}
+          />
           <button
             type="button"
             onClick={onClose}
             aria-label="Cerrar búsqueda"
             className="ar-btn ar-btn-sm ar-btn-secondary"
-            style={{ width: '34px', minHeight: '34px', padding: 0 }}
+            style={{ width: '34px', minHeight: '34px', padding: 0, flexShrink: 0 }}
           >
             <XIcon size={18} />
           </button>
