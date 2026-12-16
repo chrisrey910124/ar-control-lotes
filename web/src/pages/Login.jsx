@@ -58,9 +58,11 @@ export default function Login({
     logoUrl: companySettings?.logoUrl || '/app_logo_action.png',
     useOfficialLogo: companySettings?.useOfficialLogo ?? true
   });
-  const [setupSuper, setSetupSuper] = useState({
+  const [setupAdmin, setSetupAdmin] = useState({
     fullName: '',
     email: '',
+    username: '',
+    phone: '',
     password: ''
   });
   const [setupError, setSetupError] = useState('');
@@ -244,18 +246,21 @@ export default function Login({
       setSetupError('Ingresa el nombre oficial de la inmobiliaria.');
       return;
     }
-    if (!setupSuper.fullName.trim() || !setupSuper.email.trim() || setupSuper.password.length < 6) {
-      setSetupError('Completa los datos del Super Usuario (nombre, correo y contraseña mínima de 6 caracteres).');
+    if (!setupAdmin.fullName.trim() || !setupAdmin.email.trim() || setupAdmin.password.length < 6) {
+      setSetupError('Completa los datos del Administrador Principal (nombre, correo y contraseña mínima de 6 caracteres).');
       return;
     }
     setSetupSaving(true);
     try {
-      const superRes = await DataService.updateSuperAdminProfile(setupSuper);
-      if (!superRes.success) {
-        setSetupError(superRes.error);
-        setSetupSaving(false);
-        return;
-      }
+      await DataService.registerUserByGovernance({
+        actorUser: { role: 'SUPERADMIN' },
+        fullName: setupAdmin.fullName,
+        email: setupAdmin.email,
+        username: setupAdmin.username || setupAdmin.email.split('@')[0],
+        phone: setupAdmin.phone,
+        roleCode: 'ADMINISTRADOR',
+        password: setupAdmin.password
+      });
       if (onSaveCompanySettings) {
         onSaveCompanySettings({
           ...(companySettings || {}),
@@ -263,9 +268,11 @@ export default function Login({
           setupCompleted: true
         });
       }
-      setEmail(setupSuper.email.trim());
+      setEmail(setupAdmin.email.trim());
       setShowSetupModal(false);
-      setNotice('Configuración inicial de Inmobiliaria y Super Usuario completada.');
+      setNotice('Configuración inicial de Inmobiliaria y Administrador Principal completada con éxito.');
+    } catch (err) {
+      setSetupError(err.message || 'Error al registrar el Administrador Principal.');
     } finally {
       setSetupSaving(false);
     }
@@ -793,7 +800,7 @@ export default function Login({
                 <input type="email" className="ar-input" placeholder="Correo institucional de respaldo (opcional)" value={setupAgency.institutionalEmail} onChange={e => setSetupAgency(p => ({ ...p, institutionalEmail: e.target.value }))} />
                 <input type="text" className="ar-input" placeholder="Sitio web (opcional)" value={setupAgency.website} onChange={e => setSetupAgency(p => ({ ...p, website: e.target.value }))} />
               </div>
-              <input type="text" className="ar-input" placeholder="Dirección fiscal / comercial (opcional)" value={setupAgency.fiscalAddress} onChange={e => setSetupAgency(p => ({ ...p, fiscalAddress: e.target.value }))} />
+              <input type="text" className="ar-input" placeholder="Salida a Acaponeta, Boulevard Tecuala, Nayarit (opcional)" value={setupAgency.fiscalAddress} onChange={e => setSetupAgency(p => ({ ...p, fiscalAddress: e.target.value }))} />
               <input type="text" className="ar-input" placeholder="Slogan institucional (opcional)" value={setupAgency.slogan} onChange={e => setSetupAgency(p => ({ ...p, slogan: e.target.value }))} />
 
               <div className="ar-toolbar">
@@ -814,17 +821,16 @@ export default function Login({
                 />
               </div>
 
-              <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-cyan)', marginTop: '6px' }}>2. Super Usuario Maestro</div>
+              <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-cyan)', marginTop: '6px' }}>2. Administrador Principal de la Inmobiliaria</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
-                <input type="text" required className="ar-input" placeholder="Nombre del Super Usuario *" value={setupSuper.fullName} onChange={e => setSetupSuper(p => ({ ...p, fullName: e.target.value }))} />
-                <input type="email" required className="ar-input" placeholder="Correo de acceso *" value={setupSuper.email} onChange={e => setSetupSuper(p => ({ ...p, email: e.target.value }))} />
-                <input type="password" required minLength={6} className="ar-input" placeholder="Contraseña (mín. 6 caracteres) *" value={setupSuper.password} onChange={e => setSetupSuper(p => ({ ...p, password: e.target.value }))} />
+                <input type="text" required className="ar-input" placeholder="Nombre completo *" value={setupAdmin.fullName} onChange={e => setSetupAdmin(p => ({ ...p, fullName: e.target.value }))} />
+                <input type="email" required className="ar-input" placeholder="Correo de acceso *" value={setupAdmin.email} onChange={e => setSetupAdmin(p => ({ ...p, email: e.target.value }))} />
+                <input type="text" className="ar-input" placeholder="Usuario / Alias (opcional)" value={setupAdmin.username} onChange={e => setSetupAdmin(p => ({ ...p, username: e.target.value }))} />
+                <input type="text" className="ar-input" placeholder="Teléfono (opcional)" value={setupAdmin.phone} onChange={e => setSetupAdmin(p => ({ ...p, phone: e.target.value }))} />
+                <input type="password" required minLength={6} className="ar-input" placeholder="Contraseña (mín. 6 caracteres) *" value={setupAdmin.password} onChange={e => setSetupAdmin(p => ({ ...p, password: e.target.value }))} />
               </div>
 
               <div className="ar-toolbar" style={{ justifyContent: 'flex-end', marginTop: '8px' }}>
-                <button type="button" onClick={() => setShowSetupModal(false)} className="ar-btn ar-btn-sm ar-btn-secondary">
-                  Omitir por ahora
-                </button>
                 <button type="submit" disabled={setupSaving} className="ar-btn ar-btn-sm ar-btn-primary">
                   {setupSaving && <ActionSpinner size={12} />}
                   Guardar Configuración Inicial
