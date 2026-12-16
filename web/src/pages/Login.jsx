@@ -11,6 +11,7 @@ import { DataService } from '../lib/supabaseClient';
 import { ErpService } from '../lib/erpService';
 import {
   usePwaInstall,
+  useFullscreen,
   getOsPermissionHelp,
   hasPromptedOsPermissions,
   markOsPermissionsPrompted
@@ -22,7 +23,8 @@ export default function Login({
   onLoginSuccess,
   companySettings,
   onSaveCompanySettings,
-  connectionStatus
+  connectionStatus,
+  isInitialSetupPending = false
 }) {
   const [email, setEmail] = useState(() => {
     try {
@@ -48,6 +50,7 @@ export default function Login({
   const [forgotResult, setForgotResult] = useState('');
 
   const { canNativeInstall, isStandalone, osInfo, promptInstall } = usePwaInstall();
+  const { isFullscreen, toggleFullscreen } = useFullscreen();
 
   // Show OS permissions onboarding prompt ONCE per device
   const [showOsOnboarding, setShowOsOnboarding] = useState(() => !hasPromptedOsPermissions());
@@ -207,10 +210,11 @@ export default function Login({
   };
   const isOnline = connectionStatus?.online !== false;
   const devLogoSrc = '/app_logo_action.png';
-  const agencyLogoSrc = companySettings?.useOfficialLogo === false && companySettings?.logoUrl
+  const hasAgencySetup = !isInitialSetupPending && Boolean(companySettings?.name && companySettings.name !== 'AR CONTROL INTELIGENTE');
+  const agencyLogoSrc = hasAgencySetup && companySettings?.useOfficialLogo === false && companySettings?.logoUrl
     ? companySettings.logoUrl
     : '/app_logo_action.png';
-  const agencyName = companySettings?.name || 'AR CONTROL INTELIGENTE';
+  const agencyName = hasAgencySetup ? companySettings.name : 'AR CONTROL LOTES';
 
   const badgeForPerm = (status) => {
     if (status === 'granted' || status === 'ready') return { label: 'Activo', color: 'var(--accent-green)' };
@@ -244,9 +248,9 @@ export default function Login({
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
           <div style={{ padding: '3px 6px', borderRadius: '10px', backgroundColor: 'rgba(255,255,255,0.95)', border: '1px solid var(--border-subtle)' }}>
             <img
-              src={devLogoSrc}
-              alt="AR Control Lotes"
-              style={{ height: '28px', width: 'auto', display: 'block', objectFit: 'contain' }}
+              src={hasAgencySetup ? agencyLogoSrc : devLogoSrc}
+              alt={agencyName}
+              style={{ height: '28px', width: 'auto', maxWidth: '72px', display: 'block', objectFit: 'contain' }}
               onError={(e) => {
                 if (e.currentTarget.dataset.fallbackDone) return;
                 e.currentTarget.dataset.fallbackDone = '1';
@@ -255,8 +259,12 @@ export default function Login({
             />
           </div>
           <div>
-            <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--text-main)' }}>AR CONTROL LOTES</div>
-            <div style={{ fontSize: '10px', color: 'var(--accent-cyan)', fontWeight: 700 }}>ERP INMOBILIARIO</div>
+            <div style={{ fontSize: '14px', fontWeight: 800, color: 'var(--text-main)' }}>
+              {hasAgencySetup ? companySettings.name : 'AR CONTROL LOTES'}
+            </div>
+            <div style={{ fontSize: '10px', color: 'var(--accent-cyan)', fontWeight: 700 }}>
+              {hasAgencySetup ? 'AR CONTROL LOTES · ERP INMOBILIARIO' : 'ERP INMOBILIARIO'}
+            </div>
           </div>
         </div>
 
@@ -284,6 +292,23 @@ export default function Login({
             </span>
           )}
 
+          {!isStandalone && (
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await toggleFullscreen();
+                if (res?.mode === 'ios-guide' && res.active) {
+                  setNotice('En Safari iOS, toca Compartir (□↑) → Agregar a pantalla de inicio para pantalla completa nativa.');
+                }
+              }}
+              className="ar-btn ar-btn-sm ar-btn-secondary"
+              style={{ minHeight: '36px' }}
+              title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
+            >
+              {isFullscreen ? '✕ Salir Completa' : '⛶ Pantalla Completa'}
+            </button>
+          )}
+
           <div style={{
             display: 'inline-flex',
             alignItems: 'center',
@@ -297,7 +322,7 @@ export default function Login({
             color: isOnline ? 'var(--accent-green)' : 'var(--accent-orange)'
           }}>
             <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: isOnline ? 'var(--accent-green)' : 'var(--accent-orange)' }} />
-            {isOnline ? 'Nube Activa' : 'Sin Conexión'}
+            {isOnline ? 'Online' : 'Sin Conexión'}
           </div>
         </div>
       </header>
@@ -310,6 +335,28 @@ export default function Login({
         padding: '22px 16px calc(88px + env(safe-area-inset-bottom, 0px)) 16px'
       }}>
         <div style={{ width: '100%', maxWidth: '940px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {/* Aviso de Configuración Inicial cuando no existe inmobiliaria ni Administrador en nube */}
+          {isInitialSetupPending && (
+            <div
+              className="ar-card"
+              style={{
+                padding: '14px 18px',
+                border: '1px solid var(--accent-amber)',
+                backgroundColor: 'rgba(255, 184, 0, 0.08)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px'
+              }}
+            >
+              <div style={{ fontSize: '11.5px', fontWeight: 900, color: 'var(--accent-amber)', textTransform: 'uppercase', letterSpacing: '0.8px' }}>
+                Configuración Inicial · Inicio de Sesión Inicial
+              </div>
+              <div style={{ fontSize: '12.5px', color: 'var(--text-main)', lineHeight: 1.45 }}>
+                El sistema aún no cuenta con una inmobiliaria ni Administrador Principal registrados en la nube. Inicia sesión con el{' '}
+                <strong>Super Usuario</strong> (<code>soporte@arcontrolinteligente.com</code>) para completar la configuración inicial única.
+              </div>
+            </div>
+          )}
           {/* Asistente OS Único en Primer Inicio */}
           {showOsOnboarding && (
             <div className="ar-card" style={{ padding: '14px 16px', border: '1px solid var(--border-glow)' }}>
@@ -536,7 +583,7 @@ export default function Login({
               </form>
             </div>
 
-            {/* Right Column: Institutional Identity & Developer Reference */}
+            {/* Right Column: Registered Agency (if configured) + Developer Reference */}
             <div style={{
               backgroundColor: 'var(--bg-surface)',
               borderRadius: '18px',
@@ -549,7 +596,7 @@ export default function Login({
             }}>
               <div>
                 <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-cyan)', textTransform: 'uppercase', letterSpacing: '1.4px', marginBottom: '12px' }}>
-                  Plataforma Inmobiliaria Integral
+                  {hasAgencySetup ? 'Inmobiliaria Registrada' : 'Plataforma Inmobiliaria Integral'}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '16px' }}>
@@ -567,8 +614,8 @@ export default function Login({
                     overflow: 'hidden'
                   }}>
                     <img
-                      src={companySettings?.useOfficialLogo === false && companySettings?.logoUrl ? companySettings.logoUrl : devLogoSrc}
-                      alt={companySettings?.name || 'AR CONTROL LOTES'}
+                      src={hasAgencySetup ? agencyLogoSrc : devLogoSrc}
+                      alt={agencyName}
                       style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
                       onError={(e) => {
                         e.currentTarget.src = '/ar_control_lotes_logo.png';
@@ -577,7 +624,7 @@ export default function Login({
                   </div>
                   <div style={{ minWidth: 0 }}>
                     <h2 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-main)', margin: 0 }}>
-                      {companySettings?.name && companySettings.name !== 'AR CONTROL INTELIGENTE' ? companySettings.name : 'AR CONTROL LOTES'}
+                      {agencyName}
                     </h2>
                     <div style={{ fontSize: '11.5px', color: 'var(--accent-cyan)', fontWeight: 600, marginTop: '3px' }}>
                       {companySettings?.slogan || 'Control Inmobiliario Inteligente y Trazabilidad Financiera'}
@@ -585,27 +632,57 @@ export default function Login({
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12px', color: 'var(--text-muted)' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <CheckIcon size={14} color="var(--accent-green)" />
-                    <span>Control de fraccionamientos, etapas y lotificación visual.</span>
+                {hasAgencySetup ? (
+                  <div style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '7px',
+                    fontSize: '12px',
+                    color: 'var(--text-muted)',
+                    padding: '12px',
+                    borderRadius: '12px',
+                    backgroundColor: 'var(--bg-input)',
+                    border: '1px solid var(--border-subtle)'
+                  }}>
+                    {companySettings?.city && (
+                      <div><strong style={{ color: 'var(--text-main)' }}>Plaza / Ciudad:</strong> {companySettings.city}</div>
+                    )}
+                    {companySettings?.fiscalAddress && (
+                      <div><strong style={{ color: 'var(--text-main)' }}>Domicilio:</strong> {companySettings.fiscalAddress}</div>
+                    )}
+                    {companySettings?.rfc && (
+                      <div><strong style={{ color: 'var(--text-main)' }}>RFC:</strong> {companySettings.rfc}</div>
+                    )}
+                    {(companySettings?.phone || companySettings?.email) && (
+                      <div>
+                        <strong style={{ color: 'var(--text-main)' }}>Contacto:</strong>{' '}
+                        {[companySettings.phone, companySettings.email].filter(Boolean).join(' · ')}
+                      </div>
+                    )}
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <CheckIcon size={14} color="var(--accent-green)" />
-                    <span>Motor financiero con recálculo moratorio y reestructuración.</span>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12px', color: 'var(--text-muted)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <CheckIcon size={14} color="var(--accent-green)" />
+                      <span>Control de fraccionamientos, etapas y lotificación visual.</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <CheckIcon size={14} color="var(--accent-green)" />
+                      <span>Motor financiero con recálculo moratorio y reestructuración.</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <CheckIcon size={14} color="var(--accent-green)" />
+                      <span>Recibos, contratos y convenios Carta/Oficio con firma autógrafa.</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <CheckIcon size={14} color="var(--accent-green)" />
+                      <span>Arquitectura Offline-First con sincronización en la Nube.</span>
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <CheckIcon size={14} color="var(--accent-green)" />
-                    <span>Recibos, contratos y convenios Carta/Oficio con firma autógrafa.</span>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <CheckIcon size={14} color="var(--accent-green)" />
-                    <span>Arquitectura Offline-First con sincronización en la Nube.</span>
-                  </div>
-                </div>
+                )}
               </div>
 
-              {/* Developer & Governance Reference */}
+              {/* Developer & Technical Support Reference */}
               <div style={{
                 padding: '12px 14px',
                 borderRadius: '14px',
@@ -633,7 +710,7 @@ export default function Login({
                   </a>
                 </div>
                 <div style={{ color: 'var(--text-muted)' }}>
-                  Soporte Técnico y Gobernanza:{' '}
+                  Soporte Técnico:{' '}
                   <span style={{ color: 'var(--accent-purple)', fontWeight: 700 }}>
                     soporte@arcontrolinteligente.com
                   </span>

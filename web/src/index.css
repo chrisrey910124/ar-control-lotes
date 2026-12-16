@@ -867,3 +867,20 @@ html, body {
   flex-wrap: wrap;
 }
 
+[data-expanded-fs="true"] body {
+  min-height: 100dvh;
+  overflow-x: hidden;
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .ar-pill-footer-wrap {
+    padding-top: 3px;
+    padding-bottom: max(4px, env(safe-area-inset-bottom));
+  }
+  .ar-pill-footer {
+    min-height: 28px;
+    padding: 3px 10px;
+    font-size: 10px;
+  }
+}
+

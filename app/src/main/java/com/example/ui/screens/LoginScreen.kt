@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,6 +30,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Visibility
@@ -96,6 +99,9 @@ fun LoginScreen(
     ambientLogoUri: String?,
     syncState: CloudSyncState,
     currentRole: ErpRole,
+    isInitialSetupPending: Boolean = false,
+    isFullscreen: Boolean = false,
+    onToggleFullscreen: () -> Unit = {},
     onLogin: (email: String, password: String, onResult: (Result<ErpUserAccount>) -> Unit) -> Unit,
     onRequestPasswordReset: (email: String, fullName: String, notes: String) -> Result<PasswordResetRequest>,
     onSyncClick: () -> Unit,
@@ -154,7 +160,17 @@ fun LoginScreen(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        DeveloperBrandHeader(syncState = syncState, neonCyan = neonCyan, neonGreen = neonGreen, onSyncClick = onSyncClick)
+                        DeveloperBrandHeader(
+                            syncState = syncState,
+                            neonCyan = neonCyan,
+                            neonGreen = neonGreen,
+                            isFullscreen = isFullscreen,
+                            onToggleFullscreen = onToggleFullscreen,
+                            onSyncClick = onSyncClick
+                        )
+                        if (isInitialSetupPending) {
+                            InitialSetupPendingBanner(neonCyan = neonCyan)
+                        }
                         LoginFormCard(
                             email = email,
                             onEmailChange = { email = it; errorMessage = null },
@@ -165,7 +181,7 @@ fun LoginScreen(
                             isLoading = isLoggingIn,
                             errorMessage = errorMessage,
                             noticeMessage = noticeMessage,
-                            companyName = companyProfile.name,
+                            companyName = if (!isInitialSetupPending && companyProfile.setupCompleted) companyProfile.name else "AR CONTROL LOTES",
                             onSubmit = {
                                 isLoggingIn = true
                                 errorMessage = null
@@ -188,6 +204,7 @@ fun LoginScreen(
                         RegisteredAgencyCard(
                             companyProfile = companyProfile,
                             ambientLogoUri = ambientLogoUri,
+                            isInitialSetupPending = isInitialSetupPending,
                             neonCyan = neonCyan,
                             neonPurple = neonPurple
                         )
@@ -202,10 +219,21 @@ fun LoginScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    DeveloperBrandHeader(syncState = syncState, neonCyan = neonCyan, neonGreen = neonGreen, onSyncClick = onSyncClick)
+                    DeveloperBrandHeader(
+                        syncState = syncState,
+                        neonCyan = neonCyan,
+                        neonGreen = neonGreen,
+                        isFullscreen = isFullscreen,
+                        onToggleFullscreen = onToggleFullscreen,
+                        onSyncClick = onSyncClick
+                    )
+                    if (isInitialSetupPending) {
+                        InitialSetupPendingBanner(neonCyan = neonCyan)
+                    }
                     RegisteredAgencyCard(
                         companyProfile = companyProfile,
                         ambientLogoUri = ambientLogoUri,
+                        isInitialSetupPending = isInitialSetupPending,
                         neonCyan = neonCyan,
                         neonPurple = neonPurple
                     )
@@ -219,7 +247,7 @@ fun LoginScreen(
                         isLoading = isLoggingIn,
                         errorMessage = errorMessage,
                         noticeMessage = noticeMessage,
-                        companyName = companyProfile.name,
+                        companyName = if (!isInitialSetupPending && companyProfile.setupCompleted) companyProfile.name else "AR CONTROL LOTES",
                         onSubmit = {
                             isLoggingIn = true
                             errorMessage = null
@@ -258,6 +286,8 @@ private fun DeveloperBrandHeader(
     syncState: CloudSyncState,
     neonCyan: Color,
     neonGreen: Color,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
     onSyncClick: () -> Unit
 ) {
     Row(
@@ -305,37 +335,85 @@ private fun DeveloperBrandHeader(
             }
         }
 
-        val isOnlineActive = syncState == CloudSyncState.SYNCED || syncState == CloudSyncState.IDLE || syncState == CloudSyncState.SYNCING
-        val badgeText = when (syncState) {
-            CloudSyncState.SYNCING -> "Sincronizando..."
-            CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> "Sin Conexión"
-            CloudSyncState.SYNCED, CloudSyncState.IDLE -> "Nube Activa"
-        }
-        Surface(
-            onClick = onSyncClick,
-            shape = RoundedCornerShape(999.dp),
-            color = if (isOnlineActive) neonGreen.copy(alpha = 0.14f) else LotReserved.copy(alpha = 0.14f),
-            border = BorderStroke(1.dp, if (isOnlineActive) neonGreen.copy(alpha = 0.45f) else LotReserved.copy(alpha = 0.45f)),
-            modifier = Modifier.minimumInteractiveComponentSize()
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            IconButton(
+                onClick = onToggleFullscreen,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("btn_login_fullscreen")
             ) {
                 Icon(
-                    imageVector = if (isOnlineActive) Icons.Default.CloudDone else Icons.Default.CloudOff,
-                    contentDescription = "Estado de conexión",
-                    tint = if (isOnlineActive) neonGreen else LotReserved,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = badgeText,
-                    color = if (isOnlineActive) neonGreen else LotReserved,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
+                    imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                    contentDescription = if (isFullscreen) "Salir de pantalla completa" else "Pantalla completa",
+                    tint = neonCyan
                 )
             }
+
+            val isOnlineActive = syncState == CloudSyncState.SYNCED || syncState == CloudSyncState.IDLE || syncState == CloudSyncState.SYNCING
+            val badgeText = when (syncState) {
+                CloudSyncState.SYNCING -> "Sincronizando..."
+                CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> "Sin Conexión"
+                CloudSyncState.SYNCED, CloudSyncState.IDLE -> "Online"
+            }
+            Surface(
+                onClick = onSyncClick,
+                shape = RoundedCornerShape(999.dp),
+                color = if (isOnlineActive) neonGreen.copy(alpha = 0.14f) else LotReserved.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, if (isOnlineActive) neonGreen.copy(alpha = 0.45f) else LotReserved.copy(alpha = 0.45f)),
+                modifier = Modifier.minimumInteractiveComponentSize()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isOnlineActive) Icons.Default.CloudDone else Icons.Default.CloudOff,
+                        contentDescription = "Estado de conexión",
+                        tint = if (isOnlineActive) neonGreen else LotReserved,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = badgeText,
+                        color = if (isOnlineActive) neonGreen else LotReserved,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InitialSetupPendingBanner(neonCyan: Color) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("login_initial_setup_banner"),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF172554).copy(alpha = 0.72f)),
+        border = BorderStroke(1.dp, neonCyan.copy(alpha = 0.55f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "CONFIGURACIÓN INICIAL · INICIO DE SESIÓN INICIAL",
+                color = neonCyan,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 11.sp
+            )
+            Text(
+                text = "Aún no se ha registrado la inmobiliaria ni el Administrador principal en la nube. Ingresa con el Super Usuario (soporte@arcontrolinteligente.com) para completar el asistente único de configuración.",
+                color = Color(0xFFE2E8F0),
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp
+            )
         }
     }
 }
@@ -344,6 +422,7 @@ private fun DeveloperBrandHeader(
 private fun RegisteredAgencyCard(
     companyProfile: CompanyProfileState,
     ambientLogoUri: String?,
+    isInitialSetupPending: Boolean,
     neonCyan: Color,
     neonPurple: Color
 ) {
@@ -354,9 +433,24 @@ private fun RegisteredAgencyCard(
         } else {
             withContext(Dispatchers.IO) {
                 try {
-                    val uri = Uri.parse(ambientLogoUri)
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                    val trimmed = ambientLogoUri.trim()
+                    when {
+                        trimmed.startsWith("data:image", ignoreCase = true) && trimmed.contains(",") -> {
+                            val b64 = trimmed.substringAfter(",")
+                            val bytes = Base64.decode(b64, Base64.DEFAULT)
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                        }
+                        trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> {
+                            java.net.URL(trimmed).openStream().use { stream ->
+                                BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                            }
+                        }
+                        else -> {
+                            val uri = Uri.parse(trimmed)
+                            context.contentResolver.openInputStream(uri)?.use { stream ->
+                                BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                            }
+                        }
                     }
                 } catch (_: Exception) {
                     null
@@ -364,6 +458,8 @@ private fun RegisteredAgencyCard(
             }
         }
     }
+
+    val isAgencyConfigured = !isInitialSetupPending && companyProfile.setupCompleted
 
     Card(
         modifier = Modifier
@@ -387,12 +483,19 @@ private fun RegisteredAgencyCard(
                     border = BorderStroke(1.dp, neonCyan.copy(alpha = 0.5f)),
                     modifier = Modifier.size(46.dp)
                 ) {
-                    if (customBitmap != null) {
+                    if (isAgencyConfigured && customBitmap != null) {
                         Image(
                             bitmap = customBitmap!!,
                             contentDescription = "Logotipo de inmobiliaria",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize().clip(CircleShape)
+                        )
+                    } else if (!isAgencyConfigured) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ar_control_lotes_logo),
+                            contentDescription = "Logotipo AR CONTROL LOTES",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(6.dp)
                         )
                     } else {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
@@ -402,20 +505,26 @@ private fun RegisteredAgencyCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "INICIO DE SESIÓN PERTENECIENTE A:",
+                        text = if (isAgencyConfigured) "INICIO DE SESIÓN PERTENECIENTE A:" else "SISTEMA ERP INMOBILIARIO",
                         color = neonCyan,
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = companyProfile.name,
+                        text = if (isAgencyConfigured) companyProfile.name else "AR CONTROL LOTES",
                         color = Color.White,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 16.sp
                     )
-                    if (companyProfile.slogan.isNotBlank()) {
+                    if (isAgencyConfigured && companyProfile.slogan.isNotBlank()) {
                         Text(
                             text = companyProfile.slogan,
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 11.sp
+                        )
+                    } else if (!isAgencyConfigured) {
+                        Text(
+                            text = "Control Comercial, Planos KML/GeoJSON, Financiamiento y Cobranza",
                             color = Color(0xFFCBD5E1),
                             fontSize = 11.sp
                         )
@@ -425,23 +534,40 @@ private fun RegisteredAgencyCard(
 
             HorizontalDivider(color = Color(0xFF1E293B))
 
-            Text("Ciudad / Plaza: ${companyProfile.city}", color = Color(0xFF94A3B8), fontSize = 11.sp)
-            if (companyProfile.rfc.isNotBlank()) {
-                Text("RFC: ${companyProfile.rfc}", color = Color(0xFF94A3B8), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-            }
-            if (companyProfile.fiscalAddress.isNotBlank()) {
-                Text("Domicilio: ${companyProfile.fiscalAddress}", color = Color(0xFF94A3B8), fontSize = 11.sp)
-            }
-            if (companyProfile.phone.isNotBlank() || companyProfile.email.isNotBlank()) {
+            if (isAgencyConfigured) {
+                Text("Ciudad / Plaza: ${companyProfile.city}", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                if (companyProfile.rfc.isNotBlank()) {
+                    Text("RFC: ${companyProfile.rfc}", color = Color(0xFF94A3B8), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+                if (companyProfile.fiscalAddress.isNotBlank()) {
+                    Text("Domicilio: ${companyProfile.fiscalAddress}", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                }
+                if (companyProfile.phone.isNotBlank() || companyProfile.email.isNotBlank()) {
+                    Text(
+                        text = listOfNotNull(
+                            companyProfile.phone.takeIf { it.isNotBlank() }?.let { "Tel: $it" },
+                            companyProfile.email.takeIf { it.isNotBlank() }
+                        ).joinToString(" · "),
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp
+                    )
+                }
+            } else {
                 Text(
-                    text = listOfNotNull(
-                        companyProfile.phone.takeIf { it.isNotBlank() }?.let { "Tel: $it" },
-                        companyProfile.email.takeIf { it.isNotBlank() }
-                    ).joinToString(" · "),
+                    text = "Plataforma desarrollada por ChrisRey91 / AR CONTROL INTELIGENTE · www.arcontrolinteligente.com",
                     color = Color(0xFF94A3B8),
                     fontSize = 11.sp
                 )
             }
+
+            HorizontalDivider(color = Color(0xFF1E293B))
+
+            Text(
+                text = "Soporte Técnico: soporte@arcontrolinteligente.com",
+                color = neonCyan,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }

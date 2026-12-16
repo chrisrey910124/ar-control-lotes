@@ -85,6 +85,10 @@ class ARControlLotesRepository(
     private val _syncState = MutableStateFlow(CloudSyncState.IDLE)
     val syncState: StateFlow<CloudSyncState> = _syncState.asStateFlow()
 
+    fun setCloudSyncState(state: CloudSyncState) {
+        _syncState.value = state
+    }
+
     private val _lastSyncTimestamp = MutableStateFlow<Long>(System.currentTimeMillis())
     val lastSyncTimestamp: StateFlow<Long> = _lastSyncTimestamp.asStateFlow()
 

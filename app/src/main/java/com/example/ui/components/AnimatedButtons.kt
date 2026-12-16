@@ -539,13 +539,30 @@ fun ArPillFooter(
                     )
                 }
 
-                // Status dot
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(statusColor)
-                )
+                val statusLabel = when (syncState) {
+                    CloudSyncState.SYNCING -> "Sincronizando"
+                    CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> "Sin Conexión"
+                    CloudSyncState.SYNCED, CloudSyncState.IDLE -> "Online"
+                }
+
+                // Status dot + label
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(statusColor)
+                    )
+                    Text(
+                        text = statusLabel,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = statusColor
+                    )
+                }
 
                 // Live 24h clock
                 Text(
@@ -840,7 +857,7 @@ fun ArInstitutionalFooter(
     val statusText = when (syncState) {
         CloudSyncState.SYNCING -> "Sincronizando..."
         CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> "Sin Conexión"
-        CloudSyncState.SYNCED, CloudSyncState.IDLE -> "Nube Activa"
+        CloudSyncState.SYNCED, CloudSyncState.IDLE -> "Online"
     }
 
     Column(

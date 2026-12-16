@@ -2,9 +2,12 @@ import React from 'react';
 import { XIcon, DownloadAppIcon, CheckCircleIcon } from './Icons';
 import { getManualInstallSteps } from '../lib/pwaInstall';
 
-export default function PwaInstallModal({ isOpen, onClose, osInfo, canNativeInstall, onTriggerNative }) {
+export default function PwaInstallModal({ isOpen, onClose, osInfo, canNativeInstall, onTriggerNative, pwa }) {
   if (!isOpen) return null;
-  const steps = getManualInstallSteps(osInfo?.os || 'linux');
+  const resolvedOsInfo = osInfo || pwa?.osInfo || { os: 'windows', label: 'Escritorio / Navegador' };
+  const resolvedCanNative = Boolean(canNativeInstall ?? pwa?.canNativeInstall);
+  const resolvedTriggerNative = onTriggerNative || pwa?.promptInstall;
+  const steps = getManualInstallSteps(resolvedOsInfo?.os || 'windows');
 
   return (
     <div
@@ -41,7 +44,7 @@ export default function PwaInstallModal({ isOpen, onClose, osInfo, canNativeInst
             <div>
               <h2 style={{ margin: 0, fontSize: '17px', fontWeight: 900 }}>Instalar AR CONTROL LOTES</h2>
               <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                Sistema detectado: <strong style={{ color: 'var(--accent-cyan)' }}>{osInfo?.label || 'Navegador'}</strong>
+                Sistema detectado: <strong style={{ color: 'var(--accent-cyan)' }}>{resolvedOsInfo?.label || 'Navegador'}</strong>
               </div>
             </div>
           </div>
@@ -50,7 +53,7 @@ export default function PwaInstallModal({ isOpen, onClose, osInfo, canNativeInst
           </button>
         </div>
 
-        {canNativeInstall && (
+        {resolvedCanNative && (
           <div style={{ marginBottom: '16px', padding: '14px', borderRadius: '14px', backgroundColor: 'rgba(0, 255, 127, 0.08)', border: '1px solid rgba(0, 255, 127, 0.35)' }}>
             <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--accent-green)', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <CheckCircleIcon size={16} /> Instalación directa disponible en este dispositivo
@@ -58,7 +61,7 @@ export default function PwaInstallModal({ isOpen, onClose, osInfo, canNativeInst
             <button
               type="button"
               onClick={async () => {
-                if (onTriggerNative) await onTriggerNative();
+                if (resolvedTriggerNative) await resolvedTriggerNative();
                 onClose();
               }}
               className="ar-btn ar-btn-success"
@@ -70,7 +73,7 @@ export default function PwaInstallModal({ isOpen, onClose, osInfo, canNativeInst
         )}
 
         <div style={{ fontSize: '13px', fontWeight: 700, marginBottom: '10px', color: 'var(--text-primary)' }}>
-          Pasos de instalación en {osInfo?.label || 'tu dispositivo'}:
+          Pasos de instalación en {resolvedOsInfo?.label || 'tu dispositivo'}:
         </div>
         <ol style={{ margin: '0 0 18px 0', paddingLeft: '20px', display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '13px', color: 'var(--text-muted)', lineHeight: 1.5 }}>
           {steps.map((step, idx) => (

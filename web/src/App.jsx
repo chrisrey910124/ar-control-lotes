@@ -21,7 +21,7 @@ import { UsageAnalytics } from './pages/UsageAnalytics';
 import PwaInstallModal from './components/PwaInstallModal';
 import { InitialSetupModal } from './components/InitialSetupModal';
 import { ProfileSignatureModal } from './components/ProfileSignatureModal';
-import { usePwaInstall } from './lib/pwaInstall';
+import { usePwaInstall, useFullscreen } from './lib/pwaInstall';
 import { DataService } from './lib/supabaseClient';
 import { ErpService } from './lib/erpService';
 import { NotificationsService } from './lib/notificationsService';
@@ -173,6 +173,7 @@ export default function App() {
   const [showSetupWizard, setShowSetupWizard] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const pwa = usePwaInstall();
+  const { isFullscreen, toggleFullscreen } = useFullscreen();
 
   const [companySettings, setCompanySettings] = useState(() => {
     try {
@@ -189,6 +190,17 @@ export default function App() {
       };
     } catch {
       return DEFAULT_COMPANY_SETTINGS;
+    }
+  });
+
+  const [cloudSetupConfigured, setCloudSetupConfigured] = useState(() => {
+    try {
+      const saved = localStorage.getItem('ar_company_settings');
+      if (!saved) return false;
+      const parsed = JSON.parse(saved);
+      return Boolean(parsed?.setupCompleted && parsed?.name && parsed.name !== 'AR CONTROL INTELIGENTE');
+    } catch {
+      return false;
     }
   });
 
@@ -253,9 +265,18 @@ export default function App() {
         setPendingSyncCount(ErpService.getPendingSyncCount());
         return;
       }
-      const status = await DataService.checkSupabaseHealth();
+      const [status, cloudSetup] = await Promise.all([
+        DataService.checkSupabaseHealth(),
+        DataService.fetchCloudSetupState(companySettings)
+      ]);
       setConnectionStatus(status);
       setPendingSyncCount(ErpService.getPendingSyncCount());
+      if (cloudSetup?.companySettings && cloudSetup.companySettings.name && cloudSetup.companySettings.name !== 'AR CONTROL INTELIGENTE') {
+        setCompanySettings((prev) => ({ ...prev, ...cloudSetup.companySettings }));
+      }
+      if (typeof cloudSetup?.isConfigured === 'boolean') {
+        setCloudSetupConfigured(cloudSetup.isConfigured);
+      }
     };
     verifyConnection();
 
@@ -433,13 +454,14 @@ export default function App() {
       if (cloudState.companySettings && cloudState.companySettings.name !== companySettings.name) {
         setCompanySettings(cloudState.companySettings);
       }
+      setCloudSetupConfigured(Boolean(cloudState.isConfigured));
       if (!cloudState.isConfigured) {
         setShowSetupWizard(true);
       }
     }
 
     const isCloudActive = connectionStatus?.online !== false && !manualOffline;
-    showToast(`Bienvenido ${user.name} (${user.role})${!isCloudActive ? ' — Sin Conexión' : ' — Nube Activa'}`, 'success');
+    showToast(`Bienvenido ${user.name} (${user.role})${!isCloudActive ? ' — Sin Conexión' : ' — Online'}`, 'success');
   };
 
   const handleLogout = () => {
@@ -517,8 +539,12 @@ export default function App() {
       <Login
         onLoginSuccess={handleLoginSuccess}
         companySettings={companySettings}
-        onSaveCompanySettings={(nextCfg) => setCompanySettings(nextCfg)}
+        onSaveCompanySettings={(nextCfg) => {
+          setCompanySettings(nextCfg);
+          if (nextCfg?.setupCompleted) setCloudSetupConfigured(true);
+        }}
         connectionStatus={connectionStatus}
+        isInitialSetupPending={!cloudSetupConfigured}
       />
     );
   }
@@ -845,7 +871,24 @@ export default function App() {
                 style={{ minHeight: '36px', gap: '5px', padding: '0 10px' }}
               >
                 <DownloadAppIcon size={15} />
-                <span className="ar-desktop-sidebar">Instalar App</span>
+                <span>Instalar App</span>
+              </button>
+            )}
+
+            {!pwa.isStandalone && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await toggleFullscreen();
+                  if (res?.mode === 'ios-guide' && res.active) {
+                    showToast('En Safari iOS, toca Compartir (□↑) → Agregar a pantalla de inicio para pantalla completa real.', 'info');
+                  }
+                }}
+                title={isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
+                className="ar-btn ar-btn-sm ar-btn-secondary"
+                style={{ minHeight: '36px', gap: '5px', padding: '0 10px' }}
+              >
+                <span>{isFullscreen ? '✕ Salir Completa' : '⛶ Pantalla Completa'}</span>
               </button>
             )}
 
@@ -874,7 +917,7 @@ export default function App() {
                   backgroundColor: !manualOffline && connectionStatus.online ? 'var(--accent-green)' : 'var(--accent-orange)',
                   boxShadow: !manualOffline && connectionStatus.online ? '0 0 8px var(--accent-green)' : 'none'
                 }} />
-                <span>{!manualOffline && connectionStatus.online ? 'Nube Activa' : 'Sin Conexión'}</span>
+                <span>{!manualOffline && connectionStatus.online ? 'Online' : 'Sin Conexión'}</span>
               </button>
 
               <button
@@ -1372,6 +1415,9 @@ export default function App() {
       <PwaInstallModal
         isOpen={showInstallModal}
         onClose={() => setShowInstallModal(false)}
+        osInfo={pwa.osInfo}
+        canNativeInstall={pwa.canNativeInstall}
+        onTriggerNative={pwa.promptInstall}
         pwa={pwa}
       />
 
@@ -1391,6 +1437,7 @@ export default function App() {
           companySettings={companySettings}
           onComplete={({ companySettings: updatedCompany, adminUser }) => {
             setCompanySettings(updatedCompany);
+            setCloudSetupConfigured(true);
             setShowSetupWizard(false);
             showToast(`✅ Configuración Inicial completada: Inmobiliaria "${updatedCompany.name}" y Administrador "${adminUser?.name || 'Principal'}" registrados.`, 'success');
           }}

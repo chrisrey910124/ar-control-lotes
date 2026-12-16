@@ -68,6 +68,8 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MonetizationOn
@@ -125,6 +127,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.AdvisorCommission
@@ -255,9 +260,21 @@ class MainActivity : ComponentActivity() {
         val recentlySoldLotIds by viewModel.recentlySoldLotIds.collectAsStateWithLifecycle()
         val lastSweepSummary by viewModel.lastSweepSummary.collectAsStateWithLifecycle()
         val requiresPostLoginSetup by viewModel.requiresPostLoginSetup.collectAsStateWithLifecycle()
+        val isInitialSetupPending by viewModel.isInitialSetupPending.collectAsStateWithLifecycle()
         val lockedContracts by viewModel.lockedContracts.collectAsStateWithLifecycle()
         val companyName = companyProfile.name
         val companyCity = companyProfile.city
+
+        var isFullscreen by rememberSaveable { mutableStateOf(false) }
+        androidx.compose.runtime.LaunchedEffect(isFullscreen) {
+          val controller = WindowCompat.getInsetsController(window, window.decorView)
+          controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+          if (isFullscreen) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+          } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+          }
+        }
 
         var lotToChangeStatusId by rememberSaveable { mutableStateOf<Long?>(null) }
         var lotToReserveId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -299,6 +316,9 @@ class MainActivity : ComponentActivity() {
             ambientLogoUri = ambientUri,
             syncState = syncState,
             currentRole = currentRole,
+            isInitialSetupPending = isInitialSetupPending,
+            isFullscreen = isFullscreen,
+            onToggleFullscreen = { isFullscreen = !isFullscreen },
             onLogin = { loginEmail, loginPass, onResult ->
               viewModel.loginWithCredentials(loginEmail, loginPass, onResult)
             },
@@ -342,11 +362,13 @@ class MainActivity : ComponentActivity() {
                     subtitle = if (advisorMode) "MODO PRESENTACIÓN ASESOR" else if (previewRole != null) "VISTA PREVIA: ${currentRole.code}" else "$companyName • ${currentRole.code}",
                     syncState = syncState,
                     isDarkTheme = isDarkTheme,
+                    isFullscreen = isFullscreen,
                     advisorMode = advisorMode,
                     authenticatedUser = authenticatedUser,
                     unreadAlertsCount = notificationsInbox.count { !it.isRead },
                     conflictsCount = if (canSeeConflicts) syncConflicts.size else 0,
                     onToggleTheme = { viewModel.toggleTheme() },
+                    onToggleFullscreen = { isFullscreen = !isFullscreen },
                     onToggleAdvisorMode = { viewModel.toggleAdvisorMode() },
                     onProfileClick = { showProfileSignatureDialog = true },
                     onNotificationsClick = {
@@ -1251,11 +1273,13 @@ fun AppHeader(
   subtitle: String,
   syncState: CloudSyncState,
   isDarkTheme: Boolean = true,
+  isFullscreen: Boolean = false,
   advisorMode: Boolean = false,
   authenticatedUser: ErpUserAccount? = null,
   unreadAlertsCount: Int = 0,
   conflictsCount: Int = 0,
   onToggleTheme: () -> Unit = {},
+  onToggleFullscreen: () -> Unit = {},
   onToggleAdvisorMode: () -> Unit = {},
   onProfileClick: () -> Unit = {},
   onNotificationsClick: () -> Unit = {},
@@ -1293,6 +1317,16 @@ fun AppHeader(
     actions = {
       TextButton(onClick = onToggleTheme, modifier = Modifier.minimumInteractiveComponentSize()) {
         Text(if (isDarkTheme) "☀" else "🌙", fontSize = 13.sp)
+      }
+      IconButton(
+        onClick = onToggleFullscreen,
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_fullscreen")
+      ) {
+        Icon(
+          imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+          contentDescription = if (isFullscreen) "Salir de pantalla completa" else "Pantalla completa",
+          tint = MaterialTheme.colorScheme.onSurface
+        )
       }
       if (authenticatedUser != null) {
         IconButton(
@@ -1354,11 +1388,10 @@ fun AppHeader(
       IconButton(onClick = onLogoutClick, modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_logout")) {
         Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Cerrar sesión", tint = LotSold)
       }
-      val isCloudActive = syncState == CloudSyncState.SYNCED || syncState == CloudSyncState.IDLE
       val syncLabel = when (syncState) {
         CloudSyncState.SYNCING -> "Sincronizando"
         CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> "Sin Conexión"
-        CloudSyncState.SYNCED, CloudSyncState.IDLE -> "Nube Activa"
+        CloudSyncState.SYNCED, CloudSyncState.IDLE -> "Online"
       }
       Surface(
         shape = RoundedCornerShape(16.dp),

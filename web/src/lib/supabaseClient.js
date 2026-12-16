@@ -109,7 +109,7 @@ const canQueryOnline = () => (
 );
 
 export const DataService = {
-  // Verificar estado de conexión con Supabase (máximo 2s para no congelar arranque)
+  // Verificar estado de conexión con Supabase (máximo 4s para redes móviles sin congelar arranque)
   checkSupabaseHealth: async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       return { online: false, mode: 'offline' };
@@ -118,7 +118,7 @@ export const DataService = {
       return { online: false, mode: 'unconfigured' };
     }
     try {
-      const { error } = await withTimeout(supabase.from('roles').select('code').limit(1), 2000);
+      const { error } = await withTimeout(supabase.from('roles').select('code').limit(1), 4000);
       if (error && error.message && error.message.toLowerCase().includes('fetch')) {
         return { online: false, mode: 'offline' };
       }
@@ -894,6 +894,10 @@ export const DataService = {
         if (cloudCompany?.name && cloudCompany.name !== 'AR CONTROL INTELIGENTE') {
           resolvedCompany = { ...resolvedCompany, ...cloudCompany, setupCompleted: true };
           try { localStorage.setItem('ar_company_settings', JSON.stringify(resolvedCompany)); } catch { /* ignore */ }
+          const cloudAdminEmail = String(cloudCompany.adminEmail || '').trim().toLowerCase();
+          if (cloudAdminEmail && cloudAdminEmail.includes('@') && cloudAdminEmail !== SUPERADMIN_DEFAULT_EMAIL) {
+            hasAdmin = true;
+          }
         }
         if (Array.isArray(cloudProfiles)) {
           const cloudHasAdmin = cloudProfiles.some(
@@ -902,6 +906,11 @@ export const DataService = {
           if (cloudHasAdmin) hasAdmin = true;
         }
       } catch { /* keep local fallback */ }
+    } else {
+      const cachedAdminEmail = String(resolvedCompany?.adminEmail || '').trim().toLowerCase();
+      if (resolvedCompany?.setupCompleted && cachedAdminEmail.includes('@') && cachedAdminEmail !== SUPERADMIN_DEFAULT_EMAIL) {
+        hasAdmin = true;
+      }
     }
 
     const isConfigured = Boolean(

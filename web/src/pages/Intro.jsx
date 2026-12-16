@@ -84,28 +84,45 @@ export default function Intro({ onFinished, companySettings, connectionStatus })
       height: '100dvh',
       backgroundColor: '#030712',
       display: 'flex',
+      flexDirection: 'column',
       alignItems: 'center',
       justifyContent: 'center',
       overflow: 'hidden',
       zIndex: 9000,
-      paddingBottom: 'calc(64px + env(safe-area-inset-bottom, 0px))'
+      paddingTop: 'env(safe-area-inset-top, 0px)',
+      paddingLeft: 'env(safe-area-inset-left, 0px)',
+      paddingRight: 'env(safe-area-inset-right, 0px)',
+      paddingBottom: 'calc(84px + env(safe-area-inset-bottom, 0px))'
     }}>
-      <video
-        ref={videoRef}
-        src="/app_intro_animation.mp4"
-        autoPlay
-        muted={audioMuted}
-        playsInline
-        preload="auto"
-        onEnded={handleVideoComplete}
-        onError={handleVideoComplete}
-        style={{
-          width: '100%',
-          height: '100%',
-          objectFit: 'contain',
-          backgroundColor: '#030712'
-        }}
-      />
+      <div style={{
+        flex: 1,
+        minHeight: 0,
+        width: '100%',
+        height: '100%',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '8px'
+      }}>
+        <video
+          ref={videoRef}
+          src="/app_intro_animation.mp4"
+          autoPlay
+          muted={audioMuted}
+          playsInline
+          preload="auto"
+          onEnded={handleVideoComplete}
+          onError={handleVideoComplete}
+          style={{
+            width: '100%',
+            height: '100%',
+            maxWidth: '100%',
+            maxHeight: '100%',
+            objectFit: 'contain',
+            backgroundColor: '#030712'
+          }}
+        />
+      </div>
 
       {/* Audio toggle ONLY (never skips animation) */}
       <button
@@ -113,17 +130,19 @@ export default function Intro({ onFinished, companySettings, connectionStatus })
         onClick={handleEnableAudio}
         style={{
           position: 'absolute',
-          top: 'max(16px, env(safe-area-inset-top))',
-          right: '16px',
-          padding: '6px 12px',
+          top: 'max(12px, env(safe-area-inset-top))',
+          right: 'max(14px, env(safe-area-inset-right))',
+          minHeight: '36px',
+          padding: '6px 14px',
           borderRadius: '999px',
           border: '1px solid rgba(0, 245, 255, 0.45)',
-          backgroundColor: 'rgba(11, 15, 25, 0.78)',
+          backgroundColor: 'rgba(11, 15, 25, 0.82)',
           color: '#00F5FF',
-          fontSize: '11px',
+          fontSize: '11.5px',
           fontWeight: 700,
           cursor: 'pointer',
-          backdropFilter: 'blur(8px)'
+          backdropFilter: 'blur(8px)',
+          zIndex: 9010
         }}
       >
         {audioMuted ? '🔊 Activar Audio' : '🔊 Audio Activo'}

@@ -121,6 +121,8 @@ fun IntroSplashScreen(
     }
   }
 
+  var videoAspect by remember { mutableStateOf(16f / 9f) }
+
   Box(
     modifier = Modifier
       .fillMaxSize()
@@ -136,7 +138,22 @@ fun IntroSplashScreen(
           )
           setBackgroundColor(android.graphics.Color.parseColor("#030712"))
         }
-        val vv = VideoView(ctx).apply {
+        val vv = VideoView(ctx)
+        fun fitVideoInside(cw: Int, ch: Int, aspect: Float) {
+          if (cw <= 0 || ch <= 0 || aspect <= 0f) return
+          val containerAspect = cw.toFloat() / ch.toFloat()
+          val (targetW, targetH) = if (containerAspect > aspect) {
+            (ch * aspect).toInt().coerceAtLeast(1) to ch
+          } else {
+            cw to (cw / aspect).toInt().coerceAtLeast(1)
+          }
+          val lp = vv.layoutParams as? FrameLayout.LayoutParams
+          if (lp == null || lp.width != targetW || lp.height != targetH) {
+            vv.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+            vv.requestLayout()
+          }
+        }
+        vv.apply {
           layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -145,6 +162,20 @@ fun IntroSplashScreen(
           setVideoURI(videoUri)
           setOnPreparedListener { mp ->
             mp.isLooping = false
+            val vw = mp.videoWidth
+            val vh = mp.videoHeight
+            if (vw > 0 && vh > 0) {
+              val nextAspect = vw.toFloat() / vh.toFloat()
+              videoAspect = nextAspect
+              fitVideoInside(container.width, container.height, nextAspect)
+            }
+            mp.setOnVideoSizeChangedListener { _, w, h ->
+              if (w > 0 && h > 0) {
+                val nextAspect = w.toFloat() / h.toFloat()
+                videoAspect = nextAspect
+                fitVideoInside(container.width, container.height, nextAspect)
+              }
+            }
             if (!finished) {
               seekTo(0)
               start()
@@ -156,6 +187,13 @@ fun IntroSplashScreen(
           setOnErrorListener { _, _, _ ->
             completeOnce()
             true
+          }
+        }
+        container.addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+          val w = right - left
+          val h = bottom - top
+          if (w != (oldRight - oldLeft) || h != (oldBottom - oldTop)) {
+            fitVideoInside(w, h, videoAspect)
           }
         }
         videoViewRef = vv

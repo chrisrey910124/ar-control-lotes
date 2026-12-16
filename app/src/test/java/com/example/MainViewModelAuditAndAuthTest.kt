@@ -23,6 +23,7 @@ class MainViewModelAuditAndAuthTest {
         val vm = MainViewModel(app, SavedStateHandle())
 
         assertFalse("App must require login on cold start", vm.isAuthenticated.value)
+        assertTrue("Initial setup should be pending before agency & admin registration", vm.isInitialSetupPending.value)
         assertTrue("Audit log starts empty without premature session entry", vm.auditLogs.value.isEmpty())
 
         val setupRes = vm.completePostLoginSetup(
@@ -44,6 +45,7 @@ class MainViewModelAuditAndAuthTest {
         assertEquals("Inmobiliaria Horizonte", vm.companyProfile.value.name)
         assertTrue(vm.companyProfile.value.setupCompleted)
         assertFalse("One-time setup must not repeat after completion", vm.requiresPostLoginSetup.value)
+        assertFalse("Initial setup banner must hide after setup completes", vm.isInitialSetupPending.value)
         assertTrue(
             "Fixed SUPERADMIN must remain registered",
             vm.registeredUsers.value.any { it.email == "soporte@arcontrolinteligente.com" && it.role == ErpRole.SUPERADMIN }

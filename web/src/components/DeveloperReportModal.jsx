@@ -19,7 +19,7 @@ export function DeveloperReportModal({ isOpen, onClose, user, connectionStatus, 
     deviceId: deviceCtx.device_mac_or_id,
     resolution: typeof window !== 'undefined' ? `${window.innerWidth}x${window.innerHeight}` : 'Desconocida',
     orientation: typeof window !== 'undefined' && window.innerHeight > window.innerWidth ? 'Vertical (Portrait)' : 'Horizontal (Landscape)',
-    connection: connectionStatus?.online ? `Conexión Nube Activa (${connectionStatus.mode})` : 'Modo Respaldo Local (Offline)',
+    connection: connectionStatus?.online ? `Online (${connectionStatus.mode})` : 'Modo Respaldo Local (Offline)',
     user: user ? `${user.name} (${user.role} - ${user.email})` : 'No autenticado'
   };
 

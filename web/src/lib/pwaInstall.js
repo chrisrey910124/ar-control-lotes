@@ -223,3 +223,86 @@ export function usePwaInstall() {
     promptInstall
   };
 }
+
+export function useFullscreen() {
+  const getNativeElement = () => {
+    if (typeof document === 'undefined') return null;
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  };
+
+  const isNativeSupported = () => {
+    if (typeof document === 'undefined') return false;
+    const el = document.documentElement;
+    return Boolean(el && (el.requestFullscreen || el.webkitRequestFullscreen));
+  };
+
+  const [isFullscreen, setIsFullscreen] = useState(() => {
+    try {
+      return Boolean(getNativeElement()) || (typeof document !== 'undefined' && document.documentElement.getAttribute('data-expanded-fs') === 'true');
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const syncState = () => {
+      const active = Boolean(getNativeElement()) || document.documentElement.getAttribute('data-expanded-fs') === 'true';
+      setIsFullscreen(active);
+    };
+    document.addEventListener('fullscreenchange', syncState);
+    document.addEventListener('webkitfullscreenchange', syncState);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncState);
+      document.removeEventListener('webkitfullscreenchange', syncState);
+    };
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    if (typeof document === 'undefined') return { mode: 'unsupported', active: false };
+    const os = getClientOsInfo();
+    const el = document.documentElement;
+    const activeNative = getNativeElement();
+
+    if (activeNative) {
+      try {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+      } catch (_) {}
+      el.removeAttribute('data-expanded-fs');
+      setIsFullscreen(false);
+      return { mode: 'native', active: false };
+    }
+
+    if (isNativeSupported() && os.os !== 'ios') {
+      try {
+        if (el.requestFullscreen) {
+          await el.requestFullscreen({ navigationUI: 'hide' }).catch(() => el.requestFullscreen());
+        } else if (el.webkitRequestFullscreen) {
+          await el.webkitRequestFullscreen();
+        }
+        setIsFullscreen(true);
+        return { mode: 'native', active: true };
+      } catch (_) {
+        // Fall through to expanded mode if browser blocked native fullscreen
+      }
+    }
+
+    const nextExpanded = el.getAttribute('data-expanded-fs') !== 'true';
+    if (nextExpanded) {
+      el.setAttribute('data-expanded-fs', 'true');
+      try { window.scrollTo(0, 1); } catch (_) {}
+    } else {
+      el.removeAttribute('data-expanded-fs');
+    }
+    setIsFullscreen(nextExpanded);
+    return { mode: os.os === 'ios' ? 'ios-guide' : 'expanded', active: nextExpanded };
+  }, []);
+
+  return {
+    isFullscreen,
+    nativeSupported: isNativeSupported(),
+    toggleFullscreen
+  };
+}
+

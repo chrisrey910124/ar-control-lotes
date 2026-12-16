@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ar-control-lotes-v5';
+const CACHE_NAME = 'ar-control-lotes-v6';
 const MEDIA_CACHE = 'ar-control-media-v2';
 
 const CORE_ASSETS = [
@@ -17,6 +17,12 @@ function fetchWithTimeout(request, timeoutMs = 2000) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   return fetch(request, { signal: controller.signal }).finally(() => clearTimeout(timer));
 }
+
+self.addEventListener('message', (event) => {
+  if (event?.data?.action === 'skipWaiting') {
+    self.skipWaiting();
+  }
+});
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

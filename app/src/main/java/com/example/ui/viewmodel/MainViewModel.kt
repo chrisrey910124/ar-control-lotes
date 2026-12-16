@@ -291,6 +291,9 @@ class MainViewModel(
     private val _requiresPostLoginSetup = MutableStateFlow(false)
     val requiresPostLoginSetup: StateFlow<Boolean> = _requiresPostLoginSetup.asStateFlow()
 
+    private val _isInitialSetupPending = MutableStateFlow(false)
+    val isInitialSetupPending: StateFlow<Boolean> = _isInitialSetupPending.asStateFlow()
+
     private val _lockedContracts = MutableStateFlow<Map<String, SignedContractSeal>>(loadLockedContracts())
     val lockedContracts: StateFlow<Map<String, SignedContractSeal>> = _lockedContracts.asStateFlow()
 
@@ -418,9 +421,11 @@ class MainViewModel(
     val aiMessages: StateFlow<List<ArAiAssistant.AiMessage>> = _aiMessages.asStateFlow()
 
     init {
+        _isInitialSetupPending.value = !hasConfiguredAgencyAndAdminLocally()
         viewModelScope.launch {
             repository.seedInitialDataIfNeeded()
         }
+        refreshCloudSetupAndHealth()
         viewModelScope.launch {
             allLots.collectLatest { lotList ->
                 val savedLotId = savedStateHandle.get<Long>(KEY_SELECTED_LOT_ID)
@@ -431,6 +436,77 @@ class MainViewModel(
                     }
                 }
             }
+        }
+    }
+
+    fun refreshCloudSetupAndHealth() {
+        viewModelScope.launch {
+            val isReachable = withContext(Dispatchers.IO) {
+                try {
+                    val baseUrl = ApiClient.SUPABASE_REST_URL.trimEnd('/')
+                    val client = OkHttpClient.Builder()
+                        .connectTimeout(4, TimeUnit.SECONDS)
+                        .readTimeout(4, TimeUnit.SECONDS)
+                        .build()
+                    val req = Request.Builder()
+                        .url("$baseUrl/system_settings?key=eq.company_profile&select=value")
+                        .addHeader("apikey", ApiClient.SUPABASE_ANON_KEY)
+                        .addHeader("Authorization", "Bearer ${ApiClient.SUPABASE_ANON_KEY}")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@withContext false
+                        val rawBody = resp.body?.string().orEmpty()
+                        val arr = JSONArray(rawBody)
+                        if (arr.length() > 0) {
+                            val valueObj = arr.getJSONObject(0).optJSONObject("value")
+                            if (valueObj != null) {
+                                val cName = valueObj.optString("name", "")
+                                val cSetup = valueObj.optBoolean("setupCompleted", false)
+                                if (cSetup && cName.isNotBlank() && !cName.equals("AR CONTROL INTELIGENTE", ignoreCase = true)) {
+                                    saveCompanyProfile(
+                                        CompanyProfileState(
+                                            name = cName,
+                                            city = valueObj.optString("city", "Tecuala, Nayarit").ifBlank { "Tecuala, Nayarit" },
+                                            rfc = valueObj.optString("rfc", ""),
+                                            phone = valueObj.optString("phone", ""),
+                                            email = valueObj.optString("email", ""),
+                                            fiscalAddress = valueObj.optString("fiscalAddress", ""),
+                                            slogan = valueObj.optString("slogan", "Control Comercial e Inventario Inmobiliario"),
+                                            setupCompleted = true
+                                        )
+                                    )
+                                    val cloudLogo = valueObj.optString("logoUrl", "").trim()
+                                    val useOfficial = valueObj.optBoolean("useOfficialLogo", true)
+                                    if (!useOfficial && cloudLogo.isNotBlank() && _ambientWatermarkUri.value.isNullOrBlank()) {
+                                        _ambientWatermarkUri.value = cloudLogo
+                                        prefs.edit().putString(KEY_AMBIENT_URI, cloudLogo).apply()
+                                    }
+                                    val cloudAdminEmail = valueObj.optString("adminEmail", "").trim().lowercase(Locale.US)
+                                    if (cloudAdminEmail.contains("@") &&
+                                        _registeredUsers.value.none { it.email.equals(cloudAdminEmail, ignoreCase = true) }
+                                    ) {
+                                        persistRegisteredUsers(
+                                            _registeredUsers.value + ErpUserAccount(
+                                                id = "usr-admin-principal",
+                                                fullName = cloudAdminEmail.substringBefore("@").replaceFirstChar { it.uppercaseChar() },
+                                                email = cloudAdminEmail,
+                                                role = ErpRole.ADMINISTRADOR,
+                                                registeredBy = "SUPABASE"
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        true
+                    }
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            repository.setCloudSyncState(if (isReachable) CloudSyncState.SYNCED else CloudSyncState.OFFLINE_CACHED)
+            _isInitialSetupPending.value = !hasConfiguredAgencyAndAdminLocally()
         }
     }
 
@@ -460,6 +536,7 @@ class MainViewModel(
 
     private fun saveCompanyProfile(profile: CompanyProfileState) {
         _companyProfile.value = profile
+        _isInitialSetupPending.value = !hasConfiguredAgencyAndAdminLocally()
         val obj = JSONObject().apply {
             put("name", profile.name)
             put("city", profile.city)
@@ -534,6 +611,7 @@ class MainViewModel(
 
     private fun persistRegisteredUsers(users: List<ErpUserAccount>) {
         _registeredUsers.value = users
+        _isInitialSetupPending.value = !hasConfiguredAgencyAndAdminLocally()
         val arr = JSONArray()
         users.forEach { u ->
             arr.put(JSONObject().apply {
@@ -907,6 +985,7 @@ class MainViewModel(
         persistRegisteredUsers(filtered + adminAccount)
         saveUserPasswordHash(cleanAdminEmail, adminPassword)
         _requiresPostLoginSetup.value = false
+        _isInitialSetupPending.value = false
 
         // Sincronizar configuración de empresa a Supabase en segundo plano
         viewModelScope.launch(Dispatchers.IO) {

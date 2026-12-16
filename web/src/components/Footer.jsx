@@ -1,5 +1,6 @@
 import React, { useState, useEffect, memo } from 'react';
 import { ShieldLockIcon, SparklesIcon } from './Icons';
+import { useFullscreen } from '../lib/pwaInstall';
 
 const BRAND_TEXT = 'By ChrisRey91 / www.arcontrolinteligente.com';
 const OFFICIAL_LOGO_PATH = '/app_logo_action.png';
@@ -132,21 +133,10 @@ const LiveClock = memo(function LiveClock() {
   );
 });
 
-export const Footer = memo(function Footer({ companySettings, connectionStatus, userRole, userName, onOpenDeveloperReport }) {
+export const Footer = memo(function Footer({ companySettings, connectionStatus, userRole, userName, onOpenDeveloperReport, onFullscreenIosHint }) {
   const [brandHighlighted, setBrandHighlighted] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(() => {
-    try {
-      return typeof document !== 'undefined' && Boolean(document.fullscreenElement);
-    } catch {
-      return false;
-    }
-  });
-  useEffect(() => {
-    if (typeof document === 'undefined') return undefined;
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+  const { isFullscreen, toggleFullscreen } = useFullscreen();
+  const [showIosFsHint, setShowIosFsHint] = useState(false);
 
   const isOnline = connectionStatus?.online !== false;
   const agencyName = companySettings?.companyName || companySettings?.name || '';
@@ -157,6 +147,51 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
 
   return (
     <footer className="ar-pill-footer-wrap no-print" aria-label="Pie institucional AR CONTROL INTELIGENTE">
+      {showIosFsHint && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '64px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 9600,
+            maxWidth: 'min(420px, calc(100vw - 24px))',
+            padding: '10px 14px',
+            borderRadius: '14px',
+            backgroundColor: 'rgba(11, 15, 25, 0.96)',
+            border: '1px solid rgba(0, 245, 255, 0.45)',
+            color: '#F8FAFC',
+            fontSize: '11.5px',
+            lineHeight: 1.4,
+            boxShadow: '0 12px 32px rgba(0,0,0,0.6)',
+            pointerEvents: 'auto',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px'
+          }}
+        >
+          <span>
+            En iPhone/iPad, para pantalla completa real toca <strong>Compartir (□↑)</strong> → <strong>Agregar a pantalla de inicio</strong>.
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowIosFsHint(false)}
+            style={{
+              background: 'rgba(0, 245, 255, 0.16)',
+              border: '1px solid rgba(0, 245, 255, 0.4)',
+              color: '#00F5FF',
+              borderRadius: '8px',
+              padding: '4px 8px',
+              fontSize: '11px',
+              fontWeight: 800,
+              cursor: 'pointer',
+              flexShrink: 0
+            }}
+          >
+            OK
+          </button>
+        </div>
+      )}
       <div className="ar-pill-footer">
         {/* Left: Animated Logo + Slow Typewriter (50s hold / 7s pause) */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flexWrap: 'wrap', position: 'relative', zIndex: 1 }}>
@@ -240,7 +275,7 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
                 backgroundColor: isOnline ? '#00FF7F' : '#F97316'
               }}
             />
-            {isOnline ? 'Nube Activa' : 'Sin Conexión'}
+            {isOnline ? 'Online' : 'Sin Conexión'}
           </span>
           {(userName || userRole) && (
             <span
@@ -261,11 +296,13 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
           )}
           <button
             type="button"
-            onClick={() => {
-              if (!document.fullscreenElement) {
-                document.documentElement.requestFullscreen?.().catch(() => {});
+            onClick={async () => {
+              const res = await toggleFullscreen();
+              if (res?.mode === 'ios-guide' && res.active) {
+                if (onFullscreenIosHint) onFullscreenIosHint();
+                else setShowIosFsHint(true);
               } else {
-                document.exitFullscreen?.().catch(() => {});
+                setShowIosFsHint(false);
               }
             }}
             title={isFullscreen ? 'Salir de pantalla completa' : 'Entrar en pantalla completa'}
@@ -273,12 +310,13 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
               display: 'inline-flex',
               alignItems: 'center',
               gap: '4px',
-              padding: '2px 8px',
+              minHeight: '28px',
+              padding: '3px 10px',
               borderRadius: '999px',
-              border: '1px solid rgba(0, 245, 255, 0.4)',
-              backgroundColor: isFullscreen ? 'rgba(0, 245, 255, 0.22)' : 'rgba(0, 245, 255, 0.1)',
+              border: '1px solid rgba(0, 245, 255, 0.45)',
+              backgroundColor: isFullscreen ? 'rgba(0, 245, 255, 0.24)' : 'rgba(0, 245, 255, 0.12)',
               color: '#00F5FF',
-              fontSize: '9.5px',
+              fontSize: '10px',
               fontWeight: 800,
               cursor: 'pointer',
               whiteSpace: 'nowrap'
