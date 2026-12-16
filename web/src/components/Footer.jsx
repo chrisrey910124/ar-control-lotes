@@ -240,7 +240,7 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
                 backgroundColor: isOnline ? '#00FF7F' : '#F97316'
               }}
             />
-            {isOnline ? 'Nube Activa' : 'Modo Local'}
+            {isOnline ? 'Nube Activa' : 'Sin Conexión'}
           </span>
           {(userName || userRole) && (
             <span

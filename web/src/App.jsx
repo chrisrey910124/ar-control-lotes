@@ -19,6 +19,8 @@ import { NotificationCenterPopover } from './components/NotificationCenterPopove
 import { SyncConflictModal } from './components/SyncConflictModal';
 import { UsageAnalytics } from './pages/UsageAnalytics';
 import PwaInstallModal from './components/PwaInstallModal';
+import { InitialSetupModal } from './components/InitialSetupModal';
+import { ProfileSignatureModal } from './components/ProfileSignatureModal';
 import { usePwaInstall } from './lib/pwaInstall';
 import { DataService } from './lib/supabaseClient';
 import { ErpService } from './lib/erpService';
@@ -47,7 +49,7 @@ const DEFAULT_COMPANY_SETTINGS = {
   name: 'AR CONTROL INTELIGENTE',
   rfc: '',
   fiscalRegime: '601 - General de Ley Personas Morales',
-  fiscalAddress: 'Carretera Nacional Km 42, Monterrey, Nuevo León',
+  fiscalAddress: '',
   phone: '',
   email: '',
   institutionalEmail: '',
@@ -168,6 +170,8 @@ export default function App() {
   const [advisorMode, setAdvisorMode] = useState(false);
   const [syncConflicts, setSyncConflicts] = useState(() => ErpService.getSyncConflicts());
   const [showConflictModal, setShowConflictModal] = useState(false);
+  const [showSetupWizard, setShowSetupWizard] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
   const pwa = usePwaInstall();
 
   const [companySettings, setCompanySettings] = useState(() => {
@@ -422,7 +426,20 @@ export default function App() {
         return;
       }
     } catch { /* ignore sweep background errors */ }
-    showToast(`Bienvenido ${user.name} (${user.role})${source === 'local' ? ' — Modo Local' : ''}`, 'success');
+
+    const isSuper = user?.email === 'soporte@arcontrolinteligente.com' || normalizeRoleCode(user?.role) === ROLES.SUPERADMIN;
+    if (isSuper) {
+      const cloudState = await DataService.fetchCloudSetupState(companySettings);
+      if (cloudState.companySettings && cloudState.companySettings.name !== companySettings.name) {
+        setCompanySettings(cloudState.companySettings);
+      }
+      if (!cloudState.isConfigured) {
+        setShowSetupWizard(true);
+      }
+    }
+
+    const isCloudActive = connectionStatus?.online !== false && !manualOffline;
+    showToast(`Bienvenido ${user.name} (${user.role})${!isCloudActive ? ' — Sin Conexión' : ' — Nube Activa'}`, 'success');
   };
 
   const handleLogout = () => {
@@ -857,7 +874,7 @@ export default function App() {
                   backgroundColor: !manualOffline && connectionStatus.online ? 'var(--accent-green)' : 'var(--accent-orange)',
                   boxShadow: !manualOffline && connectionStatus.online ? '0 0 8px var(--accent-green)' : 'none'
                 }} />
-                <span>{!manualOffline && connectionStatus.online ? 'Online' : 'Offline'}</span>
+                <span>{!manualOffline && connectionStatus.online ? 'Nube Activa' : 'Sin Conexión'}</span>
               </button>
 
               <button
@@ -886,7 +903,7 @@ export default function App() {
                   {syncingCloud
                     ? 'Sincronizando...'
                     : pendingSyncCount > 0
-                      ? `Guardado en local (${pendingSyncCount} pend.)`
+                      ? `Pendiente de nube (${pendingSyncCount})`
                       : (saveSyncStatus?.label || 'Guardado y sincronizado')}
                 </span>
               </button>
@@ -947,19 +964,26 @@ export default function App() {
               {isDarkMode ? <SunIcon size={17} color="#FACC15" /> : <MoonIcon size={17} color="#475569" />}
             </button>
 
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              padding: '4px 10px',
-              backgroundColor: 'var(--bg-input)',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: '14px'
-            }}>
+            <button
+              type="button"
+              onClick={() => setShowProfileModal(true)}
+              title="Mi Perfil, Foto y Firma Autógrafa Registrada"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '4px 10px',
+                backgroundColor: 'var(--bg-input)',
+                border: '1px solid var(--border-subtle)',
+                borderRadius: '14px',
+                cursor: 'pointer'
+              }}
+            >
               <div style={{
                 width: '30px',
                 height: '30px',
                 borderRadius: '50%',
+                overflow: 'hidden',
                 backgroundColor: userRole === 'SUPERADMIN' || userRole === 'ADMINISTRADOR' ? 'var(--accent-purple)' : 'var(--accent-cyan)',
                 color: userRole === 'SUPERADMIN' || userRole === 'ADMINISTRADOR' ? '#FFF' : '#030712',
                 fontWeight: 800,
@@ -968,17 +992,21 @@ export default function App() {
                 alignItems: 'center',
                 justifyContent: 'center'
               }}>
-                {currentUser.avatar || 'AR'}
+                {currentUser.avatarUrl ? (
+                  <img src={currentUser.avatarUrl} alt={currentUser.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                ) : (
+                  currentUser.avatar || 'AR'
+                )}
               </div>
               <div className="ar-desktop-sidebar" style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
                 <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text-main)', lineHeight: 1.2 }}>
                   {currentUser.name}
                 </span>
                 <span style={{ fontSize: '10px', fontWeight: 800, color: 'var(--accent-cyan)', letterSpacing: '0.4px' }}>
-                  {userRole}
+                  {userRole} {currentUser.signatureDataUrl ? '· Firma ✓' : ''}
                 </span>
               </div>
-            </div>
+            </button>
 
             <button
               onClick={handleLogout}
@@ -1254,6 +1282,10 @@ export default function App() {
                   showToast('Configuración institucional y preferencias guardadas.', 'success');
                 }}
                 currentUser={currentUser}
+                onUserUpdated={(updUser) => {
+                  setCurrentUser(updUser);
+                  try { localStorage.setItem('ar_control_user', JSON.stringify(updUser)); } catch { /* ignore */ }
+                }}
                 initialTab={currentView === 'users_permissions' ? 'permissions' : 'company'}
                 onOpenDeveloperReport={() => setShowDevReportModal(true)}
                 onToast={showToast}
@@ -1349,6 +1381,30 @@ export default function App() {
         conflicts={syncConflicts}
         user={effectiveUser}
         onResolved={(nextList) => setSyncConflicts(nextList)}
+        onToast={showToast}
+      />
+
+      {showSetupWizard && (
+        <InitialSetupModal
+          isOpen={showSetupWizard}
+          superUser={currentUser}
+          companySettings={companySettings}
+          onComplete={({ companySettings: updatedCompany, adminUser }) => {
+            setCompanySettings(updatedCompany);
+            setShowSetupWizard(false);
+            showToast(`✅ Configuración Inicial completada: Inmobiliaria "${updatedCompany.name}" y Administrador "${adminUser?.name || 'Principal'}" registrados.`, 'success');
+          }}
+        />
+      )}
+
+      <ProfileSignatureModal
+        isOpen={showProfileModal}
+        onClose={() => setShowProfileModal(false)}
+        user={currentUser}
+        onUserUpdated={(updUser) => {
+          setCurrentUser(updUser);
+          try { localStorage.setItem('ar_control_user', JSON.stringify(updUser)); } catch { /* ignore */ }
+        }}
         onToast={showToast}
       />
     </div>

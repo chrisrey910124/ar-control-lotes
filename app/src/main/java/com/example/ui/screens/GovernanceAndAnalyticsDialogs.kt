@@ -3,19 +3,25 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -23,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -30,9 +37,12 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -57,19 +67,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.example.data.model.Project
 import com.example.domain.docs.DocumentGenerator
 import com.example.domain.security.ErpRole
@@ -78,6 +95,7 @@ import com.example.domain.security.GerenteScope
 import com.example.domain.security.RbacManager
 import com.example.ui.components.ArActionButton
 import com.example.ui.components.ArOutlinedActionButton
+import com.example.ui.components.SignatureCanvasDialog
 import com.example.ui.components.VoiceMicIconButton
 import com.example.ui.theme.ArAccentGold
 import com.example.ui.theme.ArNavyDark
@@ -89,6 +107,9 @@ import com.example.ui.viewmodel.AiApiConfigState
 import com.example.ui.viewmodel.AuditLogEntry
 import com.example.ui.viewmodel.CompanyProfileState
 import com.example.ui.viewmodel.PasswordResetRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.roundToInt
 
 @Composable
@@ -160,7 +181,7 @@ fun PermissionsOnboardingDialog(
                 },
                 modifier = Modifier.minimumInteractiveComponentSize()
             ) {
-                Text("Omitir por ahora")
+                Text("Continuar al Login")
             }
         }
     )
@@ -212,7 +233,10 @@ fun GovernanceAndSettingsDialog(
     deviceName: String,
     terminalId: String,
     onDismiss: () -> Unit,
-    onRegisterUser: (String, String, ErpRole, String) -> Result<ErpUserAccount>,
+    onRegisterUser: (fullName: String, email: String, role: ErpRole, password: String, avatarUri: String, signatureDataUrl: String) -> Result<ErpUserAccount>,
+    onUpdateUserProfileAndSignature: (userId: String, fullName: String?, avatarUri: String?, signatureDataUrl: String?) -> Result<ErpUserAccount> = { _, _, _, _ ->
+        Result.failure(UnsupportedOperationException())
+    },
     onToggleGerenteTemplateScope: (GerenteScope) -> Unit,
     onToggleUserGerenteScope: (String, GerenteScope) -> Unit,
     onCreateProjectClick: () -> Unit,
@@ -233,12 +257,45 @@ fun GovernanceAndSettingsDialog(
     var newUserName by rememberSaveable { mutableStateOf("") }
     var newUserEmail by rememberSaveable { mutableStateOf("") }
     var newUserPassword by rememberSaveable { mutableStateOf("") }
+    var newUserAvatarUri by rememberSaveable { mutableStateOf("") }
+    var newUserSignatureDataUrl by rememberSaveable { mutableStateOf("") }
+    var showNewUserSigDialog by rememberSaveable { mutableStateOf(false) }
+    var userToEditForSigId by rememberSaveable { mutableStateOf<String?>(null) }
     var newUserRoleCode by rememberSaveable {
         mutableStateOf(
             if (authenticatedUser.role == ErpRole.SUPERADMIN) ErpRole.ADMINISTRADOR.code else ErpRole.ASESOR.code
         )
     }
     var statusNotice by rememberSaveable { mutableStateOf<String?>(null) }
+
+    var pendingAvatarCameraUri by remember { mutableStateOf<Uri?>(null) }
+    val newUserAvatarCameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pendingAvatarCameraUri
+        if (ok && uri != null) {
+            newUserAvatarUri = uri.toString()
+            statusNotice = "Fotografía capturada para el nuevo colaborador."
+        }
+    }
+    val newUserAvatarPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            val hasCamera = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+            if (!hasCamera) {
+                statusNotice = "Este dispositivo no cuenta con cámara disponible. Selecciona una imagen desde galería."
+            } else {
+                val file = File(context.cacheDir, "staff_avatar_${System.currentTimeMillis()}.jpg")
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                pendingAvatarCameraUri = uri
+                newUserAvatarCameraLauncher.launch(uri)
+            }
+        } else {
+            statusNotice = "Permiso de cámara denegado."
+        }
+    }
+    val newUserAvatarPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            newUserAvatarUri = uri.toString()
+        }
+    }
 
     var companyNameEdit by rememberSaveable { mutableStateOf(companyProfile.name) }
     var companyCityEdit by rememberSaveable { mutableStateOf(companyProfile.city) }
@@ -393,15 +450,61 @@ fun GovernanceAndSettingsDialog(
                                         )
                                     }
                                 }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    ArOutlinedActionButton(
+                                        onClick = {
+                                            newUserAvatarPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(13.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(if (newUserAvatarUri.isNotBlank()) "Foto ✓" else "Foto", fontSize = 10.sp)
+                                    }
+                                    ArOutlinedActionButton(
+                                        onClick = {
+                                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                                if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                                                    statusNotice = "Cámara no disponible en este dispositivo."
+                                                } else {
+                                                    val file = File(context.cacheDir, "staff_avatar_${System.currentTimeMillis()}.jpg")
+                                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                                    pendingAvatarCameraUri = uri
+                                                    newUserAvatarCameraLauncher.launch(uri)
+                                                }
+                                            } else {
+                                                newUserAvatarPermLauncher.launch(Manifest.permission.CAMERA)
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(13.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text("Cámara", fontSize = 10.sp)
+                                    }
+                                    ArOutlinedActionButton(
+                                        onClick = { showNewUserSigDialog = true },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(13.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(if (newUserSignatureDataUrl.isNotBlank()) "Firma ✓" else "Firma", fontSize = 10.sp)
+                                    }
+                                }
                                 ArActionButton(
                                     onClick = {
                                         val role = ErpRole.fromCode(newUserRoleCode)
-                                        val res = onRegisterUser(newUserName, newUserEmail, role, newUserPassword)
+                                        val res = onRegisterUser(newUserName, newUserEmail, role, newUserPassword, newUserAvatarUri, newUserSignatureDataUrl)
                                         res.onSuccess {
                                             statusNotice = "Usuario ${it.fullName} (${it.role.code}) registrado."
                                             newUserName = ""
                                             newUserEmail = ""
                                             newUserPassword = ""
+                                            newUserAvatarUri = ""
+                                            newUserSignatureDataUrl = ""
                                         }.onFailure {
                                             statusNotice = it.message ?: "No autorizado."
                                         }
@@ -466,12 +569,30 @@ fun GovernanceAndSettingsDialog(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        UserAvatarThumbnail(avatarUri = u.avatarUri, fullName = u.fullName, sizeDp = 34)
+                                        Spacer(modifier = Modifier.width(8.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(u.fullName, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                             Text(u.email, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                text = if (u.signatureDataUrl.isNotBlank()) "Firma habitual registrada ✓" else "Sin firma registrada",
+                                                fontSize = 9.5.sp,
+                                                color = if (u.signatureDataUrl.isNotBlank()) LotAvailable else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
-                                        Surface(shape = RoundedCornerShape(6.dp), color = ArPrimaryBlue.copy(alpha = 0.16f)) {
-                                            Text(u.role.code, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = ArPrimaryBlue, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
+                                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Surface(shape = RoundedCornerShape(6.dp), color = ArPrimaryBlue.copy(alpha = 0.16f)) {
+                                                Text(u.role.code, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = ArPrimaryBlue, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
+                                            }
+                                            if (RbacManager.canPreviewRoles(authenticatedUser.role)) {
+                                                TextButton(
+                                                    onClick = { userToEditForSigId = u.id },
+                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                    modifier = Modifier.minimumInteractiveComponentSize()
+                                                ) {
+                                                    Text("Firma / Foto", fontSize = 9.5.sp)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -600,7 +721,14 @@ fun GovernanceAndSettingsDialog(
                                 OutlinedTextField(value = companyPhoneEdit, onValueChange = { companyPhoneEdit = it }, label = { Text("Teléfono") }, modifier = Modifier.weight(1f), singleLine = true)
                                 OutlinedTextField(value = companyEmailEdit, onValueChange = { companyEmailEdit = it }, label = { Text("Correo") }, modifier = Modifier.weight(1f), singleLine = true)
                             }
-                            OutlinedTextField(value = companyAddrEdit, onValueChange = { companyAddrEdit = it }, label = { Text("Domicilio fiscal") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            OutlinedTextField(
+                                value = companyAddrEdit,
+                                onValueChange = { companyAddrEdit = it },
+                                label = { Text("Domicilio fiscal") },
+                                placeholder = { Text("Salida a Acaponeta, Boulevard Tecuala, Nayarit") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true
+                            )
                             ArActionButton(
                                 onClick = {
                                     onUpdateCompanyProfile(
@@ -662,6 +790,35 @@ fun GovernanceAndSettingsDialog(
             ArActionButton(onClick = onDismiss) { Text("Listo") }
         }
     )
+
+    if (showNewUserSigDialog) {
+        SignatureCanvasDialog(
+            clientName = newUserName.ifBlank { "Nuevo Colaborador" },
+            advisorName = newUserName.ifBlank { "Nuevo Colaborador" },
+            initialAdvisorSigBase64 = newUserSignatureDataUrl.takeIf { it.isNotBlank() },
+            singleProfileMode = true,
+            onDismiss = { showNewUserSigDialog = false },
+            onSaveSignatures = { _, advisorSig ->
+                newUserSignatureDataUrl = advisorSig.orEmpty()
+                showNewUserSigDialog = false
+                statusNotice = if (newUserSignatureDataUrl.isNotBlank()) "Firma habitual lista para registrar." else "Firma removida."
+            }
+        )
+    }
+
+    val userToEdit = registeredUsers.firstOrNull { it.id == userToEditForSigId }
+    if (userToEdit != null) {
+        ProfileAndSignatureDialog(
+            user = userToEdit,
+            onDismiss = { userToEditForSigId = null },
+            onSave = { fullName, avatarUri, sigDataUrl ->
+                onUpdateUserProfileAndSignature(userToEdit.id, fullName, avatarUri, sigDataUrl)
+                    .onSuccess { statusNotice = "Perfil y firma de ${it.fullName} actualizados." }
+                    .onFailure { statusNotice = it.message }
+                userToEditForSigId = null
+            }
+        )
+    }
 }
 
 @Composable
@@ -899,6 +1056,445 @@ fun DeveloperReportDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.minimumInteractiveComponentSize()) { Text("Cancelar") }
+        }
+    )
+}
+
+@Composable
+fun UserAvatarThumbnail(
+    avatarUri: String,
+    fullName: String,
+    sizeDp: Int = 34
+) {
+    val context = LocalContext.current
+    val bmp by produceState<ImageBitmap?>(initialValue = null, avatarUri) {
+        value = if (avatarUri.isBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                try {
+                    val bytes = if (avatarUri.startsWith("data:image", ignoreCase = true) && avatarUri.contains(",")) {
+                        Base64.decode(avatarUri.substringAfter(","), Base64.DEFAULT)
+                    } else null
+                    if (bytes != null) {
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    } else {
+                        context.contentResolver.openInputStream(Uri.parse(avatarUri))?.use { stream ->
+                            BitmapFactory.decodeStream(stream)?.asImageBitmap()
+                        }
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+    }
+    val initials = fullName.trim().split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }.ifBlank { "AR" }
+
+    Surface(
+        shape = CircleShape,
+        color = ArPrimaryBlue.copy(alpha = 0.16f),
+        border = BorderStroke(1.dp, ArPrimaryBlue.copy(alpha = 0.5f)),
+        modifier = Modifier.size(sizeDp.dp)
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp!!,
+                contentDescription = "Foto de perfil de $fullName",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().clip(CircleShape)
+            )
+        } else {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Text(initials, fontWeight = FontWeight.Bold, fontSize = (sizeDp / 3).sp, color = ArPrimaryBlue)
+            }
+        }
+    }
+}
+
+@Composable
+fun ProfileAndSignatureDialog(
+    user: ErpUserAccount,
+    onDismiss: () -> Unit,
+    onSave: (fullName: String, avatarUri: String, signatureDataUrl: String) -> Unit
+) {
+    val context = LocalContext.current
+    var fullName by rememberSaveable(user.id) { mutableStateOf(user.fullName) }
+    var avatarUri by rememberSaveable(user.id) { mutableStateOf(user.avatarUri) }
+    var signatureDataUrl by rememberSaveable(user.id) { mutableStateOf(user.signatureDataUrl) }
+    var showSigPad by rememberSaveable { mutableStateOf(false) }
+    var notice by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCamUri by remember { mutableStateOf<Uri?>(null) }
+
+    val sigPreviewBitmap by produceState<ImageBitmap?>(initialValue = null, signatureDataUrl) {
+        value = if (signatureDataUrl.isBlank() || !signatureDataUrl.contains(",")) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                try {
+                    val bytes = Base64.decode(signatureDataUrl.substringAfter(","), Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+    }
+
+    val camLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pendingCamUri
+        if (ok && uri != null) {
+            avatarUri = uri.toString()
+            notice = "Fotografía actualizada desde cámara."
+        }
+    }
+    val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                notice = "Cámara no disponible en este dispositivo. Usa el selector de fotos."
+            } else {
+                val file = File(context.cacheDir, "user_avatar_${System.currentTimeMillis()}.jpg")
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                pendingCamUri = uri
+                camLauncher.launch(uri)
+            }
+        } else {
+            notice = "Permiso de cámara denegado."
+        }
+    }
+    val pickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            avatarUri = uri.toString()
+            notice = "Fotografía de perfil seleccionada."
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Person, contentDescription = null, tint = ArPrimaryBlue) },
+        title = { Text("Mi Perfil y Firma Autógrafa", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    UserAvatarThumbnail(avatarUri = avatarUri, fullName = fullName, sizeDp = 52)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(user.email, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("Rol: ${user.role.displayName}", fontSize = 10.sp, color = ArPrimaryBlue)
+                    }
+                }
+                OutlinedTextField(
+                    value = fullName,
+                    onValueChange = { fullName = it },
+                    label = { Text("Nombre completo") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    ArOutlinedActionButton(
+                        onClick = { pickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Foto Galería", fontSize = 11.sp)
+                    }
+                    ArOutlinedActionButton(
+                        onClick = {
+                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                                    notice = "Cámara no disponible en este dispositivo."
+                                } else {
+                                    val file = File(context.cacheDir, "user_avatar_${System.currentTimeMillis()}.jpg")
+                                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                    pendingCamUri = uri
+                                    camLauncher.launch(uri)
+                                }
+                            } else {
+                                camPermLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Tomar Foto", fontSize = 11.sp)
+                    }
+                }
+
+                HorizontalDivider()
+                Text("Firma Habitual para Contratos y Recibos", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, ArPrimaryBlue.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth().height(90.dp).clickable { showSigPad = true }
+                ) {
+                    if (sigPreviewBitmap != null) {
+                        Image(
+                            bitmap = sigPreviewBitmap!!,
+                            contentDescription = "Vista previa firma habitual",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize().padding(6.dp)
+                        )
+                    } else {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Text("Sin firma registrada — Toca para dibujar", fontSize = 11.sp, color = Color(0xFF64748B))
+                        }
+                    }
+                }
+                ArOutlinedActionButton(
+                    onClick = { showSigPad = true },
+                    modifier = Modifier.fillMaxWidth().testTag("btn_draw_own_signature")
+                ) {
+                    Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(if (signatureDataUrl.isNotBlank()) "Actualizar Firma en Pantalla" else "Dibujar Firma Habitual", fontSize = 11.sp)
+                }
+
+                if (!notice.isNullOrBlank()) {
+                    Text(notice!!, fontSize = 10.sp, color = ArPrimaryBlue)
+                }
+            }
+        },
+        confirmButton = {
+            ArActionButton(
+                onClick = { onSave(fullName, avatarUri, signatureDataUrl) },
+                modifier = Modifier.testTag("btn_save_own_profile_signature")
+            ) {
+                Text("Guardar Cambios")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.minimumInteractiveComponentSize()) { Text("Cancelar") }
+        }
+    )
+
+    if (showSigPad) {
+        SignatureCanvasDialog(
+            clientName = fullName,
+            advisorName = fullName,
+            initialAdvisorSigBase64 = signatureDataUrl.takeIf { it.isNotBlank() },
+            singleProfileMode = true,
+            onDismiss = { showSigPad = false },
+            onSaveSignatures = { _, advisorSig ->
+                signatureDataUrl = advisorSig.orEmpty()
+                showSigPad = false
+            }
+        )
+    }
+}
+
+@Composable
+fun PostLoginSetupDialog(
+    currentProfile: CompanyProfileState,
+    onComplete: (
+        agencyName: String,
+        city: String,
+        rfc: String,
+        phone: String,
+        agencyEmail: String,
+        fiscalAddress: String,
+        slogan: String,
+        logoUri: String?,
+        adminName: String,
+        adminEmail: String,
+        adminAddress: String,
+        adminPassword: String,
+        adminAvatarUri: String?
+    ) -> Result<ErpUserAccount>
+) {
+    val context = LocalContext.current
+    var step by rememberSaveable { mutableIntStateOf(1) }
+
+    var agencyName by rememberSaveable { mutableStateOf("") }
+    var slogan by rememberSaveable { mutableStateOf(currentProfile.slogan) }
+    var city by rememberSaveable { mutableStateOf(currentProfile.city.ifBlank { "Tecuala, Nayarit" }) }
+    var rfc by rememberSaveable { mutableStateOf("") }
+    var phone by rememberSaveable { mutableStateOf("") }
+    var agencyEmail by rememberSaveable { mutableStateOf("") }
+    var fiscalAddress by rememberSaveable { mutableStateOf("") }
+    var logoUri by rememberSaveable { mutableStateOf<String?>(null) }
+
+    var adminName by rememberSaveable { mutableStateOf("") }
+    var adminEmail by rememberSaveable { mutableStateOf("") }
+    var adminAddress by rememberSaveable { mutableStateOf("") }
+    var adminPassword by rememberSaveable { mutableStateOf("") }
+    var adminAvatarUri by rememberSaveable { mutableStateOf<String?>(null) }
+
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCamUri by remember { mutableStateOf<Uri?>(null) }
+    var camTarget by rememberSaveable { mutableStateOf("LOGO") }
+
+    val camLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = pendingCamUri
+        if (ok && uri != null) {
+            if (camTarget == "LOGO") logoUri = uri.toString() else adminAvatarUri = uri.toString()
+        }
+    }
+    val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                error = "Cámara no disponible en este dispositivo. Usa el selector de archivo."
+            } else {
+                val file = File(context.cacheDir, "setup_${camTarget.lowercase()}_${System.currentTimeMillis()}.jpg")
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                pendingCamUri = uri
+                camLauncher.launch(uri)
+            }
+        } else {
+            error = "Permiso de cámara denegado."
+        }
+    }
+    val logoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) logoUri = uri.toString()
+    }
+    val adminAvatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) adminAvatarUri = uri.toString()
+    }
+
+    AlertDialog(
+        onDismissRequest = { /* Configuración única obligatoria tras login SuperAdmin */ },
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Configuración Única de Inmobiliaria (Paso $step/2)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(
+                    text = if (step == 1) "Paso 1: Identidad oficial y logotipo de la inmobiliaria"
+                    else "Paso 2: Cuenta del Administrador Principal (SuperAdmin permanece fijo)",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (step == 1) {
+                    OutlinedTextField(value = agencyName, onValueChange = { agencyName = it; error = null }, label = { Text("Nombre oficial de la inmobiliaria *") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(value = slogan, onValueChange = { slogan = it }, label = { Text("Eslogan institucional") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("Ciudad / Plaza") }, modifier = Modifier.weight(1f), singleLine = true)
+                        OutlinedTextField(value = rfc, onValueChange = { rfc = it }, label = { Text("RFC (opcional)") }, modifier = Modifier.weight(1f), singleLine = true)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Teléfono") }, modifier = Modifier.weight(1f), singleLine = true)
+                        OutlinedTextField(value = agencyEmail, onValueChange = { agencyEmail = it }, label = { Text("Correo empresa") }, modifier = Modifier.weight(1f), singleLine = true)
+                    }
+                    OutlinedTextField(
+                        value = fiscalAddress,
+                        onValueChange = { fiscalAddress = it },
+                        label = { Text("Domicilio comercial / fiscal") },
+                        placeholder = { Text("Salida a Acaponeta, Boulevard Tecuala, Nayarit") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        ArOutlinedActionButton(
+                            onClick = { logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (!logoUri.isNullOrBlank()) "Logo ✓" else "Subir Logo", fontSize = 11.sp) }
+                        ArOutlinedActionButton(
+                            onClick = {
+                                camTarget = "LOGO"
+                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                    if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                                        error = "Cámara no disponible en este dispositivo."
+                                    } else {
+                                        val file = File(context.cacheDir, "setup_logo_${System.currentTimeMillis()}.jpg")
+                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                        pendingCamUri = uri
+                                        camLauncher.launch(uri)
+                                    }
+                                } else {
+                                    camPermLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Cámara Logo", fontSize = 11.sp) }
+                    }
+                } else {
+                    OutlinedTextField(value = adminName, onValueChange = { adminName = it; error = null }, label = { Text("Nombre completo Administrador *") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(value = adminEmail, onValueChange = { adminEmail = it; error = null }, label = { Text("Correo Administrador *") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    OutlinedTextField(
+                        value = adminAddress,
+                        onValueChange = { adminAddress = it },
+                        label = { Text("Domicilio del Administrador") },
+                        placeholder = { Text("Salida a Acaponeta, Boulevard Tecuala, Nayarit") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = adminPassword,
+                        onValueChange = { adminPassword = it; error = null },
+                        label = { Text("Contraseña (mín. 6 caracteres) *") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        ArOutlinedActionButton(
+                            onClick = { adminAvatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(if (!adminAvatarUri.isNullOrBlank()) "Foto Admin ✓" else "Subir Foto", fontSize = 11.sp) }
+                        ArOutlinedActionButton(
+                            onClick = {
+                                camTarget = "ADMIN"
+                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                    if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                                        error = "Cámara no disponible en este dispositivo."
+                                    } else {
+                                        val file = File(context.cacheDir, "setup_admin_${System.currentTimeMillis()}.jpg")
+                                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                        pendingCamUri = uri
+                                        camLauncher.launch(uri)
+                                    }
+                                } else {
+                                    camPermLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Cámara Foto", fontSize = 11.sp) }
+                    }
+                }
+                if (error != null) {
+                    Text(error!!, color = LotSold, fontSize = 11.sp)
+                }
+            }
+        },
+        confirmButton = {
+            if (step == 1) {
+                ArActionButton(
+                    onClick = {
+                        if (agencyName.trim().isBlank()) {
+                            error = "Ingresa el nombre oficial de la inmobiliaria."
+                        } else {
+                            error = null
+                            step = 2
+                        }
+                    }
+                ) { Text("Siguiente: Administrador") }
+            } else {
+                ArActionButton(
+                    onClick = {
+                        val res = onComplete(
+                            agencyName, city, rfc, phone, agencyEmail, fiscalAddress, slogan, logoUri,
+                            adminName, adminEmail, adminAddress, adminPassword, adminAvatarUri
+                        )
+                        res.onFailure { err -> error = err.message }
+                    }
+                ) { Text("Guardar y Continuar") }
+            }
+        },
+        dismissButton = {
+            if (step == 2) {
+                TextButton(onClick = { step = 1; error = null }, modifier = Modifier.minimumInteractiveComponentSize()) {
+                    Text("Anterior")
+                }
+            }
         }
     )
 }

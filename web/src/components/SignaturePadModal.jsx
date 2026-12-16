@@ -62,6 +62,7 @@ export function SignaturePadModal({
   docType = 'DOCUMENTO',
   folio = 'DOC-001',
   defaultSignerName = '',
+  mode = 'document',
   user,
   onToast
 }) {
@@ -106,7 +107,13 @@ export function SignaturePadModal({
   }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) return undefined;
+    const prevOverflow = typeof document !== 'undefined' ? document.body.style.overflow : '';
+    const prevTouch = typeof document !== 'undefined' ? document.body.style.touchAction : '';
+    if (typeof document !== 'undefined') {
+      document.body.style.overflow = 'hidden';
+      document.body.style.touchAction = 'none';
+    }
     redrawCanvas(strokes);
     const handleResize = () => redrawCanvas(strokes);
     window.addEventListener('resize', handleResize);
@@ -117,6 +124,10 @@ export function SignaturePadModal({
       ro.observe(containerRef.current);
     }
     return () => {
+      if (typeof document !== 'undefined') {
+        document.body.style.overflow = prevOverflow;
+        document.body.style.touchAction = prevTouch;
+      }
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('orientationchange', handleResize);
       ro?.disconnect();
@@ -142,6 +153,7 @@ export function SignaturePadModal({
   };
 
   const handlePointerDown = (e) => {
+    if (e.isPrimary === false) return;
     e.preventDefault();
     if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) return;
     activePointerIdRef.current = e.pointerId;
@@ -200,6 +212,21 @@ export function SignaturePadModal({
       jpgCanvas.height = exportH;
       drawFountainPenStrokes(jpgCanvas.getContext('2d'), exportW, exportH, strokes, '#0F172A', '#FFFFFF');
       const pdfImageDataUrl = jpgCanvas.toDataURL('image/jpeg', 0.92);
+
+      if (mode === 'profile') {
+        const profilePayload = {
+          signerName: signerName.trim(),
+          pointerType: detectedInput,
+          dataUrl,
+          pdfImageDataUrl,
+          strokesCount: strokes.length,
+          stampedAt: new Date().toISOString()
+        };
+        onToast && onToast('✅ Firma autógrafa habitual guardada en el perfil.', 'success');
+        onConfirm && onConfirm(profilePayload);
+        onClose && onClose();
+        return;
+      }
 
       const stamp = await ErpService.saveDigitalSignatureStamp({
         docType,

@@ -130,13 +130,23 @@ data class PasswordResetRequest(
 
 data class CompanyProfileState(
     val name: String = "AR CONTROL INTELIGENTE",
-    val city: String = "Monterrey, Nuevo León",
+    val city: String = "Tecuala, Nayarit",
     val rfc: String = "",
     val phone: String = "",
     val email: String = "",
     val fiscalAddress: String = "",
     val slogan: String = "Control Comercial e Inventario Inmobiliario",
     val setupCompleted: Boolean = false
+)
+
+data class SignedContractSeal(
+    val folio: String,
+    val clientName: String,
+    val advisorName: String,
+    val verificationCode: String,
+    val sealedAtIso: String,
+    val clientSigDataUrl: String,
+    val advisorSigDataUrl: String = ""
 )
 
 class MainViewModel(
@@ -170,6 +180,7 @@ class MainViewModel(
         const val KEY_USERS_JSON = "registered_users_json"
         const val KEY_PASSWORD_HASHES_JSON = "user_password_hashes_json"
         const val KEY_PASSWORD_RESETS_JSON = "password_resets_json"
+        const val KEY_CONTRACT_LOCKS_JSON = "signed_contract_locks_json"
     }
 
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -276,6 +287,12 @@ class MainViewModel(
 
     private val _registeredUsers = MutableStateFlow<List<ErpUserAccount>>(loadRegisteredUsers())
     val registeredUsers: StateFlow<List<ErpUserAccount>> = _registeredUsers.asStateFlow()
+
+    private val _requiresPostLoginSetup = MutableStateFlow(false)
+    val requiresPostLoginSetup: StateFlow<Boolean> = _requiresPostLoginSetup.asStateFlow()
+
+    private val _lockedContracts = MutableStateFlow<Map<String, SignedContractSeal>>(loadLockedContracts())
+    val lockedContracts: StateFlow<Map<String, SignedContractSeal>> = _lockedContracts.asStateFlow()
 
     private val _passwordResetRequests = MutableStateFlow<List<PasswordResetRequest>>(loadPasswordResetRequests())
     val passwordResetRequests: StateFlow<List<PasswordResetRequest>> = _passwordResetRequests.asStateFlow()
@@ -428,7 +445,7 @@ class MainViewModel(
             val obj = JSONObject(raw)
             CompanyProfileState(
                 name = obj.optString("name", "AR CONTROL INTELIGENTE").ifBlank { "AR CONTROL INTELIGENTE" },
-                city = obj.optString("city", "Monterrey, Nuevo León").ifBlank { "Monterrey, Nuevo León" },
+                city = obj.optString("city", "Tecuala, Nayarit").ifBlank { "Tecuala, Nayarit" },
                 rfc = obj.optString("rfc", ""),
                 phone = obj.optString("phone", ""),
                 email = obj.optString("email", ""),
@@ -492,7 +509,10 @@ class MainViewModel(
                         fullName = obj.optString("fullName", "Usuario"),
                         email = normalizedEmail,
                         role = ErpRole.fromCode(obj.optString("role", "ASESOR")),
-                        registeredBy = obj.optString("registeredBy", "SISTEMA")
+                        registeredBy = obj.optString("registeredBy", "SISTEMA"),
+                        avatarUri = obj.optString("avatarUri", ""),
+                        signatureDataUrl = obj.optString("signatureDataUrl", ""),
+                        address = obj.optString("address", "")
                     )
                 )
             }
@@ -522,9 +542,54 @@ class MainViewModel(
                 put("email", u.email)
                 put("role", u.role.code)
                 put("registeredBy", u.registeredBy)
+                put("avatarUri", u.avatarUri)
+                put("signatureDataUrl", u.signatureDataUrl)
+                put("address", u.address)
             })
         }
         prefs.edit().putString(KEY_USERS_JSON, arr.toString()).apply()
+    }
+
+    private fun loadLockedContracts(): Map<String, SignedContractSeal> {
+        val raw = prefs.getString(KEY_CONTRACT_LOCKS_JSON, null) ?: return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            val result = mutableMapOf<String, SignedContractSeal>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val item = obj.optJSONObject(key) ?: continue
+                result[key] = SignedContractSeal(
+                    folio = item.optString("folio", key),
+                    clientName = item.optString("clientName", ""),
+                    advisorName = item.optString("advisorName", ""),
+                    verificationCode = item.optString("verificationCode", ""),
+                    sealedAtIso = item.optString("sealedAtIso", ""),
+                    clientSigDataUrl = item.optString("clientSigDataUrl", ""),
+                    advisorSigDataUrl = item.optString("advisorSigDataUrl", "")
+                )
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun persistLockedContracts(map: Map<String, SignedContractSeal>) {
+        _lockedContracts.value = map
+        val obj = JSONObject()
+        map.forEach { (k, v) ->
+            obj.put(k, JSONObject().apply {
+                put("folio", v.folio)
+                put("clientName", v.clientName)
+                put("advisorName", v.advisorName)
+                put("verificationCode", v.verificationCode)
+                put("sealedAtIso", v.sealedAtIso)
+                put("clientSigDataUrl", v.clientSigDataUrl)
+                put("advisorSigDataUrl", v.advisorSigDataUrl)
+            })
+        }
+        prefs.edit().putString(KEY_CONTRACT_LOCKS_JSON, obj.toString()).apply()
     }
 
     private fun saveUserPasswordHash(email: String, password: String) {
@@ -676,6 +741,13 @@ class MainViewModel(
             _isAuthenticated.value = true
             savedStateHandle[KEY_ROLE] = resolvedUser.role.code
             savedStateHandle.remove<String>(KEY_PREVIEW_ROLE)
+
+            if (resolvedUser.role == ErpRole.SUPERADMIN) {
+                evaluatePostLoginCloudSetup(resolvedUser)
+            } else {
+                _requiresPostLoginSetup.value = false
+            }
+
             recalculateFinancing()
             runAutomatedCollectionSweep(notifyDevice = true)
             recordAudit(
@@ -687,14 +759,97 @@ class MainViewModel(
         }
     }
 
+    private fun hasConfiguredAgencyAndAdminLocally(): Boolean {
+        val profile = _companyProfile.value
+        val hasCompany = profile.setupCompleted &&
+            profile.name.isNotBlank() &&
+            !profile.name.equals("AR CONTROL INTELIGENTE", ignoreCase = true)
+        val hasAdmin = _registeredUsers.value.any {
+            it.role == ErpRole.ADMINISTRADOR && !it.email.equals("soporte@arcontrolinteligente.com", ignoreCase = true)
+        }
+        return hasCompany && hasAdmin
+    }
+
+    private fun evaluatePostLoginCloudSetup(user: ErpUserAccount) {
+        if (user.role != ErpRole.SUPERADMIN) {
+            _requiresPostLoginSetup.value = false
+            return
+        }
+        if (hasConfiguredAgencyAndAdminLocally()) {
+            _requiresPostLoginSetup.value = false
+            return
+        }
+        // Consultar nube Supabase para no repetir el asistente entre dispositivos si ya fue configurado
+        viewModelScope.launch {
+            val cloudConfigured = withContext(Dispatchers.IO) {
+                try {
+                    val baseUrl = ApiClient.SUPABASE_REST_URL.trimEnd('/')
+                    val client = OkHttpClient.Builder()
+                        .connectTimeout(4, TimeUnit.SECONDS)
+                        .readTimeout(4, TimeUnit.SECONDS)
+                        .build()
+                    val req = Request.Builder()
+                        .url("$baseUrl/system_settings?key=eq.company_profile&select=value")
+                        .addHeader("apikey", ApiClient.SUPABASE_ANON_KEY)
+                        .addHeader("Authorization", "Bearer ${ApiClient.SUPABASE_ANON_KEY}")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@withContext false
+                        val arr = JSONArray(resp.body?.string().orEmpty())
+                        if (arr.length() == 0) return@withContext false
+                        val valueObj = arr.getJSONObject(0).optJSONObject("value") ?: return@withContext false
+                        val cName = valueObj.optString("name", "")
+                        val cSetup = valueObj.optBoolean("setupCompleted", false)
+                        if (cSetup && cName.isNotBlank() && !cName.equals("AR CONTROL INTELIGENTE", ignoreCase = true)) {
+                            saveCompanyProfile(
+                                CompanyProfileState(
+                                    name = cName,
+                                    city = valueObj.optString("city", "Tecuala, Nayarit").ifBlank { "Tecuala, Nayarit" },
+                                    rfc = valueObj.optString("rfc", ""),
+                                    phone = valueObj.optString("phone", ""),
+                                    email = valueObj.optString("email", ""),
+                                    fiscalAddress = valueObj.optString("fiscalAddress", ""),
+                                    slogan = valueObj.optString("slogan", "Control Comercial e Inventario Inmobiliario"),
+                                    setupCompleted = true
+                                )
+                            )
+                            val cloudAdminEmail = valueObj.optString("adminEmail", "").trim().lowercase(Locale.US)
+                            if (cloudAdminEmail.contains("@") &&
+                                _registeredUsers.value.none { it.email.equals(cloudAdminEmail, ignoreCase = true) }
+                            ) {
+                                persistRegisteredUsers(
+                                    _registeredUsers.value + ErpUserAccount(
+                                        id = "usr-admin-principal",
+                                        fullName = cloudAdminEmail.substringBefore("@").replaceFirstChar { it.uppercaseChar() },
+                                        email = cloudAdminEmail,
+                                        role = ErpRole.ADMINISTRADOR,
+                                        registeredBy = "SUPABASE"
+                                    )
+                                )
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            _requiresPostLoginSetup.value = !(cloudConfigured || hasConfiguredAgencyAndAdminLocally())
+        }
+    }
+
     fun logout() {
         recordAudit("CIERRE_SESION", "SISTEMA", "Cierre de sesión manual en ${resolveDeviceName()}")
         _isAuthenticated.value = false
+        _requiresPostLoginSetup.value = false
         _previewRole.value = null
         _selectedTab.value = MainTab.DASHBOARD
     }
 
-    fun completeFirstRunSetup(
+    fun completePostLoginSetup(
         agencyName: String,
         city: String,
         rfc: String,
@@ -702,46 +857,165 @@ class MainViewModel(
         agencyEmail: String,
         fiscalAddress: String,
         slogan: String,
-        superName: String,
-        superEmail: String,
-        superPassword: String
+        logoUri: String?,
+        adminName: String,
+        adminEmail: String,
+        adminAddress: String,
+        adminPassword: String,
+        adminAvatarUri: String?
     ): Result<ErpUserAccount> {
+        if (_authenticatedUser.value.role != ErpRole.SUPERADMIN) {
+            return Result.failure(SecurityException("Solo el Super Usuario puede completar la configuración inicial."))
+        }
         val cleanAgency = agencyName.trim()
-        val cleanSuperName = superName.trim()
-        val cleanSuperEmail = superEmail.trim().lowercase(Locale.US)
+        val cleanAdminName = adminName.trim()
+        val cleanAdminEmail = adminEmail.trim().lowercase(Locale.US)
         if (cleanAgency.isBlank()) {
             return Result.failure(IllegalArgumentException("Ingresa el nombre oficial de la inmobiliaria."))
         }
-        if (cleanSuperName.isBlank() || !cleanSuperEmail.contains("@") || superPassword.length < 6) {
-            return Result.failure(IllegalArgumentException("Completa nombre, correo válido y contraseña (mín. 6 caracteres) para el Super Usuario."))
+        if (cleanAdminName.isBlank() || !cleanAdminEmail.contains("@") || adminPassword.length < 6) {
+            return Result.failure(IllegalArgumentException("Completa nombre, correo válido y contraseña (mín. 6 caracteres) para el Administrador Principal."))
         }
 
-        saveCompanyProfile(
-            CompanyProfileState(
-                name = cleanAgency,
-                city = city.trim().ifBlank { "Monterrey, Nuevo León" },
-                rfc = rfc.trim(),
-                phone = phone.trim(),
-                email = agencyEmail.trim(),
-                fiscalAddress = fiscalAddress.trim(),
-                slogan = slogan.trim().ifBlank { "Control Comercial e Inventario Inmobiliario" },
-                setupCompleted = true
-            )
+        val profile = CompanyProfileState(
+            name = cleanAgency,
+            city = city.trim().ifBlank { "Tecuala, Nayarit" },
+            rfc = rfc.trim(),
+            phone = phone.trim(),
+            email = agencyEmail.trim(),
+            fiscalAddress = fiscalAddress.trim(),
+            slogan = slogan.trim().ifBlank { "Control Comercial e Inventario Inmobiliario" },
+            setupCompleted = true
         )
+        saveCompanyProfile(profile)
+        if (!logoUri.isNullOrBlank()) {
+            updateAmbientWatermark(enabled = _ambientWatermarkEnabled.value, opacity = _ambientWatermarkOpacity.value, uriString = logoUri)
+        }
 
-        val superAccount = ErpUserAccount(
-            id = "usr-superadmin-root",
-            fullName = cleanSuperName,
-            email = cleanSuperEmail,
-            role = ErpRole.SUPERADMIN,
-            registeredBy = "SETUP_INICIAL"
+        val adminAccount = ErpUserAccount(
+            id = "usr-admin-principal",
+            fullName = cleanAdminName,
+            email = cleanAdminEmail,
+            role = ErpRole.ADMINISTRADOR,
+            registeredBy = _authenticatedUser.value.email,
+            avatarUri = adminAvatarUri.orEmpty(),
+            address = adminAddress.trim()
         )
         val filtered = _registeredUsers.value.filterNot {
-            it.id == "usr-superadmin-root" || it.email.equals(cleanSuperEmail, ignoreCase = true)
+            it.id == "usr-admin-principal" || it.email.equals(cleanAdminEmail, ignoreCase = true)
         }
-        persistRegisteredUsers(listOf(superAccount) + filtered)
-        saveUserPasswordHash(cleanSuperEmail, superPassword)
-        return Result.success(superAccount)
+        persistRegisteredUsers(filtered + adminAccount)
+        saveUserPasswordHash(cleanAdminEmail, adminPassword)
+        _requiresPostLoginSetup.value = false
+
+        // Sincronizar configuración de empresa a Supabase en segundo plano
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val baseUrl = ApiClient.SUPABASE_REST_URL.trimEnd('/')
+                val payload = JSONObject().apply {
+                    put("key", "company_profile")
+                    put("value", JSONObject().apply {
+                        put("name", profile.name)
+                        put("city", profile.city)
+                        put("rfc", profile.rfc)
+                        put("phone", profile.phone)
+                        put("email", profile.email)
+                        put("fiscalAddress", profile.fiscalAddress)
+                        put("slogan", profile.slogan)
+                        put("adminEmail", cleanAdminEmail)
+                        put("setupCompleted", true)
+                    })
+                }.toString()
+                val client = OkHttpClient.Builder().connectTimeout(6, TimeUnit.SECONDS).build()
+                val req = Request.Builder()
+                    .url("$baseUrl/system_settings?on_conflict=key")
+                    .addHeader("apikey", ApiClient.SUPABASE_ANON_KEY)
+                    .addHeader("Authorization", "Bearer ${ApiClient.SUPABASE_ANON_KEY}")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("Prefer", "resolution=merge-duplicates")
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+                client.newCall(req).execute().close()
+            } catch (_: Exception) { }
+        }
+
+        return Result.success(adminAccount)
+    }
+
+    fun updateUserProfileAndSignature(
+        userId: String,
+        fullName: String? = null,
+        avatarUri: String? = null,
+        signatureDataUrl: String? = null
+    ): Result<ErpUserAccount> {
+        val currentUsers = _registeredUsers.value
+        var updatedUser: ErpUserAccount? = null
+        val nextList = currentUsers.map { u ->
+            if (u.id == userId) {
+                val next = u.copy(
+                    fullName = fullName?.trim()?.takeIf { it.isNotBlank() } ?: u.fullName,
+                    avatarUri = avatarUri ?: u.avatarUri,
+                    signatureDataUrl = signatureDataUrl ?: u.signatureDataUrl
+                )
+                updatedUser = next
+                next
+            } else {
+                u
+            }
+        }
+        val target = updatedUser ?: return Result.failure(IllegalArgumentException("Usuario no encontrado."))
+        persistRegisteredUsers(nextList)
+        if (_authenticatedUser.value.id == target.id || _authenticatedUser.value.email.equals(target.email, ignoreCase = true)) {
+            _authenticatedUser.value = target
+        }
+        recordAudit(
+            action = "ACTUALIZAR_PERFIL_FIRMA",
+            module = "GOBERNANZA",
+            details = "Perfil/firma actualizada para ${target.fullName}"
+        )
+        return Result.success(target)
+    }
+
+    fun isContractLocked(folio: String): Boolean {
+        val clean = folio.trim()
+        if (clean.isBlank() || clean.startsWith("CONV-", ignoreCase = true)) return false
+        return _lockedContracts.value.containsKey(clean)
+    }
+
+    fun lockSignedContract(
+        folio: String,
+        clientName: String,
+        advisorName: String,
+        clientSigDataUrl: String,
+        advisorSigDataUrl: String?
+    ): Result<SignedContractSeal> {
+        val clean = folio.trim()
+        if (clean.isBlank() || clean.startsWith("CONV-", ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("El convenio modificatorio permanece editable para reestructuras."))
+        }
+        if (clientSigDataUrl.isBlank()) {
+            return Result.failure(IllegalArgumentException("Se requiere la firma autógrafa del cliente para sellar el contrato."))
+        }
+        val existing = _lockedContracts.value[clean]
+        if (existing != null) return Result.success(existing)
+
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+        val seal = SignedContractSeal(
+            folio = clean,
+            clientName = clientName.ifBlank { "Cliente Titular" },
+            advisorName = advisorName.ifBlank { _authenticatedUser.value.fullName },
+            verificationCode = "VER-${clean.takeLast(5)}-${System.currentTimeMillis().toString().takeLast(4)}",
+            sealedAtIso = isoFmt.format(Date()),
+            clientSigDataUrl = clientSigDataUrl,
+            advisorSigDataUrl = advisorSigDataUrl.orEmpty()
+        )
+        persistLockedContracts(_lockedContracts.value + (clean to seal))
+        recordAudit(
+            action = "BLOQUEO_CONTRATO_FIRMADO",
+            module = "CONTRATOS",
+            details = "Contrato $clean sellado (${seal.verificationCode}) — Solo admite Convenio Modificatorio"
+        )
+        return Result.success(seal)
     }
 
     fun requestPasswordReset(email: String, fullName: String, notes: String): Result<PasswordResetRequest> {
@@ -877,7 +1151,7 @@ class MainViewModel(
         viewModelScope.launch {
             val ok = repository.syncWithCloud()
             runAutomatedCollectionSweep(notifyDevice = false)
-            recordAudit("SINCRONIZACION", "NUBE", if (ok) "Sincronización exitosa" else "Modo caché local")
+            recordAudit("SINCRONIZACION", "NUBE", if (ok) "Sincronización exitosa" else "Sin conexión (pendiente de nube)")
         }
     }
 
@@ -989,7 +1263,10 @@ class MainViewModel(
         targetRole: ErpRole,
         assignedProjects: Set<Long> = emptySet(),
         gerenteScopes: Set<GerenteScope> = _gerenteTemplateScopes.value,
-        password: String = ""
+        password: String = "",
+        avatarUri: String = "",
+        signatureDataUrl: String = "",
+        address: String = ""
     ): Result<ErpUserAccount> {
         val actor = _authenticatedUser.value
         if (!RbacManager.canRegisterRole(actor.role, targetRole)) {
@@ -1008,7 +1285,10 @@ class MainViewModel(
             role = targetRole,
             assignedProjectIds = assignedProjects,
             gerenteScopes = if (targetRole == ErpRole.GERENTE) gerenteScopes else emptySet(),
-            registeredBy = actor.fullName
+            registeredBy = actor.fullName,
+            avatarUri = avatarUri,
+            signatureDataUrl = signatureDataUrl,
+            address = address.trim()
         )
         val nextUsers = _registeredUsers.value.filterNot { it.email.equals(cleanEmail, ignoreCase = true) } + newAccount
         persistRegisteredUsers(nextUsers)
@@ -1105,7 +1385,7 @@ class MainViewModel(
     ) {
         val next = _companyProfile.value.copy(
             name = name.trim().ifBlank { "AR CONTROL INTELIGENTE" },
-            city = city.trim().ifBlank { "Monterrey, Nuevo León" },
+            city = city.trim().ifBlank { "Tecuala, Nayarit" },
             rfc = rfc.trim(),
             phone = phone.trim(),
             email = email.trim(),

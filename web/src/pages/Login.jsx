@@ -25,7 +25,10 @@ export default function Login({
   connectionStatus
 }) {
   const [email, setEmail] = useState(() => {
-    try { return localStorage.getItem('ar_last_login_email') || ''; } catch { return ''; }
+    try {
+      const saved = localStorage.getItem('ar_last_login_email') || '';
+      return saved.includes('prueba') ? '' : saved;
+    } catch { return ''; }
   });
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -43,31 +46,6 @@ export default function Login({
   const [forgotNotes, setForgotNotes] = useState('');
   const [forgotSaving, setForgotSaving] = useState(false);
   const [forgotResult, setForgotResult] = useState('');
-
-  // First-run Setup Wizard modal (Inmobiliaria + SuperAdmin)
-  const [showSetupModal, setShowSetupModal] = useState(() => Boolean(companySettings && companySettings.setupCompleted === false));
-  const [setupAgency, setSetupAgency] = useState({
-    name: companySettings?.name || '',
-    rfc: companySettings?.rfc || '',
-    fiscalAddress: companySettings?.fiscalAddress || '',
-    phone: companySettings?.phone || '',
-    email: companySettings?.email || '',
-    institutionalEmail: companySettings?.institutionalEmail || '',
-    website: companySettings?.website || '',
-    slogan: companySettings?.slogan || '',
-    logoUrl: companySettings?.logoUrl || '/app_logo_action.png',
-    useOfficialLogo: companySettings?.useOfficialLogo ?? true
-  });
-  const [setupAdmin, setSetupAdmin] = useState({
-    fullName: '',
-    email: '',
-    username: '',
-    phone: '',
-    password: ''
-  });
-  const [setupError, setSetupError] = useState('');
-  const [setupSaving, setSetupSaving] = useState(false);
-  const cameraInputRef = useRef(null);
 
   const { canNativeInstall, isStandalone, osInfo, promptInstall } = usePwaInstall();
 
@@ -227,57 +205,6 @@ export default function Login({
     );
     setNotice(`Solicitud de recuperación ${res.request.id} enviada a Administración.`);
   };
-
-  const handleAgencyLogoUpload = (file) => {
-    if (!file || typeof FileReader === 'undefined') return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setSetupAgency(prev => ({ ...prev, logoUrl: reader.result, useOfficialLogo: false }));
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleCompleteWizard = async (e) => {
-    e.preventDefault();
-    setSetupError('');
-    if (!setupAgency.name.trim()) {
-      setSetupError('Ingresa el nombre oficial de la inmobiliaria.');
-      return;
-    }
-    if (!setupAdmin.fullName.trim() || !setupAdmin.email.trim() || setupAdmin.password.length < 6) {
-      setSetupError('Completa los datos del Administrador Principal (nombre, correo y contraseña mínima de 6 caracteres).');
-      return;
-    }
-    setSetupSaving(true);
-    try {
-      await DataService.registerUserByGovernance({
-        actorUser: { role: 'SUPERADMIN' },
-        fullName: setupAdmin.fullName,
-        email: setupAdmin.email,
-        username: setupAdmin.username || setupAdmin.email.split('@')[0],
-        phone: setupAdmin.phone,
-        roleCode: 'ADMINISTRADOR',
-        password: setupAdmin.password
-      });
-      if (onSaveCompanySettings) {
-        onSaveCompanySettings({
-          ...(companySettings || {}),
-          ...setupAgency,
-          setupCompleted: true
-        });
-      }
-      setEmail(setupAdmin.email.trim());
-      setShowSetupModal(false);
-      setNotice('Configuración inicial de Inmobiliaria y Administrador Principal completada con éxito.');
-    } catch (err) {
-      setSetupError(err.message || 'Error al registrar el Administrador Principal.');
-    } finally {
-      setSetupSaving(false);
-    }
-  };
-
   const isOnline = connectionStatus?.online !== false;
   const devLogoSrc = '/app_logo_action.png';
   const agencyLogoSrc = companySettings?.useOfficialLogo === false && companySettings?.logoUrl
@@ -334,13 +261,6 @@ export default function Login({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            onClick={() => setShowSetupModal(true)}
-            className="ar-btn ar-btn-sm ar-btn-outline-purple"
-          >
-            <BuildingIcon size={14} /> Configurar Inmobiliaria
-          </button>
 
           {!isStandalone ? (
             <button
@@ -377,7 +297,7 @@ export default function Login({
             color: isOnline ? 'var(--accent-green)' : 'var(--accent-orange)'
           }}>
             <span style={{ width: '7px', height: '7px', borderRadius: '50%', backgroundColor: isOnline ? 'var(--accent-green)' : 'var(--accent-orange)' }} />
-            {isOnline ? 'Nube Activa' : 'Modo Local'}
+            {isOnline ? 'Nube Activa' : 'Sin Conexión'}
           </div>
         </div>
       </header>
@@ -616,26 +536,26 @@ export default function Login({
               </form>
             </div>
 
-            {/* Right Column: Registered Inmobiliaria Identity */}
+            {/* Right Column: Institutional Identity & Developer Reference */}
             <div style={{
               backgroundColor: 'var(--bg-surface)',
               borderRadius: '18px',
               border: '1px solid var(--border-subtle)',
-              padding: '22px',
+              padding: '24px',
               display: 'flex',
               flexDirection: 'column',
               justifyContent: 'space-between',
-              gap: '14px'
+              gap: '16px'
             }}>
               <div>
-                <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-purple)', textTransform: 'uppercase', letterSpacing: '1.2px', marginBottom: '10px' }}>
-                  Inmobiliaria Registrada · Acceso Autorizado
+                <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-cyan)', textTransform: 'uppercase', letterSpacing: '1.4px', marginBottom: '12px' }}>
+                  Plataforma Inmobiliaria Integral
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '14px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '14px', marginBottom: '16px' }}>
                   <div style={{
-                    width: '68px',
-                    height: '68px',
+                    width: '64px',
+                    height: '64px',
                     borderRadius: '16px',
                     backgroundColor: '#FFFFFF',
                     border: '2px solid var(--accent-cyan)',
@@ -647,58 +567,77 @@ export default function Login({
                     overflow: 'hidden'
                   }}>
                     <img
-                      src={agencyLogoSrc}
-                      alt={agencyName}
+                      src={companySettings?.useOfficialLogo === false && companySettings?.logoUrl ? companySettings.logoUrl : devLogoSrc}
+                      alt={companySettings?.name || 'AR CONTROL LOTES'}
                       style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
                       onError={(e) => {
-                        if (e.currentTarget.dataset.fallbackDone) return;
-                        e.currentTarget.dataset.fallbackDone = '1';
                         e.currentTarget.src = '/ar_control_lotes_logo.png';
                       }}
                     />
                   </div>
                   <div style={{ minWidth: 0 }}>
-                    <h2 style={{ fontSize: '17px', fontWeight: 800, color: 'var(--text-main)', margin: 0 }}>
-                      {agencyName}
+                    <h2 style={{ fontSize: '18px', fontWeight: 800, color: 'var(--text-main)', margin: 0 }}>
+                      {companySettings?.name && companySettings.name !== 'AR CONTROL INTELIGENTE' ? companySettings.name : 'AR CONTROL LOTES'}
                     </h2>
-                    {companySettings?.slogan && (
-                      <div style={{ fontSize: '11.5px', color: 'var(--accent-cyan)', fontWeight: 600, marginTop: '3px' }}>
-                        {companySettings.slogan}
-                      </div>
-                    )}
+                    <div style={{ fontSize: '11.5px', color: 'var(--accent-cyan)', fontWeight: 600, marginTop: '3px' }}>
+                      {companySettings?.slogan || 'Control Inmobiliario Inteligente y Trazabilidad Financiera'}
+                    </div>
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', color: 'var(--text-muted)' }}>
-                  <div><strong style={{ color: 'var(--text-main)' }}>RFC:</strong> {companySettings?.rfc || 'Sin especificar'}</div>
-                  <div><strong style={{ color: 'var(--text-main)' }}>Dirección:</strong> {companySettings?.fiscalAddress || 'Sin dirección configurada'}</div>
-                  {companySettings?.phone && (
-                    <div><strong style={{ color: 'var(--text-main)' }}>Teléfono:</strong> {companySettings.phone}</div>
-                  )}
-                  {(companySettings?.email || companySettings?.institutionalEmail) && (
-                    <div><strong style={{ color: 'var(--text-main)' }}>Correo:</strong> {companySettings.email || companySettings.institutionalEmail}</div>
-                  )}
-                  {companySettings?.website && (
-                    <div><strong style={{ color: 'var(--text-main)' }}>Sitio Web:</strong> {companySettings.website}</div>
-                  )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12px', color: 'var(--text-muted)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <CheckIcon size={14} color="var(--accent-green)" />
+                    <span>Control de fraccionamientos, etapas y lotificación visual.</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <CheckIcon size={14} color="var(--accent-green)" />
+                    <span>Motor financiero con recálculo moratorio y reestructuración.</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <CheckIcon size={14} color="var(--accent-green)" />
+                    <span>Recibos, contratos y convenios Carta/Oficio con firma autógrafa.</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <CheckIcon size={14} color="var(--accent-green)" />
+                    <span>Arquitectura Offline-First con sincronización en la Nube.</span>
+                  </div>
                 </div>
               </div>
 
+              {/* Developer & Governance Reference */}
               <div style={{
-                padding: '10px 12px',
-                borderRadius: '12px',
-                backgroundColor: 'rgba(0, 245, 255, 0.07)',
-                border: '1px solid rgba(0, 245, 255, 0.25)',
-                fontSize: '11.5px',
-                color: 'var(--text-main)',
+                padding: '12px 14px',
+                borderRadius: '14px',
+                backgroundColor: 'rgba(0, 245, 255, 0.05)',
+                border: '1px solid rgba(0, 245, 255, 0.22)',
                 display: 'flex',
-                alignItems: 'center',
-                gap: '8px'
+                flexDirection: 'column',
+                gap: '6px',
+                fontSize: '11px',
+                color: 'var(--text-main)'
               }}>
-                <ShieldLockIcon size={16} color="var(--accent-cyan)" />
-                <span>
-                  Inicio de sesión exclusivo para colaboradores de <strong>{agencyName}</strong>.
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontWeight: 800, color: 'var(--accent-cyan)' }}>
+                  <ShieldLockIcon size={14} color="var(--accent-cyan)" />
+                  <span>ChrisRey91 / AR CONTROL INTELIGENTE</span>
+                </div>
+                <div style={{ color: 'var(--text-muted)' }}>
+                  Portal Web Oficial:{' '}
+                  <a
+                    href="https://www.arcontrolinteligente.com"
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: 'var(--accent-cyan)', fontWeight: 700, textDecoration: 'none' }}
+                  >
+                    www.arcontrolinteligente.com
+                  </a>
+                </div>
+                <div style={{ color: 'var(--text-muted)' }}>
+                  Soporte Técnico y Gobernanza:{' '}
+                  <span style={{ color: 'var(--accent-purple)', fontWeight: 700 }}>
+                    soporte@arcontrolinteligente.com
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -761,79 +700,6 @@ export default function Login({
                 <button type="submit" disabled={forgotSaving} className="ar-btn ar-btn-sm ar-btn-purple">
                   {forgotSaving && <ActionSpinner size={12} />}
                   Notificar a Administración
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Modal: Setup Inicial Inmobiliaria + Super Usuario */}
-      {showSetupModal && (
-        <div className="ar-modal-backdrop" style={{ zIndex: 10200 }}>
-          <div className="ar-card ar-modal-panel" style={{ maxWidth: '640px', padding: '24px', border: '1px solid var(--accent-cyan)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <div>
-                <div style={{ fontSize: '10.5px', fontWeight: 800, color: 'var(--accent-cyan)', textTransform: 'uppercase' }}>
-                  Asistente de Arranque Inicial
-                </div>
-                <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800 }}>Registrar Inmobiliaria y Super Usuario</h3>
-              </div>
-              <button type="button" onClick={() => setShowSetupModal(false)} className="ar-btn ar-btn-sm ar-btn-secondary" style={{ width: '34px', padding: 0 }}>
-                <XIcon size={17} />
-              </button>
-            </div>
-
-            {setupError && (
-              <div style={{ padding: '10px', borderRadius: '10px', backgroundColor: 'rgba(255,51,102,0.12)', border: '1px solid var(--accent-rose)', color: 'var(--accent-rose)', fontSize: '12px', marginBottom: '12px' }}>
-                {setupError}
-              </div>
-            )}
-
-            <form onSubmit={handleCompleteWizard} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-purple)' }}>1. Datos de la Inmobiliaria</div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
-                <input type="text" required className="ar-input" placeholder="Nombre o Razón Social *" value={setupAgency.name} onChange={e => setSetupAgency(p => ({ ...p, name: e.target.value }))} />
-                <input type="text" className="ar-input" placeholder="RFC (opcional)" value={setupAgency.rfc} onChange={e => setSetupAgency(p => ({ ...p, rfc: e.target.value.toUpperCase() }))} />
-                <input type="text" className="ar-input" placeholder="Teléfono (opcional)" value={setupAgency.phone} onChange={e => setSetupAgency(p => ({ ...p, phone: e.target.value }))} />
-                <input type="email" className="ar-input" placeholder="Correo comercial (opcional)" value={setupAgency.email} onChange={e => setSetupAgency(p => ({ ...p, email: e.target.value }))} />
-                <input type="email" className="ar-input" placeholder="Correo institucional de respaldo (opcional)" value={setupAgency.institutionalEmail} onChange={e => setSetupAgency(p => ({ ...p, institutionalEmail: e.target.value }))} />
-                <input type="text" className="ar-input" placeholder="Sitio web (opcional)" value={setupAgency.website} onChange={e => setSetupAgency(p => ({ ...p, website: e.target.value }))} />
-              </div>
-              <input type="text" className="ar-input" placeholder="Salida a Acaponeta, Boulevard Tecuala, Nayarit (opcional)" value={setupAgency.fiscalAddress} onChange={e => setSetupAgency(p => ({ ...p, fiscalAddress: e.target.value }))} />
-              <input type="text" className="ar-input" placeholder="Slogan institucional (opcional)" value={setupAgency.slogan} onChange={e => setSetupAgency(p => ({ ...p, slogan: e.target.value }))} />
-
-              <div className="ar-toolbar">
-                <label className="ar-btn ar-btn-sm ar-btn-outline-cyan" style={{ cursor: 'pointer' }}>
-                  Subir Logo (Archivo)
-                  <input type="file" accept="image/*" style={{ display: 'none' }} onChange={e => handleAgencyLogoUpload(e.target.files?.[0])} />
-                </label>
-                <button type="button" onClick={() => cameraInputRef.current?.click()} className="ar-btn ar-btn-sm ar-btn-outline-purple">
-                  <CameraIcon size={14} /> Capturar Logo con Cámara
-                </button>
-                <input
-                  ref={cameraInputRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  style={{ display: 'none' }}
-                  onChange={e => handleAgencyLogoUpload(e.target.files?.[0])}
-                />
-              </div>
-
-              <div style={{ fontSize: '12px', fontWeight: 800, color: 'var(--accent-cyan)', marginTop: '6px' }}>2. Administrador Principal de la Inmobiliaria</div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '10px' }}>
-                <input type="text" required className="ar-input" placeholder="Nombre completo *" value={setupAdmin.fullName} onChange={e => setSetupAdmin(p => ({ ...p, fullName: e.target.value }))} />
-                <input type="email" required className="ar-input" placeholder="Correo de acceso *" value={setupAdmin.email} onChange={e => setSetupAdmin(p => ({ ...p, email: e.target.value }))} />
-                <input type="text" className="ar-input" placeholder="Usuario / Alias (opcional)" value={setupAdmin.username} onChange={e => setSetupAdmin(p => ({ ...p, username: e.target.value }))} />
-                <input type="text" className="ar-input" placeholder="Teléfono (opcional)" value={setupAdmin.phone} onChange={e => setSetupAdmin(p => ({ ...p, phone: e.target.value }))} />
-                <input type="password" required minLength={6} className="ar-input" placeholder="Contraseña (mín. 6 caracteres) *" value={setupAdmin.password} onChange={e => setSetupAdmin(p => ({ ...p, password: e.target.value }))} />
-              </div>
-
-              <div className="ar-toolbar" style={{ justifyContent: 'flex-end', marginTop: '8px' }}>
-                <button type="submit" disabled={setupSaving} className="ar-btn ar-btn-sm ar-btn-primary">
-                  {setupSaving && <ActionSpinner size={12} />}
-                  Guardar Configuración Inicial
                 </button>
               </div>
             </form>

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { XIcon, PrinterIcon, PenToolIcon, DownloadIcon, ShareIcon, CheckCircleIcon, MailIcon } from './Icons';
+import { XIcon, PrinterIcon, PenToolIcon, DownloadIcon, ShareIcon, CheckCircleIcon, MailIcon, ShieldLockIcon } from './Icons';
 import { ActionSpinner } from './UIPrimitives';
 import { ErpService } from '../lib/erpService';
 import { SignaturePadModal } from './SignaturePadModal';
@@ -13,6 +13,7 @@ export function DocumentOutputCenterModal({
   docType = 'DOCUMENTO',
   folio = 'DOC-001',
   defaultClientName = '',
+  saleId = null,
   allowTicketFormats = false,
   allowPaperFormats = false,
   defaultFormat = 'a4',
@@ -20,6 +21,7 @@ export function DocumentOutputCenterModal({
   buildPdfBlob,
   pdfFileName = 'AR_CONTROL_DOCUMENTO.pdf',
   user,
+  onContractLocked,
   onToast
 }) {
   const [format, setFormat] = useState(defaultFormat);
@@ -27,11 +29,14 @@ export function DocumentOutputCenterModal({
   const [clientSignature, setClientSignature] = useState(null);
   const [advisorSignature, setAdvisorSignature] = useState(null);
   const [signTarget, setSignTarget] = useState(null); // 'CLIENT' | 'ADVISOR' | null
+  const [contractLock, setContractLock] = useState(null);
   const [savingNotes, setSavingNotes] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [showEmailForm, setShowEmailForm] = useState(false);
   const [recipientEmail, setRecipientEmail] = useState('');
   const [sendingEmail, setSendingEmail] = useState(false);
+
+  const isLockableContract = docType === 'CONTRATO' && !String(folio || '').startsWith('CONV-');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -42,15 +47,50 @@ export function DocumentOutputCenterModal({
     const savedAdvisorSig = ErpService.getDigitalSignatureStamp(`${folio}::ADVISOR`);
     setClientSignature(savedClientSig || null);
     setAdvisorSignature(savedAdvisorSig || null);
-  }, [isOpen, folio, defaultFormat]);
+    setContractLock(isLockableContract ? ErpService.getSignedContractRecord(folio) : null);
+  }, [isOpen, folio, defaultFormat, isLockableContract]);
 
   if (!isOpen) return null;
 
+  const isLocked = Boolean(isLockableContract && contractLock?.locked);
+  const verificationCode = contractLock?.verificationCode || clientSignature?.verificationCode || '';
   const combinedSignature = (clientSignature || advisorSignature)
-    ? { clientSignature, advisorSignature }
+    ? { clientSignature, advisorSignature, verificationCode }
     : null;
 
+  const loadStaffProfileSignature = async () => {
+    if (advisorSignature) return advisorSignature;
+    if (!user?.signatureDataUrl) return null;
+    const stamp = await ErpService.saveDigitalSignatureStamp({
+      docType: `${docType}_ADVISOR`,
+      folio: `${folio}::ADVISOR`,
+      signerName: user.name || 'Asesor Inmobiliario',
+      pointerType: 'Firma Registrada del Colaborador',
+      dataUrl: user.signatureDataUrl,
+      pdfImageDataUrl: user.signaturePdfUrl || user.signatureDataUrl,
+      strokesCount: 1,
+      user
+    });
+    setAdvisorSignature(stamp);
+    return stamp;
+  };
+
+  const handleStartScreenContractSigning = async () => {
+    if (isLocked) {
+      onToast && onToast(`Contrato ${folio} ya sellado (${contractLock.verificationCode}). Solo admite Convenio Modificatorio en Cobranza.`, 'info');
+      return;
+    }
+    const loadedAdvisor = await loadStaffProfileSignature();
+    if (!loadedAdvisor) {
+      onToast && onToast('Firma autógrafa de cliente lista. También puedes capturar o registrar la firma del vendedor.', 'info');
+    } else {
+      onToast && onToast(`Firma registrada de "${user?.name}" cargada automáticamente. Captura ahora la firma del cliente.`, 'info');
+    }
+    setSignTarget('CLIENT');
+  };
+
   const handleSaveNotes = async () => {
+    if (isLocked) return;
     setSavingNotes(true);
     try {
       await ErpService.saveDocumentNotes({ docType, folio, notes, user });
@@ -70,7 +110,7 @@ export function DocumentOutputCenterModal({
           blob,
           fileName: pdfFileName,
           title,
-          text: `${title} (${folio}) — AR CONTROL INTELIGENTE`,
+          text: `${title} (${folio}) — AR CONTROL LOTES`,
           onToast
         });
       } else {
@@ -90,7 +130,7 @@ export function DocumentOutputCenterModal({
       const res = await ErpService.sendInstitutionalEmail({
         to: recipientEmail.trim(),
         subject: `${title} (${folio}) — AR CONTROL LOTES`,
-        textBody: `Estimado cliente/equipo,\n\nSe adjunta el documento oficial "${title}" con folio ${folio}.\n${notes ? `\nObservaciones: ${notes}` : ''}\n\nAtentamente,\nAR CONTROL LOTES`,
+        textBody: `Estimado cliente/equipo,\n\nSe adjunta el documento oficial "${title}" con folio ${folio}.${verificationCode ? `\nFolio de verificación: ${verificationCode}` : ''}${notes ? `\nObservaciones: ${notes}` : ''}\n\nAtentamente,\nAR CONTROL LOTES`,
         attachmentName: pdfFileName,
         docType,
         folio,
@@ -143,7 +183,7 @@ export function DocumentOutputCenterModal({
         <div className="no-print" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
           <div>
             <span style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-cyan)' }}>
-              CENTRO DE IMPRESIÓN, FIRMA AUTÓGRAFA Y SALIDA • {folio}
+              {combinedSignature ? 'DOCUMENTO CON FIRMA AUTÓGRAFA' : 'VISTA PREVIA LIMPIA (SIN FIRMAS)'} • {folio}
             </span>
             <h3 style={{ margin: '2px 0 0 0', fontSize: '18px', fontWeight: 800 }}>{title}</h3>
           </div>
@@ -157,6 +197,15 @@ export function DocumentOutputCenterModal({
             <XIcon size={18} />
           </button>
         </div>
+
+        {isLocked && (
+          <div className="no-print" style={{ padding: '10px 14px', borderRadius: '10px', backgroundColor: 'rgba(0, 255, 127, 0.1)', border: '1px solid var(--accent-green)', color: 'var(--accent-green)', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <ShieldLockIcon size={16} color="var(--accent-green)" />
+            <span>
+              <strong>Contrato Firmado y Sellado</strong> · Folio de Verificación: <code>{contractLock.verificationCode}</code> · Protegido contra alteraciones posteriores (solo admite Convenio Modificatorio por reestructura).
+            </span>
+          </div>
+        )}
 
         {/* Format Selector */}
         {(allowTicketFormats || allowPaperFormats) && (
@@ -213,37 +262,39 @@ export function DocumentOutputCenterModal({
 
           {combinedSignature && (
             <div style={{
-              marginTop: '14px',
+              marginTop: '16px',
               display: 'grid',
-              gridTemplateColumns: clientSignature && advisorSignature ? 'repeat(auto-fit, minmax(220px, 1fr))' : '1fr',
-              gap: '10px'
+              gridTemplateColumns: clientSignature && advisorSignature ? 'repeat(auto-fit, minmax(230px, 1fr))' : '1fr',
+              gap: '12px'
             }}>
               {[
                 { label: 'FIRMA DEL CLIENTE / TITULAR', sig: clientSignature },
                 { label: 'FIRMA DEL ASESOR / INMOBILIARIA', sig: advisorSignature }
               ].filter(x => x.sig).map((entry) => (
                 <div key={entry.label} style={{
-                  padding: '10px 12px',
+                  padding: '12px',
                   borderRadius: '10px',
                   border: '1px solid #0284C7',
                   backgroundColor: '#F0F9FF',
                   display: 'flex',
-                  flexWrap: 'wrap',
-                  justifyContent: 'space-between',
+                  flexDirection: 'column',
                   alignItems: 'center',
-                  gap: '10px'
+                  textAlign: 'center',
+                  gap: '6px'
                 }}>
-                  <div style={{ fontSize: '10.5px', lineHeight: 1.4 }}>
-                    <div style={{ fontWeight: 800, color: '#0284C7', fontSize: '9.5px' }}>{entry.label}</div>
-                    <div><strong>{entry.sig.signerName}</strong></div>
-                    <div style={{ color: '#475569' }}>{entry.sig.stampedAt?.replace('T', ' ').slice(0, 19)}</div>
-                    <div style={{ color: '#64748B', fontSize: '9.5px' }}>{entry.sig.pointerType} · {entry.sig.deviceSummary}</div>
-                  </div>
+                  <div style={{ fontWeight: 800, color: '#0284C7', fontSize: '9.5px' }}>{entry.label}</div>
                   <img
                     src={entry.sig.dataUrl}
                     alt={`Firma de ${entry.sig.signerName}`}
-                    style={{ height: '50px', width: 'auto', maxWidth: '170px', objectFit: 'contain', backgroundColor: '#FFF', borderRadius: '6px', padding: '2px 6px', border: '1px solid #CBD5E1' }}
+                    style={{ height: '56px', width: 'auto', maxWidth: '190px', objectFit: 'contain', backgroundColor: '#FFF', borderRadius: '6px', padding: '3px 8px', border: '1px solid #CBD5E1' }}
                   />
+                  <div style={{ width: '82%', borderTop: '1px solid #475569', paddingTop: '4px', fontSize: '10.5px', lineHeight: 1.35 }}>
+                    <div><strong>{entry.sig.signerName}</strong></div>
+                    <div style={{ color: '#475569', fontSize: '9.5px' }}>
+                      {entry.sig.stampedAt?.replace('T', ' ').slice(0, 19)}
+                      {verificationCode ? ` · Verificación: ${verificationCode}` : ''}
+                    </div>
+                  </div>
                 </div>
               ))}
             </div>
@@ -254,9 +305,9 @@ export function DocumentOutputCenterModal({
         <div className="no-print" style={{ backgroundColor: 'var(--bg-surface)', padding: '12px', borderRadius: '12px', border: '1px solid var(--border-subtle)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
             <label style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-purple)' }}>
-              Notas / Observaciones antes de imprimir o compartir (se guardan en expediente y auditoría)
+              Notas / Observaciones {isLocked ? '(Bloqueadas por firma sellada)' : 'antes de imprimir o compartir'}
             </label>
-            <button type="button" onClick={handleSaveNotes} disabled={savingNotes} className="ar-btn ar-btn-sm ar-btn-outline-purple">
+            <button type="button" onClick={handleSaveNotes} disabled={savingNotes || isLocked} className="ar-btn ar-btn-sm ar-btn-outline-purple">
               {savingNotes ? <ActionSpinner size={12} /> : <CheckCircleIcon size={13} />}
               {savingNotes ? 'Guardando...' : 'Guardar Nota Auditada'}
             </button>
@@ -264,29 +315,47 @@ export function DocumentOutputCenterModal({
           <div className="ar-input-mic-row" style={{ alignItems: 'flex-start' }}>
             <textarea
               rows={2}
+              readOnly={isLocked}
               className="ar-input"
               style={{ flex: 1, minWidth: 0, resize: 'vertical' }}
               placeholder="Agrega acuerdos, aclaraciones de pago, entrega o condiciones especiales..."
               value={notes}
               onChange={e => setNotes(e.target.value)}
             />
-            <VoiceMicButton
-              onTranscript={(t) => setNotes(prev => (prev ? `${prev} ${t}` : t))}
-            />
+            {!isLocked && (
+              <VoiceMicButton
+                onTranscript={(t) => setNotes(prev => (prev ? `${prev} ${t}` : t))}
+              />
+            )}
           </div>
         </div>
 
         {/* Action Toolbar */}
         <div className="ar-toolbar no-print" style={{ justifyContent: 'space-between' }}>
           <div className="ar-toolbar" style={{ gap: '8px' }}>
-            <button type="button" onClick={() => setSignTarget('CLIENT')} className="ar-btn ar-btn-sm ar-btn-outline-cyan">
-              <PenToolIcon size={14} />
-              {clientSignature ? 'Re-firmar Cliente' : 'Firma Cliente'}
-            </button>
-            <button type="button" onClick={() => setSignTarget('ADVISOR')} className="ar-btn ar-btn-sm ar-btn-outline-purple">
-              <PenToolIcon size={14} />
-              {advisorSignature ? 'Re-firmar Asesor' : 'Firma Asesor'}
-            </button>
+            {!isLocked && (
+              <button type="button" onClick={handleStartScreenContractSigning} className="ar-btn ar-btn-sm ar-btn-primary">
+                <PenToolIcon size={14} />
+                {isLockableContract ? 'Firmar Contrato en Pantalla' : (clientSignature ? 'Re-firmar Cliente' : 'Firmar en Pantalla')}
+              </button>
+            )}
+            {!isLocked && (
+              <button
+                type="button"
+                onClick={async () => {
+                  if (user?.signatureDataUrl && !advisorSignature) {
+                    await loadStaffProfileSignature();
+                    onToast && onToast(`✅ Firma habitual de ${user.name} aplicada.`, 'success');
+                  } else {
+                    setSignTarget('ADVISOR');
+                  }
+                }}
+                className="ar-btn ar-btn-sm ar-btn-outline-purple"
+              >
+                <PenToolIcon size={14} />
+                {advisorSignature ? 'Cambiar Firma Vendedor' : (user?.signatureDataUrl ? 'Cargar Mi Firma' : 'Firma Vendedor')}
+              </button>
+            )}
           </div>
 
           <div className="ar-toolbar">
@@ -307,7 +376,7 @@ export function DocumentOutputCenterModal({
             <button
               type="button"
               onClick={() => {
-                const msg = `*${title}* (${folio})\nFormato: ${format === 'oficio' ? 'Oficio' : format === 'pos80' ? '80mm' : format === 'pos58' ? '58mm' : 'Carta'}${notes ? `\nObservaciones: ${notes}` : ''}\nEmitido desde AR CONTROL LOTES`;
+                const msg = `*${title}* (${folio})${verificationCode ? `\nVerificación: ${verificationCode}` : ''}\nFormato: ${format === 'oficio' ? 'Oficio' : format === 'pos80' ? '80mm' : format === 'pos58' ? '58mm' : 'Carta'}${notes ? `\nObservaciones: ${notes}` : ''}\nEmitido desde AR CONTROL LOTES`;
                 window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
               }}
               className="ar-btn ar-btn-outline-green"
@@ -347,9 +416,27 @@ export function DocumentOutputCenterModal({
         defaultSignerName={signTarget === 'ADVISOR' ? (user?.name || 'Asesor Inmobiliario') : (defaultClientName || 'Cliente Titular')}
         user={user}
         onToast={onToast}
-        onConfirm={(stamp) => {
-          if (signTarget === 'ADVISOR') setAdvisorSignature(stamp);
-          else setClientSignature(stamp);
+        onConfirm={async (stamp) => {
+          if (signTarget === 'ADVISOR') {
+            setAdvisorSignature(stamp);
+          } else {
+            setClientSignature(stamp);
+            if (isLockableContract) {
+              const lockRes = await ErpService.lockSignedContract({
+                folio,
+                saleId,
+                docType,
+                clientSignature: stamp,
+                advisorSignature,
+                user
+              });
+              if (lockRes?.success && lockRes.lockRecord) {
+                setContractLock(lockRes.lockRecord);
+                onContractLocked && onContractLocked(lockRes.lockRecord);
+                onToast && onToast(`🔒 Contrato ${folio} sellado y protegido (${lockRes.lockRecord.verificationCode}). Ya puedes descargar o compartir el PDF.`, 'success');
+              }
+            }
+          }
         }}
       />
     </div>

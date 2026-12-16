@@ -32,7 +32,7 @@ object DocumentGenerator {
         advisorName: String = "",
         project: Project? = null,
         companyName: String = "AR CONTROL INTELIGENTE",
-        companyCity: String = "Monterrey, Nuevo León",
+        companyCity: String = "Tecuala, Nayarit",
         customTemplate: String? = null
     ): String {
         val today = dateFormat.format(Date())
@@ -117,7 +117,7 @@ Leído que fue el presente instrumento y enteradas las partes de su alcance lega
 _____________________________               _____________________________
 "LA PROMITENTE VENDEDORA"                   "EL PROMITENTE COMPRADOR"
 $cleanCompany                               ${client.fullName}
-Asesor: $cleanAdvisor                       RFC: ${client.identificationNumber.ifBlank { "RFC PENDIENTE" }}
+Asesor: $cleanAdvisor                       RFC: ${client.identificationNumber.ifBlank { "Sin especificar" }}
 
 ================================================================================
 Sistema Oficial: AR CONTROL LOTES (www.arcontrolinteligente.com)
@@ -234,7 +234,7 @@ Autorizó / Emitió: ${issuerName.ifBlank { "Administración" }}
         result: com.example.data.model.DebtRestructuringResult,
         advisorName: String = "",
         companyName: String = "AR CONTROL INTELIGENTE",
-        companyCity: String = "Monterrey, Nuevo León"
+        companyCity: String = "Tecuala, Nayarit"
     ): String {
         val today = dateFormat.format(Date())
         val cleanCompany = companyName.ifBlank { "AR CONTROL INTELIGENTE" }

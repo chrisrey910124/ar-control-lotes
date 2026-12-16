@@ -4,13 +4,13 @@ import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
-import android.graphics.Path as AndroidPath
 import android.util.Base64
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Draw
@@ -51,10 +52,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
@@ -62,10 +62,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.ArNavyDark
 import com.example.ui.theme.ArPrimaryBlue
 import com.example.ui.theme.LotAvailable
 import java.io.ByteArrayOutputStream
+import kotlin.math.hypot
+
+data class SignatureStrokePoint(
+    val offset: Offset,
+    val widthPx: Float
+)
 
 @Composable
 fun SignatureCanvasDialog(
@@ -73,28 +78,31 @@ fun SignatureCanvasDialog(
     advisorName: String,
     initialClientSigBase64: String? = null,
     initialAdvisorSigBase64: String? = null,
+    singleProfileMode: Boolean = false,
     onDismiss: () -> Unit,
     onSaveSignatures: (clientSigDataUrl: String?, advisorSigDataUrl: String?) -> Unit
 ) {
-    var activeSlot by rememberSaveable { mutableIntStateOf(0) } // 0 = Cliente, 1 = Asesor
-    val clientStrokes = remember { mutableStateListOf<List<Offset>>() }
-    val advisorStrokes = remember { mutableStateListOf<List<Offset>>() }
-    var currentStroke by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var activeSlot by rememberSaveable { mutableIntStateOf(if (singleProfileMode) 1 else 0) } // 0 = Cliente, 1 = Asesor / Perfil
+    val clientStrokes = remember { mutableStateListOf<List<SignatureStrokePoint>>() }
+    val advisorStrokes = remember { mutableStateListOf<List<SignatureStrokePoint>>() }
+    var currentStroke by remember { mutableStateOf<List<SignatureStrokePoint>>(emptyList()) }
     var canvasSize by remember { mutableStateOf(IntSize(480, 180)) }
 
     var savedClientSig by rememberSaveable { mutableStateOf(initialClientSigBase64) }
     var savedAdvisorSig by rememberSaveable { mutableStateOf(initialAdvisorSigBase64) }
+    var pointerLabel by rememberSaveable { mutableStateOf("Stylus / S Pen / Dedo") }
 
-    val activeStrokes = if (activeSlot == 0) clientStrokes else advisorStrokes
+    val activeStrokes = if (activeSlot == 0 && !singleProfileMode) clientStrokes else advisorStrokes
 
-    fun renderStrokesToDataUrl(strokes: List<List<Offset>>): String? {
+    fun renderStrokesToDataUrl(strokes: List<List<SignatureStrokePoint>>): String? {
         if (strokes.isEmpty()) return null
-        val outW = 480
-        val outH = 180
+        val outW = 540
+        val outH = 200
         val srcW = canvasSize.width.coerceAtLeast(1).toFloat()
         val srcH = canvasSize.height.coerceAtLeast(1).toFloat()
         val scaleX = outW / srcW
         val scaleY = outH / srcH
+        val avgScale = (scaleX + scaleY) * 0.5f
 
         val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = AndroidCanvas(bitmap)
@@ -103,23 +111,32 @@ fun SignatureCanvasDialog(
         val paint = Paint().apply {
             color = AndroidColor.rgb(15, 23, 42)
             style = Paint.Style.STROKE
-            strokeWidth = 4.2f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
             isAntiAlias = true
         }
+        val dotPaint = Paint().apply {
+            color = AndroidColor.rgb(15, 23, 42)
+            style = Paint.Style.FILL
+            isAntiAlias = true
+        }
 
         strokes.forEach { pts ->
-            if (pts.isNotEmpty()) {
-                val path = AndroidPath()
-                path.moveTo(pts.first().x * scaleX, pts.first().y * scaleY)
+            if (pts.size == 1) {
+                val p = pts.first()
+                canvas.drawCircle(p.offset.x * scaleX, p.offset.y * scaleY, (p.widthPx * avgScale) * 0.5f, dotPaint)
+            } else if (pts.size >= 2) {
                 for (i in 1 until pts.size) {
-                    path.lineTo(pts[i].x * scaleX, pts[i].y * scaleY)
-                }
-                if (pts.size == 1) {
-                    canvas.drawPoint(pts.first().x * scaleX, pts.first().y * scaleY, paint)
-                } else {
-                    canvas.drawPath(path, paint)
+                    val prev = pts[i - 1]
+                    val curr = pts[i]
+                    paint.strokeWidth = ((prev.widthPx + curr.widthPx) * 0.5f * avgScale).coerceIn(2.0f, 10.5f)
+                    canvas.drawLine(
+                        prev.offset.x * scaleX,
+                        prev.offset.y * scaleY,
+                        curr.offset.x * scaleX,
+                        curr.offset.y * scaleY,
+                        paint
+                    )
                 }
             }
         }
@@ -133,84 +150,145 @@ fun SignatureCanvasDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Default.Draw, contentDescription = null, tint = ArPrimaryBlue) },
-        title = { Text("Captura de Firma Autógrafa", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+        title = {
+            Text(
+                text = if (singleProfileMode) "Firma Autógrafa Habitual" else "Firmar Contrato en Pantalla",
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                TabRow(selectedTabIndex = activeSlot) {
-                    Tab(
-                        selected = activeSlot == 0,
-                        onClick = { activeSlot = 0 },
-                        text = {
-                            val ok = clientStrokes.isNotEmpty() || !savedClientSig.isNullOrBlank()
-                            Text(if (ok) "Cliente ✓" else "Firma Cliente", fontSize = 11.sp)
-                        }
-                    )
-                    Tab(
-                        selected = activeSlot == 1,
-                        onClick = { activeSlot = 1 },
-                        text = {
-                            val ok = advisorStrokes.isNotEmpty() || !savedAdvisorSig.isNullOrBlank()
-                            Text(if (ok) "Asesor ✓" else "Firma Asesor", fontSize = 11.sp)
-                        }
-                    )
+                if (!singleProfileMode) {
+                    TabRow(selectedTabIndex = activeSlot) {
+                        Tab(
+                            selected = activeSlot == 0,
+                            onClick = { activeSlot = 0 },
+                            text = {
+                                val ok = clientStrokes.isNotEmpty() || !savedClientSig.isNullOrBlank()
+                                Text(if (ok) "Cliente ✓" else "Firma Cliente", fontSize = 11.sp)
+                            }
+                        )
+                        Tab(
+                            selected = activeSlot == 1,
+                            onClick = { activeSlot = 1 },
+                            text = {
+                                val ok = advisorStrokes.isNotEmpty() || !savedAdvisorSig.isNullOrBlank()
+                                Text(if (ok) "Asesor / Vendedor ✓" else "Firma Asesor", fontSize = 11.sp)
+                            }
+                        )
+                    }
                 }
 
-                Text(
-                    text = if (activeSlot == 0) "Titular: ${clientName.ifBlank { "Cliente" }}" else "Asesor / Inmobiliaria: ${advisorName.ifBlank { "Asesor" }}",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (activeSlot == 0 && !singleProfileMode) {
+                            "Titular: ${clientName.ifBlank { "Cliente" }}"
+                        } else {
+                            "Colaborador: ${advisorName.ifBlank { "Personal" }}"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(pointerLabel, fontSize = 9.5.sp, color = ArPrimaryBlue, fontWeight = FontWeight.SemiBold)
+                }
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(170.dp)
+                        .height(190.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color.White)
                         .border(BorderStroke(1.5.dp, ArPrimaryBlue), RoundedCornerShape(12.dp))
                         .onSizeChanged { canvasSize = it }
-                        .pointerInput(activeSlot) {
-                            detectDragGestures(
-                                onDragStart = { start ->
-                                    currentStroke = listOf(start)
-                                },
-                                onDrag = { change, _ ->
-                                    change.consume()
-                                    currentStroke = currentStroke + change.position
-                                },
-                                onDragEnd = {
-                                    if (currentStroke.isNotEmpty()) {
-                                        activeStrokes.add(currentStroke)
-                                        val rendered = renderStrokesToDataUrl(activeStrokes)
-                                        if (activeSlot == 0) savedClientSig = rendered else savedAdvisorSig = rendered
-                                    }
-                                    currentStroke = emptyList()
-                                },
-                                onDragCancel = {
-                                    currentStroke = emptyList()
+                        .pointerInput(activeSlot, singleProfileMode) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val activePointerId: PointerId = down.id
+                                val isStylus = down.type == PointerType.Stylus || down.type == PointerType.Eraser
+                                pointerLabel = if (isStylus) "Stylus / S Pen (Alta precisión)" else "Táctil / Dedo"
+                                down.consume()
+
+                                fun computeWidth(pressure: Float, dist: Float, dtMs: Long): Float {
+                                    val basePressure = if (pressure > 0.01f && pressure <= 1.2f) pressure else 0.5f
+                                    val velocity = if (dtMs > 0L) dist / dtMs.toFloat() else 0.4f
+                                    val velocityFactor = (1.15f - (velocity * 0.25f)).coerceIn(0.62f, 1.15f)
+                                    val stylusBoost = if (isStylus) 1.05f else 1.0f
+                                    return (2.2f + (basePressure * 4.4f)) * velocityFactor * stylusBoost
                                 }
-                            )
+
+                                var lastPos = down.position
+                                var lastTime = down.uptimeMillis
+                                val startWidth = computeWidth(down.pressure, 0f, 16L)
+                                currentStroke = listOf(SignatureStrokePoint(down.position, startWidth))
+
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == activePointerId }
+                                    if (change == null || !change.pressed) {
+                                        break
+                                    }
+                                    change.consume()
+                                    val dist = hypot(
+                                        (change.position.x - lastPos.x).toDouble(),
+                                        (change.position.y - lastPos.y).toDouble()
+                                    ).toFloat()
+                                    if (dist >= 1.5f) {
+                                        val dt = (change.uptimeMillis - lastTime).coerceAtLeast(1L)
+                                        val w = computeWidth(change.pressure, dist, dt)
+                                        currentStroke = currentStroke + SignatureStrokePoint(change.position, w)
+                                        lastPos = change.position
+                                        lastTime = change.uptimeMillis
+                                    }
+                                }
+
+                                if (currentStroke.isNotEmpty()) {
+                                    activeStrokes.add(currentStroke)
+                                    val rendered = renderStrokesToDataUrl(activeStrokes)
+                                    if (activeSlot == 0 && !singleProfileMode) {
+                                        savedClientSig = rendered
+                                    } else {
+                                        savedAdvisorSig = rendered
+                                    }
+                                }
+                                currentStroke = emptyList()
+                            }
                         }
                         .testTag("signature_canvas_pad")
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
+                        // Subtle baseline guide
+                        val lineY = size.height * 0.74f
+                        drawLine(
+                            color = Color(0xFFCBD5E1),
+                            start = Offset(24f, lineY),
+                            end = Offset(size.width - 24f, lineY),
+                            strokeWidth = 2f
+                        )
+
                         val allStrokes = activeStrokes.toList() + if (currentStroke.isNotEmpty()) listOf(currentStroke) else emptyList()
                         allStrokes.forEach { pts ->
-                            if (pts.size >= 2) {
-                                val p = Path().apply {
-                                    moveTo(pts.first().x, pts.first().y)
-                                    for (i in 1 until pts.size) {
-                                        lineTo(pts[i].x, pts[i].y)
-                                    }
+                            if (pts.size == 1) {
+                                val p = pts.first()
+                                drawCircle(color = Color(0xFF0F172A), radius = p.widthPx * 0.5f, center = p.offset)
+                            } else if (pts.size >= 2) {
+                                for (i in 1 until pts.size) {
+                                    val prev = pts[i - 1]
+                                    val curr = pts[i]
+                                    drawLine(
+                                        color = Color(0xFF0F172A),
+                                        start = prev.offset,
+                                        end = curr.offset,
+                                        strokeWidth = ((prev.widthPx + curr.widthPx) * 0.5f).coerceIn(2.0f, 10.5f),
+                                        cap = StrokeCap.Round
+                                    )
                                 }
-                                drawPath(
-                                    path = p,
-                                    color = Color(0xFF0F172A),
-                                    style = Stroke(width = 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                )
-                            } else if (pts.size == 1) {
-                                drawCircle(color = Color(0xFF0F172A), radius = 2.5f, center = pts.first())
                             }
                         }
                     }
@@ -218,9 +296,13 @@ fun SignatureCanvasDialog(
                     if (activeStrokes.isEmpty() && currentStroke.isEmpty()) {
                         Text(
                             text = if (
-                                (activeSlot == 0 && !savedClientSig.isNullOrBlank()) ||
-                                (activeSlot == 1 && !savedAdvisorSig.isNullOrBlank())
-                            ) "Firma guardada. Dibuja encima para reemplazar." else "Firme aquí con dedo o stylus",
+                                ((activeSlot == 0 && !singleProfileMode) && !savedClientSig.isNullOrBlank()) ||
+                                ((activeSlot == 1 || singleProfileMode) && !savedAdvisorSig.isNullOrBlank())
+                            ) {
+                                "Firma guardada cargada. Traza encima para reemplazar."
+                            } else {
+                                "Firma aquí con Apple Pencil, S Pen o dedo"
+                            },
                             color = Color(0xFF94A3B8),
                             fontSize = 11.sp,
                             modifier = Modifier.align(Alignment.Center)
@@ -233,17 +315,34 @@ fun SignatureCanvasDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ArOutlinedActionButton(
-                        onClick = {
-                            activeStrokes.clear()
-                            currentStroke = emptyList()
-                            if (activeSlot == 0) savedClientSig = null else savedAdvisorSig = null
-                        },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Limpiar", fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ArOutlinedActionButton(
+                            enabled = activeStrokes.isNotEmpty(),
+                            onClick = {
+                                if (activeStrokes.isNotEmpty()) {
+                                    activeStrokes.removeAt(activeStrokes.lastIndex)
+                                    val rendered = if (activeStrokes.isEmpty()) null else renderStrokesToDataUrl(activeStrokes)
+                                    if (activeSlot == 0 && !singleProfileMode) savedClientSig = rendered else savedAdvisorSig = rendered
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Deshacer", fontSize = 11.sp)
+                        }
+                        ArOutlinedActionButton(
+                            onClick = {
+                                activeStrokes.clear()
+                                currentStroke = emptyList()
+                                if (activeSlot == 0 && !singleProfileMode) savedClientSig = null else savedAdvisorSig = null
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Limpiar", fontSize = 11.sp)
+                        }
                     }
 
                     Surface(
@@ -256,7 +355,7 @@ fun SignatureCanvasDialog(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = LotAvailable, modifier = Modifier.size(13.dp))
-                            Text("Estampado Dual PDF", fontSize = 10.sp, color = LotAvailable, fontWeight = FontWeight.SemiBold)
+                            Text(if (singleProfileMode) "Perfil Personal" else "Trazo Variable", fontSize = 10.sp, color = LotAvailable, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -272,7 +371,7 @@ fun SignatureCanvasDialog(
                 colors = ButtonDefaults.buttonColors(containerColor = ArPrimaryBlue),
                 modifier = Modifier.testTag("btn_save_signatures")
             ) {
-                Text("Aplicar Firmas", color = Color.White, fontWeight = FontWeight.Bold)
+                Text(if (singleProfileMode) "Guardar Firma" else "Aplicar Firmas", color = Color.White, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

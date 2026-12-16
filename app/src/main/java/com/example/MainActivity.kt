@@ -149,6 +149,7 @@ import com.example.domain.notifications.AppAlertNotification
 import com.example.domain.security.ErpAction
 import com.example.domain.security.ErpModule
 import com.example.domain.security.ErpRole
+import com.example.domain.security.ErpUserAccount
 import com.example.domain.security.GerenteScope
 import com.example.domain.security.PaymentRadarSummary
 import com.example.domain.security.RbacManager
@@ -167,8 +168,11 @@ import com.example.ui.screens.ImmutableAuditLogDialog
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PaymentAndProspectRadarCard
 import com.example.ui.screens.PermissionsOnboardingDialog
+import com.example.ui.screens.PostLoginSetupDialog
+import com.example.ui.screens.ProfileAndSignatureDialog
 import com.example.ui.screens.ReceiptPreValidationPreviewDialog
 import com.example.ui.screens.UsageAnalyticsDialog
+import com.example.ui.screens.UserAvatarThumbnail
 import com.example.ui.theme.ARControlLotesTheme
 import com.example.ui.theme.ArAccentGold
 import com.example.ui.theme.ArNavyDark
@@ -194,7 +198,8 @@ data class ReceiptPreviewPayload(
   val amount: Double,
   val concept: String,
   val paymentMethod: String,
-  val bodyText: String
+  val bodyText: String,
+  val isContractDocument: Boolean = false
 )
 
 class MainActivity : ComponentActivity() {
@@ -249,6 +254,8 @@ class MainActivity : ComponentActivity() {
         val collectionAlertLotIds by viewModel.collectionAlertLotIds.collectAsStateWithLifecycle()
         val recentlySoldLotIds by viewModel.recentlySoldLotIds.collectAsStateWithLifecycle()
         val lastSweepSummary by viewModel.lastSweepSummary.collectAsStateWithLifecycle()
+        val requiresPostLoginSetup by viewModel.requiresPostLoginSetup.collectAsStateWithLifecycle()
+        val lockedContracts by viewModel.lockedContracts.collectAsStateWithLifecycle()
         val companyName = companyProfile.name
         val companyCity = companyProfile.city
 
@@ -264,6 +271,7 @@ class MainActivity : ComponentActivity() {
         var showAiAssistantDialog by rememberSaveable { mutableStateOf(false) }
         var showRoleSelectorDialog by rememberSaveable { mutableStateOf(false) }
         var showGovernanceDialog by rememberSaveable { mutableStateOf(false) }
+        var showProfileSignatureDialog by rememberSaveable { mutableStateOf(false) }
         var showAnalyticsDialog by rememberSaveable { mutableStateOf(false) }
         var showAuditDialog by rememberSaveable { mutableStateOf(false) }
         var showDeveloperReportDialog by rememberSaveable { mutableStateOf(false) }
@@ -272,8 +280,6 @@ class MainActivity : ComponentActivity() {
         var showNotificationsDialog by rememberSaveable { mutableStateOf(false) }
         var showConflictsDialog by rememberSaveable { mutableStateOf(false) }
         var showRestructuringDialog by rememberSaveable { mutableStateOf(false) }
-        var previewContractText by rememberSaveable { mutableStateOf<String?>(null) }
-        var previewContractTitle by rememberSaveable { mutableStateOf("Contrato de Promesa de Compraventa") }
         var receiptPreview by mutableStateOf<ReceiptPreviewPayload?>(null)
 
         val notificationsPermLauncher = rememberLauncherForActivityResult(
@@ -298,9 +304,6 @@ class MainActivity : ComponentActivity() {
             },
             onRequestPasswordReset = { reqEmail, reqName, reqNotes ->
               viewModel.requestPasswordReset(reqEmail, reqName, reqNotes)
-            },
-            onCompleteSetup = { name, city, rfc, phone, agencyEmail, addr, slogan, sName, sEmail, sPass ->
-              viewModel.completeFirstRunSetup(name, city, rfc, phone, agencyEmail, addr, slogan, sName, sEmail, sPass)
             },
             onSyncClick = { viewModel.triggerCloudSync() },
             onReportClick = { showDeveloperReportDialog = true }
@@ -340,10 +343,12 @@ class MainActivity : ComponentActivity() {
                     syncState = syncState,
                     isDarkTheme = isDarkTheme,
                     advisorMode = advisorMode,
+                    authenticatedUser = authenticatedUser,
                     unreadAlertsCount = notificationsInbox.count { !it.isRead },
                     conflictsCount = if (canSeeConflicts) syncConflicts.size else 0,
                     onToggleTheme = { viewModel.toggleTheme() },
                     onToggleAdvisorMode = { viewModel.toggleAdvisorMode() },
+                    onProfileClick = { showProfileSignatureDialog = true },
                     onNotificationsClick = {
                       if (Build.VERSION.SDK_INT >= 33 &&
                         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -509,8 +514,8 @@ class MainActivity : ComponentActivity() {
                           val q = quotes.firstOrNull { it.lotId == lot.id }
                           val proj = projects.firstOrNull { it.id == lot.projectId }
                           val customTpl = contractTemplates[lot.projectId]
-                          previewContractTitle = "Contrato de Promesa — ${lot.blockNumber} ${lot.lotNumber}"
-                          previewContractText = DocumentGenerator.generatePurchaseAgreement(
+                          val cFolio = "CTR-${lot.blockNumber.replace(" ", "")}-${lot.lotNumber.replace(" ", "")}"
+                          val body = DocumentGenerator.generatePurchaseAgreement(
                             lot = lot,
                             client = client,
                             reservation = res,
@@ -520,6 +525,16 @@ class MainActivity : ComponentActivity() {
                             companyName = companyName,
                             companyCity = companyCity,
                             customTemplate = customTpl
+                          )
+                          receiptPreview = ReceiptPreviewPayload(
+                            title = "Contrato de Promesa — ${lot.blockNumber} ${lot.lotNumber}",
+                            folio = cFolio,
+                            recipientName = client.fullName,
+                            amount = lot.listPrice,
+                            concept = "COMPRAVENTA_${lot.blockNumber}_${lot.lotNumber}",
+                            paymentMethod = "FINANCIAMIENTO / CONTADO",
+                            bodyText = body,
+                            isContractDocument = true
                           )
                           viewModel.recordAudit("GENERAR_CONTRATO", "CONTRATOS", "Contrato ${lot.blockNumber} ${lot.lotNumber} para ${client.fullName}")
                         }
@@ -673,16 +688,47 @@ class MainActivity : ComponentActivity() {
           }
         }
 
-        // ASISTENTE INICIAL DE PERMISOS REALES (No bloqueante)
-        if (!permissionsDone || showPermissionsWizardManual) {
-          PermissionsOnboardingDialog(
-            onDismiss = {
-              showPermissionsWizardManual = false
-              if (!permissionsDone) viewModel.markPermissionsCompleted(emptyMap())
-            },
-            onCompleted = { grants ->
-              viewModel.markPermissionsCompleted(grants)
-              showPermissionsWizardManual = false
+        if (requiresPostLoginSetup) {
+          PostLoginSetupDialog(
+            currentProfile = companyProfile,
+            onComplete = { agencyName, city, rfc, phone, agencyEmail, fiscalAddress, slogan, logoUri, adminName, adminEmail, adminAddress, adminPassword, adminAvatarUri ->
+              viewModel.completePostLoginSetup(
+                agencyName = agencyName,
+                city = city,
+                rfc = rfc,
+                phone = phone,
+                agencyEmail = agencyEmail,
+                fiscalAddress = fiscalAddress,
+                slogan = slogan,
+                logoUri = logoUri,
+                adminName = adminName,
+                adminEmail = adminEmail,
+                adminAddress = adminAddress,
+                adminPassword = adminPassword,
+                adminAvatarUri = adminAvatarUri
+              ).onSuccess {
+                saleSuccessNotice = "Inmobiliaria $agencyName y Administrador Principal ($adminName) configurados en la nube."
+              }
+            }
+          )
+        }
+
+        if (showProfileSignatureDialog) {
+          ProfileAndSignatureDialog(
+            user = authenticatedUser,
+            onDismiss = { showProfileSignatureDialog = false },
+            onSave = { fullName, avatarUri, signatureDataUrl ->
+              viewModel.updateUserProfileAndSignature(
+                userId = authenticatedUser.id,
+                fullName = fullName,
+                avatarUri = avatarUri,
+                signatureDataUrl = signatureDataUrl
+              ).onSuccess {
+                showProfileSignatureDialog = false
+                saleSuccessNotice = "Perfil y firma habitual guardados."
+              }.onFailure { err ->
+                reservationErrorMessage = err.message
+              }
             }
           )
         }
@@ -712,7 +758,12 @@ class MainActivity : ComponentActivity() {
             deviceName = viewModel.resolveDeviceName(),
             terminalId = viewModel.resolveTerminalId(),
             onDismiss = { showGovernanceDialog = false },
-            onRegisterUser = { n, e, r, p -> viewModel.registerGovernanceUser(n, e, r, password = p) },
+            onRegisterUser = { n, e, r, p, av, sig ->
+              viewModel.registerGovernanceUser(n, e, r, password = p, avatarUri = av, signatureDataUrl = sig)
+            },
+            onUpdateUserProfileAndSignature = { uid, fn, av, sig ->
+              viewModel.updateUserProfileAndSignature(uid, fn, av, sig)
+            },
             onToggleGerenteTemplateScope = { viewModel.toggleGerenteTemplateScope(it) },
             onToggleUserGerenteScope = { uid, sc -> viewModel.toggleUserGerenteScope(uid, sc) },
             onCreateProjectClick = {
@@ -762,6 +813,9 @@ class MainActivity : ComponentActivity() {
 
         if (receiptPreview != null) {
           val rp = receiptPreview!!
+          val existingSeal = lockedContracts[rp.folio]
+          val isModAgreement = rp.folio.startsWith("CONV-", ignoreCase = true)
+          val locked = rp.isContractDocument && !isModAgreement && viewModel.isContractLocked(rp.folio)
           ReceiptPreValidationPreviewDialog(
             title = rp.title,
             folio = rp.folio,
@@ -772,6 +826,27 @@ class MainActivity : ComponentActivity() {
             bodyText = rp.bodyText,
             companyProfile = companyProfile,
             advisorName = authenticatedUser.fullName,
+            initialClientSigBase64 = existingSeal?.clientSigDataUrl,
+            initialAdvisorSigBase64 = existingSeal?.advisorSigDataUrl?.ifBlank { null }
+              ?: authenticatedUser.signatureDataUrl.takeIf { it.isNotBlank() },
+            isContractDocument = rp.isContractDocument,
+            isContractLocked = locked,
+            lockVerificationInfo = existingSeal?.let { "${it.verificationCode} · ${it.sealedAtIso}" },
+            onSealContract = if (rp.isContractDocument && !isModAgreement) {
+              { cSig, aSig ->
+                viewModel.lockSignedContract(
+                  folio = rp.folio,
+                  clientName = rp.recipientName,
+                  advisorName = authenticatedUser.fullName,
+                  clientSigDataUrl = cSig,
+                  advisorSigDataUrl = aSig
+                ).onSuccess { seal ->
+                  saleSuccessNotice = "Contrato ${rp.folio} firmado y sellado (${seal.verificationCode}). Solo admite Convenio Modificatorio."
+                }.onFailure { err ->
+                  reservationErrorMessage = err.message
+                }
+              }
+            } else null,
             onDismiss = { receiptPreview = null }
           )
         }
@@ -833,7 +908,8 @@ class MainActivity : ComponentActivity() {
                 amount = res.newFinancedBalance,
                 concept = "REESTRUCTURA (${res.mode.displayName})",
                 paymentMethod = res.frequency.displayName,
-                bodyText = body
+                bodyText = body,
+                isContractDocument = true
               )
             }
           )
@@ -895,6 +971,40 @@ class MainActivity : ComponentActivity() {
             },
             confirmButton = {
               ArActionButton(onClick = { confirmedReservationFolio = null }) { Text("Entendido") }
+            },
+            dismissButton = {
+              TextButton(
+                onClick = {
+                  val matchedPay = payments.firstOrNull { it.receiptFolio == res.receiptFolio }
+                  val body = if (matchedPay != null) {
+                    DocumentGenerator.generatePaymentReceiptText(
+                      payment = matchedPay,
+                      clientName = res.clientName,
+                      lotLabel = res.lotDescription,
+                      projectName = activeProject?.name.orEmpty(),
+                      cashierName = authenticatedUser.fullName
+                    )
+                  } else {
+                    "RECIBO DE APARTADO ${res.receiptFolio}\n" +
+                      "RESERVA: ${res.reservationFolio}\n" +
+                      "CLIENTE: ${res.clientName}\n" +
+                      "LOTE: ${res.lotDescription}\n" +
+                      "DEPÓSITO: ${formatMoney(res.depositAmount)}\n" +
+                      "ASESOR: ${res.advisorName}"
+                  }
+                  receiptPreview = ReceiptPreviewPayload(
+                    title = "Recibo de Apartado ${res.receiptFolio}",
+                    folio = res.receiptFolio,
+                    recipientName = res.clientName,
+                    amount = res.depositAmount,
+                    concept = "APARTADO_LOTE",
+                    paymentMethod = matchedPay?.paymentMethod ?: "TRANSFERENCIA / DEPÓSITO",
+                    bodyText = body
+                  )
+                  confirmedReservationFolio = null
+                },
+                modifier = Modifier.minimumInteractiveComponentSize()
+              ) { Text("Firmar / PDF Recibo") }
             }
           )
         }
@@ -907,58 +1017,6 @@ class MainActivity : ComponentActivity() {
             text = { Text(reservationErrorMessage!!) },
             confirmButton = {
               ArActionButton(onClick = { reservationErrorMessage = null }) { Text("Aceptar") }
-            }
-          )
-        }
-
-        if (previewContractText != null) {
-          AlertDialog(
-            onDismissRequest = { previewContractText = null },
-            title = {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                Text(previewContractTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                IconButton(onClick = { previewContractText = null }, modifier = Modifier.minimumInteractiveComponentSize()) {
-                  Icon(Icons.Default.Close, contentDescription = "Cerrar")
-                }
-              }
-            },
-            text = {
-              Box(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .heightIn(min = 160.dp, max = 320.dp)
-                  .background(Color(0xFF0F172A), RoundedCornerShape(8.dp))
-                  .padding(12.dp)
-                  .verticalScroll(rememberScrollState())
-              ) {
-                Text(
-                  text = previewContractText!!,
-                  color = Color(0xFFE2E8F0),
-                  fontSize = 11.sp,
-                  fontFamily = FontFamily.Monospace,
-                  lineHeight = 16.sp
-                )
-              }
-            },
-            confirmButton = {
-              ArActionButton(
-                onClick = {
-                  DocumentGenerator.shareDocument(context, previewContractTitle, previewContractText!!)
-                  previewContractText = null
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = ArPrimaryBlue)
-              ) {
-                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Compartir / Exportar")
-              }
-            },
-            dismissButton = {
-              TextButton(onClick = { previewContractText = null }, modifier = Modifier.minimumInteractiveComponentSize()) { Text("Cerrar") }
             }
           )
         }
@@ -1156,6 +1214,20 @@ class MainActivity : ComponentActivity() {
         }
         } // end else isAuthenticated
 
+        // ASISTENTE INICIAL DE PERMISOS REALES (No bloqueante, inmediato antes del Login en arranque en frío)
+        if (!permissionsDone || showPermissionsWizardManual) {
+          PermissionsOnboardingDialog(
+            onDismiss = {
+              showPermissionsWizardManual = false
+              if (!permissionsDone) viewModel.markPermissionsCompleted(emptyMap())
+            },
+            onCompleted = { grants ->
+              viewModel.markPermissionsCompleted(grants)
+              showPermissionsWizardManual = false
+            }
+          )
+        }
+
         if (showDeveloperReportDialog) {
           DeveloperReportDialog(
             deviceName = viewModel.resolveDeviceName(),
@@ -1180,10 +1252,12 @@ fun AppHeader(
   syncState: CloudSyncState,
   isDarkTheme: Boolean = true,
   advisorMode: Boolean = false,
+  authenticatedUser: ErpUserAccount? = null,
   unreadAlertsCount: Int = 0,
   conflictsCount: Int = 0,
   onToggleTheme: () -> Unit = {},
   onToggleAdvisorMode: () -> Unit = {},
+  onProfileClick: () -> Unit = {},
   onNotificationsClick: () -> Unit = {},
   onConflictsClick: () -> Unit = {},
   onRoleClick: () -> Unit = {},
@@ -1219,6 +1293,18 @@ fun AppHeader(
     actions = {
       TextButton(onClick = onToggleTheme, modifier = Modifier.minimumInteractiveComponentSize()) {
         Text(if (isDarkTheme) "☀" else "🌙", fontSize = 13.sp)
+      }
+      if (authenticatedUser != null) {
+        IconButton(
+          onClick = onProfileClick,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_profile_signature")
+        ) {
+          UserAvatarThumbnail(
+            avatarUri = authenticatedUser.avatarUri,
+            fullName = authenticatedUser.fullName,
+            sizeDp = 28
+          )
+        }
       }
       IconButton(
         onClick = onToggleAdvisorMode,
@@ -1268,12 +1354,18 @@ fun AppHeader(
       IconButton(onClick = onLogoutClick, modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_logout")) {
         Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Cerrar sesión", tint = LotSold)
       }
+      val isCloudActive = syncState == CloudSyncState.SYNCED || syncState == CloudSyncState.IDLE
+      val syncLabel = when (syncState) {
+        CloudSyncState.SYNCING -> "Sincronizando"
+        CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> "Sin Conexión"
+        CloudSyncState.SYNCED, CloudSyncState.IDLE -> "Nube Activa"
+      }
       Surface(
         shape = RoundedCornerShape(16.dp),
         color = when (syncState) {
-          CloudSyncState.SYNCED -> LotAvailable.copy(alpha = 0.15f)
+          CloudSyncState.SYNCED, CloudSyncState.IDLE -> LotAvailable.copy(alpha = 0.15f)
           CloudSyncState.SYNCING -> ArAccentGold.copy(alpha = 0.15f)
-          else -> MaterialTheme.colorScheme.surfaceVariant
+          CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> LotReserved.copy(alpha = 0.15f)
         },
         modifier = Modifier
           .padding(end = 8.dp)
@@ -1285,20 +1377,18 @@ fun AppHeader(
           verticalAlignment = Alignment.CenterVertically
         ) {
           val icon = when (syncState) {
-            CloudSyncState.SYNCED -> Icons.Default.CloudDone
+            CloudSyncState.SYNCED, CloudSyncState.IDLE -> Icons.Default.CloudDone
             CloudSyncState.SYNCING -> Icons.Default.CloudSync
-            CloudSyncState.OFFLINE_CACHED -> Icons.Default.CloudOff
-            CloudSyncState.IDLE, CloudSyncState.ERROR -> Icons.Default.Sync
+            CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> Icons.Default.CloudOff
           }
           val tint = when (syncState) {
-            CloudSyncState.SYNCED -> LotAvailable
+            CloudSyncState.SYNCED, CloudSyncState.IDLE -> LotAvailable
             CloudSyncState.SYNCING -> ArAccentGold
-            CloudSyncState.OFFLINE_CACHED -> Color(0xFF64748B)
-            CloudSyncState.IDLE, CloudSyncState.ERROR -> MaterialTheme.colorScheme.primary
+            CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> LotReserved
           }
           Icon(icon, contentDescription = "Sync", tint = tint, modifier = Modifier.size(15.dp))
           Spacer(modifier = Modifier.width(3.dp))
-          Text(if (syncState == CloudSyncState.SYNCED) "Synced" else "Local", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = tint)
+          Text(syncLabel, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = tint)
         }
       }
     },

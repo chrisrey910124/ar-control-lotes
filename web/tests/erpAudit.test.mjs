@@ -906,4 +906,114 @@ test('Fase 5 Barrido Automático Mora/Vencimientos y Resolución de Conflictos d
   assert.equal(crmClients.some(c => c.full_name === 'Prospecto Campo Offline'), true);
 });
 
+test('Cierre Integral: firma habitual y avatar de personal, setup único tras SuperAdmin y bloqueo post-firma con reestructura', async () => {
+  localStorage.clear();
+  localStorage.setItem('ar_manual_offline_mode', 'true');
+
+  // 1. Estado inicial antes del Setup tras SuperAdmin
+  const initialState = await DataService.fetchCloudSetupState({ name: 'AR CONTROL INTELIGENTE', setupCompleted: false });
+  assert.equal(initialState.isConfigured, false);
+
+  // 2. Completar setup único tras login de SuperAdmin
+  const setupRes = await DataService.completeInitialSetupWizard({
+    agencySettings: {
+      name: 'Desarrollos Tecuala',
+      city: 'Tecuala, Nayarit',
+      fiscalAddress: 'Salida a Acaponeta, Boulevard Tecuala, Nayarit',
+      phone: '3891002233',
+      email: 'hola@tecuala.mx'
+    },
+    adminData: {
+      fullName: 'Administrador Principal',
+      email: 'admin@tecuala.mx',
+      password: 'AdminPassword2026',
+      address: 'Salida a Acaponeta, Boulevard Tecuala, Nayarit',
+      avatarUrl: 'data:image/png;base64,iVBORw0KGgo='
+    },
+    superUser: {
+      id: 'u-superadmin',
+      name: 'Soporte AR CONTROL',
+      email: 'soporte@arcontrolinteligente.com',
+      role: 'SUPERADMIN'
+    }
+  });
+  assert.equal(setupRes.success, true);
+  assert.equal(setupRes.companySettings.setupCompleted, true);
+  assert.equal(setupRes.adminUser.role, 'ADMINISTRADOR');
+
+  // El setup queda marcado como completado y SuperAdmin sigue intacto
+  const afterSetupState = await DataService.fetchCloudSetupState(setupRes.companySettings);
+  assert.equal(afterSetupState.isConfigured, true);
+  const usersAfterSetup = DataService.getUsersLocal();
+  assert.equal(usersAfterSetup.some(u => u.email === 'soporte@arcontrolinteligente.com' && u.role === 'SUPERADMIN'), true);
+
+  // 3. Guardar firma autógrafa habitual y avatar en perfil del colaborador
+  const sigDataUrl = 'data:image/png;base64,iVBORw0KGgo=';
+  const sigPdfUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+  const profRes = await DataService.updateOwnProfileSignatureAndAvatar({
+    userId: setupRes.adminUser.id,
+    email: setupRes.adminUser.email,
+    signatureDataUrl: sigDataUrl,
+    signaturePdfUrl: sigPdfUrl,
+    avatarUrl: 'data:image/png;base64,iVBORw0KGgo='
+  });
+  assert.equal(profRes.success, true);
+  assert.equal(profRes.user.signatureDataUrl, sigDataUrl);
+  assert.equal(profRes.user.signaturePdfUrl, sigPdfUrl);
+
+  const reloadedUsers = await DataService.getUsersWithPermissions();
+  const reloadedAdmin = reloadedUsers.find(u => u.email === 'admin@tecuala.mx');
+  assert.equal(reloadedAdmin.signatureDataUrl, sigDataUrl);
+
+  // 4. Sellar contrato tras firma autógrafa y permitir reestructura por Convenio Modificatorio
+  const lots = await seedTestLots();
+  const saleRes = await ErpService.createSaleAtomic({
+    lot: lots[0],
+    client: { id: 'CLI-FIRM-1', full_name: 'Comprador Firmante' },
+    discountAmount: 0,
+    downPaymentAmount: 50000,
+    termCount: 24,
+    annualRate: 6,
+    frequency: 'MENSUAL',
+    user: ADMIN_USER
+  });
+  assert.equal(saleRes.success, true);
+
+  const contractFolio = `CTR-${saleRes.sale.folio}`;
+  assert.equal(ErpService.isContractLocked(contractFolio), false);
+
+  const lockRes = await ErpService.lockSignedContract({
+    folio: contractFolio,
+    saleId: saleRes.sale.id,
+    docType: 'CONTRATO',
+    clientSignature: { signerName: 'Comprador Firmante', dataUrl: sigDataUrl, stampedAt: '2026-12-16T10:00:00.000Z' },
+    advisorSignature: { signerName: reloadedAdmin.name, dataUrl: reloadedAdmin.signatureDataUrl, stampedAt: '2026-12-16T10:00:00.000Z' },
+    user: ADMIN_USER
+  });
+  assert.equal(lockRes.success, true);
+  assert.equal(ErpService.isContractLocked(contractFolio), true);
+  assert.ok(ErpService.getSignedContractRecord(contractFolio).verificationCode.startsWith('VER-'));
+
+  // Convenio modificatorio permanece editable y permite reestructurar deuda
+  const convFolio = `CONV-${saleRes.sale.folio}`;
+  assert.equal(ErpService.isContractLocked(convFolio), false);
+  const convLockAttempt = await ErpService.lockSignedContract({
+    folio: convFolio,
+    saleId: saleRes.sale.id,
+    docType: 'CONVENIO',
+    clientSignature: { signerName: 'Comprador Firmante', dataUrl: sigDataUrl },
+    user: ADMIN_USER
+  });
+  assert.equal(convLockAttempt.success, false);
+
+  const restructRes = await ErpService.applyDebtRestructuring({
+    saleId: saleRes.sale.id,
+    mode: 'REDUCE_PAYMENT',
+    capitalPrepayment: 20000,
+    user: ADMIN_USER
+  });
+  assert.equal(restructRes.success, true);
+});
+
+
 

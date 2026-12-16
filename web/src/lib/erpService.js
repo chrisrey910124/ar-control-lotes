@@ -25,6 +25,7 @@ const STORAGE_KEYS = {
   PRICE_HISTORY: 'ar_erp_price_history_cache',
   DOC_NOTES: 'ar_erp_document_notes_cache',
   SIGNATURES: 'ar_erp_digital_signatures_cache',
+  CONTRACT_LOCKS: 'ar_erp_contract_locks_v1',
   RECORD_DOCS: 'ar_erp_record_documents_cache',
   REMINDERS: 'ar_erp_user_reminders_cache',
   WORKSPACE: 'ar_erp_user_workspace_v1',
@@ -67,7 +68,7 @@ function publishSaveSyncStatus(synced, detail = '', overrideLabel = null) {
   const isSynced = Boolean(synced && isCloudReadyOnline());
   const payload = {
     status: isSynced ? 'synced' : 'pending',
-    label: overrideLabel || (isSynced ? 'Guardado y sincronizado' : 'Guardado en local (pendiente de nube)'),
+    label: overrideLabel || (isSynced ? 'Guardado y sincronizado' : 'Pendiente de sincronización en nube'),
     detail,
     pendingCount,
     timestamp: new Date().toISOString()
@@ -1908,6 +1909,67 @@ export const ErpService = {
       details: `Firma digital estampada en ${docType} (${folio}) por "${stamp.signerName}" (${pointerType}, ${strokesCount} trazos).`
     });
     return stamp;
+  },
+
+  getSignedContractLocks: () => {
+    return readCache(STORAGE_KEYS.CONTRACT_LOCKS, {});
+  },
+
+  getSignedContractRecord: (folio) => {
+    const f = String(folio || '').trim();
+    if (!f) return null;
+    const map = readCache(STORAGE_KEYS.CONTRACT_LOCKS, {});
+    return map[f] || null;
+  },
+
+  isContractLocked: (folio) => {
+    const f = String(folio || '').trim();
+    if (!f || f.startsWith('CONV-')) return false;
+    const map = readCache(STORAGE_KEYS.CONTRACT_LOCKS, {});
+    return Boolean(map[f]?.locked);
+  },
+
+  lockSignedContract: async ({
+    folio,
+    saleId = null,
+    docType = 'CONTRATO',
+    clientSignature = null,
+    advisorSignature = null,
+    verificationCode = '',
+    user = null
+  }) => {
+    const cleanFolio = String(folio || '').trim();
+    if (!cleanFolio || cleanFolio.startsWith('CONV-')) {
+      return { success: false, error: 'El convenio modificatorio permanece editable y no bloquea la reestructura.' };
+    }
+    if (!clientSignature) {
+      return { success: false, error: 'Se requiere la firma autógrafa del cliente para sellar el contrato.' };
+    }
+    const map = readCache(STORAGE_KEYS.CONTRACT_LOCKS, {});
+    const existing = map[cleanFolio];
+    const nowIso = new Date().toISOString();
+    const record = existing?.locked ? existing : {
+      folio: cleanFolio,
+      saleId,
+      docType,
+      locked: true,
+      lockedAt: nowIso,
+      verificationCode: verificationCode || `VER-${cleanFolio}-${Date.now().toString(36).toUpperCase().slice(-5)}`,
+      clientSigner: clientSignature.signerName || 'Cliente Titular',
+      advisorSigner: advisorSignature?.signerName || user?.name || 'Asesor Inmobiliario',
+      clientSignedAt: clientSignature.stampedAt || nowIso,
+      advisorSignedAt: advisorSignature?.stampedAt || nowIso
+    };
+    map[cleanFolio] = record;
+    writeCache(STORAGE_KEYS.CONTRACT_LOCKS, map);
+    publishSaveSyncStatus(isCloudReadyOnline(), `Contrato Sellado ${cleanFolio}`);
+    await ErpService.logAuditAction({
+      user,
+      action: 'BLOQUEO_CONTRATO_FIRMADO',
+      module: 'Documentos y Contratos',
+      details: `Contrato ${cleanFolio} sellado tras firma autógrafa (${record.clientSigner} / ${record.advisorSigner}) · Folio verificación: ${record.verificationCode}. Solo admite Convenio Modificatorio.`
+    });
+    return { success: true, lockRecord: record };
   },
 
   // ---------------- REAL EXECUTIVE ANALYTICS & ENTERPRISE AI ----------------

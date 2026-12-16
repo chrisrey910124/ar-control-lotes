@@ -25,21 +25,29 @@ class MainViewModelAuditAndAuthTest {
         assertFalse("App must require login on cold start", vm.isAuthenticated.value)
         assertTrue("Audit log starts empty without premature session entry", vm.auditLogs.value.isEmpty())
 
-        val setupRes = vm.completeFirstRunSetup(
+        val setupRes = vm.completePostLoginSetup(
             agencyName = "Inmobiliaria Horizonte",
-            city = "Monterrey, NL",
+            city = "Tecuala, Nayarit",
             rfc = "IHO200101ABC",
             phone = "8112345678",
             agencyEmail = "contacto@horizonte.mx",
-            fiscalAddress = "Av. Constitución 100",
+            fiscalAddress = "Salida a Acaponeta, Boulevard Tecuala, Nayarit",
             slogan = "Patrimonio Seguro",
-            superName = "Director General",
-            superEmail = "director@horizonte.mx",
-            superPassword = "claveSegura2026"
+            logoUri = null,
+            adminName = "Director General",
+            adminEmail = "director@horizonte.mx",
+            adminAddress = "Salida a Acaponeta, Boulevard Tecuala, Nayarit",
+            adminPassword = "claveSegura2026",
+            adminAvatarUri = null
         )
         assertTrue(setupRes.isSuccess)
         assertEquals("Inmobiliaria Horizonte", vm.companyProfile.value.name)
         assertTrue(vm.companyProfile.value.setupCompleted)
+        assertFalse("One-time setup must not repeat after completion", vm.requiresPostLoginSetup.value)
+        assertTrue(
+            "Fixed SUPERADMIN must remain registered",
+            vm.registeredUsers.value.any { it.email == "soporte@arcontrolinteligente.com" && it.role == ErpRole.SUPERADMIN }
+        )
 
         val resetReq = vm.requestPasswordReset(
             email = "asesor@horizonte.mx",
@@ -48,6 +56,43 @@ class MainViewModelAuditAndAuthTest {
         )
         assertTrue(resetReq.isSuccess)
         assertEquals("PENDIENTE", vm.passwordResetRequests.value.first().status)
+    }
+
+    @Test
+    fun `staff habitual signature and avatar update persists while signed contracts lock except Convenio Modificatorio`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = MainViewModel(app, SavedStateHandle())
+
+        val saUser = vm.authenticatedUser.value
+        val profileRes = vm.updateUserProfileAndSignature(
+            userId = saUser.id,
+            fullName = "Soporte Oficial",
+            avatarUri = "content://media/avatar_1",
+            signatureDataUrl = "data:image/png;base64,QUJD"
+        )
+        assertTrue(profileRes.isSuccess)
+        assertEquals("content://media/avatar_1", vm.authenticatedUser.value.avatarUri)
+        assertEquals("data:image/png;base64,QUJD", vm.authenticatedUser.value.signatureDataUrl)
+
+        val sealRes = vm.lockSignedContract(
+            folio = "CTR-MZA-L01",
+            clientName = "Carlos Pérez",
+            advisorName = "Asesor Uno",
+            clientSigDataUrl = "data:image/png;base64,Q0xJ",
+            advisorSigDataUrl = "data:image/png;base64,QUJD"
+        )
+        assertTrue(sealRes.isSuccess)
+        assertTrue(vm.isContractLocked("CTR-MZA-L01"))
+
+        val convAttempt = vm.lockSignedContract(
+            folio = "CONV-99123",
+            clientName = "Carlos Pérez",
+            advisorName = "Asesor Uno",
+            clientSigDataUrl = "data:image/png;base64,Q0xJ",
+            advisorSigDataUrl = "data:image/png;base64,QUJD"
+        )
+        assertTrue("Convenio Modificatorio must stay editable", convAttempt.isFailure)
+        assertFalse(vm.isContractLocked("CONV-99123"))
     }
 
     @Test

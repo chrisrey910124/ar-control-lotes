@@ -443,8 +443,12 @@ fun ArPillFooter(
         }
     }
 
-    val isSynced = syncState == CloudSyncState.SYNCED
-    val statusColor = if (isSynced) LotAvailable else LotReserved
+    val isCloudActive = syncState == CloudSyncState.SYNCED || syncState == CloudSyncState.IDLE || syncState == CloudSyncState.SYNCING
+    val statusColor = when (syncState) {
+        CloudSyncState.SYNCED, CloudSyncState.IDLE -> LotAvailable
+        CloudSyncState.SYNCING -> ArAccentGold
+        CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> LotReserved
+    }
     val neonCyan = Color(0xFF00F5FF)
     val canSupport = currentRole == ErpRole.SUPERADMIN || currentRole == ErpRole.ADMINISTRADOR
     val displayedBrand = DEVELOPER_BRAND_TEXT.take(brandCharCount.coerceIn(0, DEVELOPER_BRAND_TEXT.length))
@@ -828,9 +832,16 @@ fun ArInstitutionalFooter(
     currentRole: ErpRole,
     modifier: Modifier = Modifier
 ) {
-    val isSynced = syncState == CloudSyncState.SYNCED
-    val statusColor = if (isSynced) LotAvailable else LotReserved
-    val statusText = if (isSynced) "Supabase conectado" else "Respaldo local"
+    val statusColor = when (syncState) {
+        CloudSyncState.SYNCED, CloudSyncState.IDLE -> LotAvailable
+        CloudSyncState.SYNCING -> ArAccentGold
+        CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> LotReserved
+    }
+    val statusText = when (syncState) {
+        CloudSyncState.SYNCING -> "Sincronizando..."
+        CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> "Sin Conexión"
+        CloudSyncState.SYNCED, CloudSyncState.IDLE -> "Nube Activa"
+    }
 
     Column(
         modifier = modifier

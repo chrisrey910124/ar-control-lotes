@@ -143,7 +143,7 @@ export function PermissionsStep({ onComplete }) {
               Permisos del Dispositivo ({osName})
             </h2>
             <p style={{ margin: '3px 0 0 0', fontSize: '12px', color: '#9CA3AF' }}>
-              Puedes conceder acceso ahora u omitir sin bloquear la aplicación.
+              Puedes conceder acceso ahora o continuar sin bloquear la aplicación.
             </p>
           </div>
         </div>
@@ -226,7 +226,7 @@ export function PermissionsStep({ onComplete }) {
             onClick={onComplete}
             className="ar-btn ar-btn-sm ar-btn-secondary"
           >
-            Omitir por ahora
+            Continuar al Login
           </button>
           <button
             type="button"

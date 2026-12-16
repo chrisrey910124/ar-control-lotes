@@ -57,7 +57,10 @@ data class ErpUserAccount(
     val gerenteScopes: Set<GerenteScope> = emptySet(),
     val isActive: Boolean = true,
     val registeredBy: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val avatarUri: String = "",
+    val signatureDataUrl: String = "",
+    val address: String = ""
 )
 
 data class PaymentRadarSummary(

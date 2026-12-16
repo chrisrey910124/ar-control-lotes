@@ -554,20 +554,26 @@ fun ReceiptPreValidationPreviewDialog(
     bodyText: String,
     companyProfile: CompanyProfileState = CompanyProfileState(),
     advisorName: String = "Asesor Comercial",
+    initialClientSigBase64: String? = null,
+    initialAdvisorSigBase64: String? = null,
+    isContractDocument: Boolean = false,
+    isContractLocked: Boolean = false,
+    lockVerificationInfo: String? = null,
+    onSealContract: ((clientSig: String, advisorSig: String?) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     var printFormatName by rememberSaveable { mutableStateOf(ReceiptPrintFormat.CARTA.name) }
     val printFormat = ReceiptPrintFormat.entries.firstOrNull { it.name == printFormatName } ?: ReceiptPrintFormat.CARTA
-    var clientSignatureDataUrl by rememberSaveable { mutableStateOf<String?>(null) }
-    var advisorSignatureDataUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var clientSignatureDataUrl by rememberSaveable(folio) { mutableStateOf(initialClientSigBase64) }
+    var advisorSignatureDataUrl by rememberSaveable(folio) { mutableStateOf(initialAdvisorSigBase64) }
     var showSignatureDialog by rememberSaveable { mutableStateOf(false) }
 
     val validation = remember(folio, recipientName, amount, concept, paymentMethod) {
         RbacManager.validateReceiptPreEmission(folio, recipientName, amount, concept, paymentMethod)
     }
 
-    val enrichedBody = remember(bodyText, companyProfile) {
+    val enrichedBody = remember(bodyText, companyProfile, lockVerificationInfo) {
         val headerLines = buildList {
             add("INMOBILIARIA: ${companyProfile.name} (${companyProfile.city})")
             if (companyProfile.rfc.isNotBlank()) add("RFC: ${companyProfile.rfc}")
@@ -577,6 +583,9 @@ fun ReceiptPreValidationPreviewDialog(
                     companyProfile.phone.takeIf { it.isNotBlank() }?.let { "TEL: $it" },
                     companyProfile.email.takeIf { it.isNotBlank() }?.let { "EMAIL: $it" }
                 ).joinToString(" | "))
+            }
+            if (!lockVerificationInfo.isNullOrBlank()) {
+                add("SELLO DE VERIFICACIÓN: $lockVerificationInfo")
             }
         }
         if (headerLines.isEmpty()) bodyText else headerLines.joinToString("\n") + "\n\n" + bodyText
@@ -602,8 +611,14 @@ fun ReceiptPreValidationPreviewDialog(
                     color = if (validation.valid) LotAvailable.copy(alpha = 0.14f) else LotSold.copy(alpha = 0.14f)
                 ) {
                     Text(
-                        text = if (validation.valid) "Validación previa superada: folio, titular, concepto e importe válidos."
-                        else "Errores previos a emisión:\n• " + validation.errors.joinToString("\n• "),
+                        text = if (isContractLocked) {
+                            "Contrato sellado e inmutable ($lockVerificationInfo). Solo admite Convenio Modificatorio en Cobranza."
+                        } else if (validation.valid) {
+                            if (isContractDocument) "Previsualización limpia en Carta/Oficio sin firmas. Captura firmas en pantalla para sellar."
+                            else "Validación previa superada: folio, titular, concepto e importe válidos."
+                        } else {
+                            "Errores previos a emisión:\n• " + validation.errors.joinToString("\n• ")
+                        },
                         fontSize = 11.sp,
                         color = if (validation.valid) LotAvailable else LotSold,
                         modifier = Modifier.padding(8.dp)
@@ -635,20 +650,36 @@ fun ReceiptPreValidationPreviewDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Firmas Autógrafas (PDF / Impresión)", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            Text(
+                                text = if (isContractDocument) "Firmas Autógrafas del Contrato" else "Firmas Autógrafas (PDF / Impresión)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
                             val cOk = if (!clientSignatureDataUrl.isNullOrBlank()) "Cliente ✓" else "Cliente pendiente"
-                            val aOk = if (!advisorSignatureDataUrl.isNullOrBlank()) "Asesor ✓" else "Asesor pendiente"
+                            val aOk = if (!advisorSignatureDataUrl.isNullOrBlank()) "Asesor ✓ (Cargada)" else "Asesor pendiente"
                             Text("$cOk · $aOk", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        ArOutlinedActionButton(
-                            onClick = { showSignatureDialog = true },
-                            modifier = Modifier.testTag("btn_open_signature_pad"),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Firmar", fontSize = 10.sp)
+                        if (!isContractLocked) {
+                            ArOutlinedActionButton(
+                                onClick = { showSignatureDialog = true },
+                                modifier = Modifier.testTag("btn_open_signature_pad"),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(if (isContractDocument) "Firmar en Pantalla" else "Firmar", fontSize = 10.sp)
+                            }
                         }
+                    }
+                }
+
+                if (isContractDocument && !isContractLocked && !clientSignatureDataUrl.isNullOrBlank() && onSealContract != null) {
+                    ArActionButton(
+                        onClick = { onSealContract(clientSignatureDataUrl!!, advisorSignatureDataUrl) },
+                        colors = ButtonDefaults.buttonColors(containerColor = LotAvailable),
+                        modifier = Modifier.fillMaxWidth().testTag("btn_seal_signed_contract")
+                    ) {
+                        Text("Sellar Contrato Firmado (Inmutable)", color = ArNavyDark, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                     }
                 }
 
@@ -683,12 +714,13 @@ fun ReceiptPreValidationPreviewDialog(
                             clientName = recipientName,
                             advisorName = advisorName,
                             clientSignatureDataUrl = clientSignatureDataUrl,
-                            advisorSignatureDataUrl = advisorSignatureDataUrl
+                            advisorSignatureDataUrl = advisorSignatureDataUrl,
+                            verificationStamp = lockVerificationInfo
                         )
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Text("Imprimir / PDF", fontSize = 11.sp)
+                    Text(if (clientSignatureDataUrl.isNullOrBlank() && isContractDocument) "PDF Limpio" else "PDF / Imprimir", fontSize = 11.sp)
                 }
                 ArOutlinedActionButton(
                     enabled = validation.valid,
@@ -720,7 +752,7 @@ fun ReceiptPreValidationPreviewDialog(
         }
     )
 
-    if (showSignatureDialog) {
+    if (showSignatureDialog && !isContractLocked) {
         SignatureCanvasDialog(
             clientName = recipientName,
             advisorName = advisorName,
@@ -731,6 +763,9 @@ fun ReceiptPreValidationPreviewDialog(
                 clientSignatureDataUrl = cSig
                 advisorSignatureDataUrl = aSig
                 showSignatureDialog = false
+                if (isContractDocument && !cSig.isNullOrBlank() && onSealContract != null) {
+                    onSealContract(cSig, aSig)
+                }
             }
         )
     }
@@ -745,7 +780,8 @@ private fun printReceiptViaPrintManager(
     clientName: String = "Cliente",
     advisorName: String = "Asesor",
     clientSignatureDataUrl: String? = null,
-    advisorSignatureDataUrl: String? = null
+    advisorSignatureDataUrl: String? = null,
+    verificationStamp: String? = null
 ) {
     val webView = WebView(context)
     val fontSizePx = when (format) {
@@ -765,20 +801,34 @@ private fun printReceiptViaPrintManager(
     val monogram = companyProfile.name.trim().split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }.ifBlank { "AR" }
 
     val signatureHtml = if (!clientSignatureDataUrl.isNullOrBlank() || !advisorSignatureDataUrl.isNullOrBlank()) {
-        val cImg = if (!clientSignatureDataUrl.isNullOrBlank()) "<img src=\"$clientSignatureDataUrl\" style=\"max-height:56px; max-width:100%; display:block; margin:4px auto;\"/>" else "<div style=\"height:46px;\"></div>"
-        val aImg = if (!advisorSignatureDataUrl.isNullOrBlank()) "<img src=\"$advisorSignatureDataUrl\" style=\"max-height:56px; max-width:100%; display:block; margin:4px auto;\"/>" else "<div style=\"height:46px;\"></div>"
+        val cImg = if (!clientSignatureDataUrl.isNullOrBlank()) {
+            "<img src=\"$clientSignatureDataUrl\" style=\"height:58px; width:auto; max-width:92%; object-fit:contain; display:block; margin:0 auto -6px auto;\"/>"
+        } else {
+            "<div style=\"height:52px;\"></div>"
+        }
+        val aImg = if (!advisorSignatureDataUrl.isNullOrBlank()) {
+            "<img src=\"$advisorSignatureDataUrl\" style=\"height:58px; width:auto; max-width:92%; object-fit:contain; display:block; margin:0 auto -6px auto;\"/>"
+        } else {
+            "<div style=\"height:52px;\"></div>"
+        }
+        val stampBanner = if (!verificationStamp.isNullOrBlank()) {
+            "<div style=\"margin-top:8px; text-align:center; font-size:9px; color:#047857; font-weight:700; background:#ecfdf5; border:1px solid #a7f3d0; border-radius:4px; padding:4px;\">SELLO DE VERIFICACIÓN: ${TextUtils.htmlEncode(verificationStamp)}</div>"
+        } else ""
         """
-        <div style="display:flex; gap:14px; margin-top:18px; border-top:1px dashed #cbd5e1; padding-top:12px;">
-          <div style="flex:1; border:1px solid #0284c7; border-radius:6px; padding:8px; text-align:center; background:#f8fafc;">
-            <div style="font-size:9px; font-weight:700; color:#0284c7;">FIRMA DEL CLIENTE / TITULAR</div>
-            $cImg
-            <div style="border-top:1px solid #64748b; font-size:9.5px; padding-top:3px;">${TextUtils.htmlEncode(clientName)}</div>
+        <div style="margin-top:20px; border-top:1px dashed #cbd5e1; padding-top:14px; page-break-inside:avoid;">
+          <div style="display:flex; justify-content:space-around; align-items:flex-end; gap:18px;">
+            <div style="flex:1; max-width:46%; text-align:center;">
+              <div style="font-size:9px; font-weight:700; color:#0284c7; margin-bottom:4px;">FIRMA DEL CLIENTE / COMPRADOR</div>
+              <div style="display:flex; justify-content:center; align-items:flex-end; min-height:60px;">$cImg</div>
+              <div style="border-top:1.5px solid #334155; font-size:9.5px; font-weight:600; padding-top:4px;">${TextUtils.htmlEncode(clientName)}</div>
+            </div>
+            <div style="flex:1; max-width:46%; text-align:center;">
+              <div style="font-size:9px; font-weight:700; color:#0284c7; margin-bottom:4px;">FIRMA DEL ASESOR / INMOBILIARIA</div>
+              <div style="display:flex; justify-content:center; align-items:flex-end; min-height:60px;">$aImg</div>
+              <div style="border-top:1.5px solid #334155; font-size:9.5px; font-weight:600; padding-top:4px;">${TextUtils.htmlEncode(advisorName)}</div>
+            </div>
           </div>
-          <div style="flex:1; border:1px solid #0284c7; border-radius:6px; padding:8px; text-align:center; background:#f8fafc;">
-            <div style="font-size:9px; font-weight:700; color:#0284c7;">FIRMA DEL ASESOR / INMOBILIARIA</div>
-            $aImg
-            <div style="border-top:1px solid #64748b; font-size:9.5px; padding-top:3px;">${TextUtils.htmlEncode(advisorName)}</div>
-          </div>
+          $stampBanner
         </div>
         """.trimIndent()
     } else ""

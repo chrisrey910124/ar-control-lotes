@@ -98,18 +98,6 @@ fun LoginScreen(
     currentRole: ErpRole,
     onLogin: (email: String, password: String, onResult: (Result<ErpUserAccount>) -> Unit) -> Unit,
     onRequestPasswordReset: (email: String, fullName: String, notes: String) -> Result<PasswordResetRequest>,
-    onCompleteSetup: (
-        agencyName: String,
-        city: String,
-        rfc: String,
-        phone: String,
-        agencyEmail: String,
-        fiscalAddress: String,
-        slogan: String,
-        superName: String,
-        superEmail: String,
-        superPassword: String
-    ) -> Result<ErpUserAccount>,
     onSyncClick: () -> Unit,
     onReportClick: () -> Unit
 ) {
@@ -121,7 +109,6 @@ fun LoginScreen(
     var noticeMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     var showForgotDialog by rememberSaveable { mutableStateOf(false) }
-    var showSetupDialog by rememberSaveable { mutableStateOf(!companyProfile.setupCompleted) }
 
     val neonCyan = Color(0xFF00F5FF)
     val neonPurple = Color(0xFFB026FF)
@@ -189,8 +176,7 @@ fun LoginScreen(
                                     }
                                 }
                             },
-                            onForgotClick = { showForgotDialog = true },
-                            onOpenSetupClick = { showSetupDialog = true }
+                            onForgotClick = { showForgotDialog = true }
                         )
                     }
                     Column(
@@ -244,8 +230,7 @@ fun LoginScreen(
                                 }
                             }
                         },
-                        onForgotClick = { showForgotDialog = true },
-                        onOpenSetupClick = { showSetupDialog = true }
+                        onForgotClick = { showForgotDialog = true }
                     )
                 }
             }
@@ -261,25 +246,6 @@ fun LoginScreen(
                 res.onSuccess { created ->
                     noticeMessage = "Solicitud ${created.id} enviada al Administrador y Super Usuario."
                     showForgotDialog = false
-                }
-                res
-            }
-        )
-    }
-
-    if (showSetupDialog) {
-        FirstRunSetupDialog(
-            currentProfile = companyProfile,
-            onDismiss = { showSetupDialog = false },
-            onComplete = { agencyName, city, rfc, phone, agencyEmail, address, slogan, superName, superEmail, superPass ->
-                val res = onCompleteSetup(
-                    agencyName, city, rfc, phone, agencyEmail, address, slogan,
-                    superName, superEmail, superPass
-                )
-                res.onSuccess { account ->
-                    email = account.email
-                    noticeMessage = "Inmobiliaria '$agencyName' y Super Usuario '${account.fullName}' configurados. Inicia sesión."
-                    showSetupDialog = false
                 }
                 res
             }
@@ -339,12 +305,17 @@ private fun DeveloperBrandHeader(
             }
         }
 
-        val isSynced = syncState == CloudSyncState.SYNCED
+        val isOnlineActive = syncState == CloudSyncState.SYNCED || syncState == CloudSyncState.IDLE || syncState == CloudSyncState.SYNCING
+        val badgeText = when (syncState) {
+            CloudSyncState.SYNCING -> "Sincronizando..."
+            CloudSyncState.OFFLINE_CACHED, CloudSyncState.ERROR -> "Sin Conexión"
+            CloudSyncState.SYNCED, CloudSyncState.IDLE -> "Nube Activa"
+        }
         Surface(
             onClick = onSyncClick,
             shape = RoundedCornerShape(999.dp),
-            color = if (isSynced) neonGreen.copy(alpha = 0.14f) else LotReserved.copy(alpha = 0.14f),
-            border = BorderStroke(1.dp, if (isSynced) neonGreen.copy(alpha = 0.45f) else LotReserved.copy(alpha = 0.45f)),
+            color = if (isOnlineActive) neonGreen.copy(alpha = 0.14f) else LotReserved.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, if (isOnlineActive) neonGreen.copy(alpha = 0.45f) else LotReserved.copy(alpha = 0.45f)),
             modifier = Modifier.minimumInteractiveComponentSize()
         ) {
             Row(
@@ -353,14 +324,14 @@ private fun DeveloperBrandHeader(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Icon(
-                    imageVector = if (isSynced) Icons.Default.CloudDone else Icons.Default.CloudOff,
+                    imageVector = if (isOnlineActive) Icons.Default.CloudDone else Icons.Default.CloudOff,
                     contentDescription = "Estado de conexión",
-                    tint = if (isSynced) neonGreen else LotReserved,
+                    tint = if (isOnlineActive) neonGreen else LotReserved,
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = if (isSynced) "Nube Activa" else "Caché Local",
-                    color = if (isSynced) neonGreen else LotReserved,
+                    text = badgeText,
+                    color = if (isOnlineActive) neonGreen else LotReserved,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -488,8 +459,7 @@ private fun LoginFormCard(
     noticeMessage: String?,
     companyName: String,
     onSubmit: () -> Unit,
-    onForgotClick: () -> Unit,
-    onOpenSetupClick: () -> Unit
+    onForgotClick: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -606,16 +576,11 @@ private fun LoginFormCard(
                 ) {
                     Text("¿Olvidaste tu contraseña?", fontSize = 11.sp, color = Color(0xFF00F5FF))
                 }
-                TextButton(
-                    onClick = onOpenSetupClick,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("btn_open_first_setup")
-                ) {
-                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(14.dp), tint = ArAccentGold)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Configurar Empresa", fontSize = 11.sp, color = ArAccentGold)
-                }
+                Text(
+                    text = "ChrisRey91 · AR CONTROL INTELIGENTE",
+                    fontSize = 10.sp,
+                    color = Color(0xFF94A3B8)
+                )
             }
         }
     }
@@ -688,95 +653,10 @@ private fun ForgotPasswordDialog(
                 }
             ) { Text("Enviar Solicitud") }
         },
-        dismissButton = {
+                dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.minimumInteractiveComponentSize()) {
                 Text("Cancelar")
             }
-        }
-    )
-}
-
-@Composable
-private fun FirstRunSetupDialog(
-    currentProfile: CompanyProfileState,
-    onDismiss: () -> Unit,
-    onComplete: (
-        agencyName: String,
-        city: String,
-        rfc: String,
-        phone: String,
-        agencyEmail: String,
-        fiscalAddress: String,
-        slogan: String,
-        superName: String,
-        superEmail: String,
-        superPassword: String
-    ) -> Result<ErpUserAccount>
-) {
-    var agencyName by rememberSaveable { mutableStateOf(if (currentProfile.setupCompleted) currentProfile.name else "") }
-    var city by rememberSaveable { mutableStateOf(currentProfile.city) }
-    var rfc by rememberSaveable { mutableStateOf(currentProfile.rfc) }
-    var phone by rememberSaveable { mutableStateOf(currentProfile.phone) }
-    var agencyEmail by rememberSaveable { mutableStateOf(currentProfile.email) }
-    var fiscalAddress by rememberSaveable { mutableStateOf(currentProfile.fiscalAddress) }
-    var slogan by rememberSaveable { mutableStateOf(currentProfile.slogan) }
-
-    var superName by rememberSaveable { mutableStateOf("") }
-    var superEmail by rememberSaveable { mutableStateOf("") }
-    var superPassword by rememberSaveable { mutableStateOf("") }
-    var error by rememberSaveable { mutableStateOf<String?>(null) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Asistente Inicial: Inmobiliaria y SuperAdmin", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("1. Datos de la Inmobiliaria", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = ArPrimaryBlue)
-                OutlinedTextField(value = agencyName, onValueChange = { agencyName = it; error = null }, label = { Text("Nombre oficial de la inmobiliaria *") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                OutlinedTextField(value = slogan, onValueChange = { slogan = it }, label = { Text("Eslogan") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("Ciudad") }, modifier = Modifier.weight(1f), singleLine = true)
-                    OutlinedTextField(value = rfc, onValueChange = { rfc = it }, label = { Text("RFC") }, modifier = Modifier.weight(1f), singleLine = true)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = phone, onValueChange = { phone = it }, label = { Text("Teléfono") }, modifier = Modifier.weight(1f), singleLine = true)
-                    OutlinedTextField(value = agencyEmail, onValueChange = { agencyEmail = it }, label = { Text("Correo empresa") }, modifier = Modifier.weight(1f), singleLine = true)
-                }
-                OutlinedTextField(value = fiscalAddress, onValueChange = { fiscalAddress = it }, label = { Text("Domicilio fiscal") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-
-                HorizontalDivider()
-                Text("2. Cuenta Principal Super Usuario", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = ArAccentGold)
-                OutlinedTextField(value = superName, onValueChange = { superName = it; error = null }, label = { Text("Nombre completo SuperAdmin *") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                OutlinedTextField(value = superEmail, onValueChange = { superEmail = it; error = null }, label = { Text("Correo SuperAdmin *") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                OutlinedTextField(
-                    value = superPassword,
-                    onValueChange = { superPassword = it; error = null },
-                    label = { Text("Contraseña (mín. 6 caracteres) *") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                if (error != null) {
-                    Text(error!!, color = LotSold, fontSize = 11.sp)
-                }
-            }
-        },
-        confirmButton = {
-            ArActionButton(
-                onClick = {
-                    val res = onComplete(
-                        agencyName, city, rfc, phone, agencyEmail, fiscalAddress, slogan,
-                        superName, superEmail, superPassword
-                    )
-                    res.onFailure { err -> error = err.message }
-                }
-            ) { Text("Guardar Configuración") }
-        },
-        dismissButton = {
-            ArOutlinedActionButton(onClick = onDismiss) { Text("Ya tengo cuenta") }
         }
     )
 }

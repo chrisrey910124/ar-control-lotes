@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { BuildingIcon, UsersIcon, ShieldLockIcon, DownloadIcon, PlusIcon, ReceiptIcon, SparklesIcon, CheckIcon, MailIcon, CloudCheckIcon } from '../components/Icons';
+import { BuildingIcon, UsersIcon, ShieldLockIcon, DownloadIcon, PlusIcon, ReceiptIcon, SparklesIcon, CheckIcon, MailIcon, CloudCheckIcon, CameraIcon, PaperclipIcon, PenToolIcon } from '../components/Icons';
 import { ActionSpinner } from '../components/UIPrimitives';
 import { VoiceMicButton } from '../components/VoiceMicButton';
+import { SignaturePadModal } from '../components/SignaturePadModal';
+import { CameraCaptureModal } from '../components/CameraCaptureModal';
 import {
   ROLES,
   MODULE_LIST,
@@ -22,6 +24,7 @@ export default function SettingsView({
   onToggleDarkMode,
   onSaveSettings,
   currentUser,
+  onUserUpdated,
   initialTab = 'company',
   onOpenDeveloperReport,
   onToast
@@ -60,7 +63,9 @@ export default function SettingsView({
   const [users, setUsers] = useState([]);
   const [projects, setProjects] = useState([]);
   const [selectedUserId, setSelectedUserId] = useState('');
-  const [newUser, setNewUser] = useState({ name: '', email: '', password: '', role: ROLES.ASESOR, assignedProject: '' });
+  const [newUser, setNewUser] = useState({ name: '', email: '', password: '', role: ROLES.ASESOR, assignedProject: '', avatarUrl: '', signatureDataUrl: '', signaturePdfUrl: '' });
+  const [sigPadTarget, setSigPadTarget] = useState(null); // null | 'newUser' | { userId, name }
+  const [cameraTarget, setCameraTarget] = useState(null); // null | 'newUser' | { userId }
   const [roleGerenteScopes, setRoleGerenteScopes] = useState(() => DataService.getGerenteScopes(null));
   const [userGerenteScopes, setUserGerenteScopes] = useState(() => DataService.getGerenteScopes(null));
   const [resetRequests, setResetRequests] = useState([]);
@@ -174,7 +179,10 @@ export default function SettingsView({
         email: newUser.email,
         password: newUser.password,
         roleCode: newUser.role,
-        assignedProject: newUser.assignedProject
+        assignedProject: newUser.assignedProject,
+        avatarUrl: newUser.avatarUrl,
+        signatureDataUrl: newUser.signatureDataUrl,
+        signaturePdfUrl: newUser.signaturePdfUrl
       });
       if (!res.success) {
         notify(res.error || 'No se pudo registrar el usuario.', 'error');
@@ -188,11 +196,44 @@ export default function SettingsView({
         module: 'Usuarios y Permisos',
         details: `Usuario "${res.user.email}" registrado con rol ${res.user.role}${res.user.assignedProject ? ` en proyecto ${res.user.assignedProject}` : ''}.`
       });
-      setNewUser({ name: '', email: '', password: '', role: ROLES.ASESOR, assignedProject: '' });
+      setNewUser({ name: '', email: '', password: '', role: ROLES.ASESOR, assignedProject: '', avatarUrl: '', signatureDataUrl: '', signaturePdfUrl: '' });
       notify(`✅ Usuario ${res.user.name} (${res.user.role}) registrado.`);
     } finally {
       setAddingUser(false);
     }
+  };
+
+  const handleStaffMediaFile = (e, targetUserId, kind) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1500000) {
+      notify('La imagen excede 1.5 MB.', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      if (typeof reader.result !== 'string') return;
+      if (targetUserId === 'newUser') {
+        if (kind === 'avatar') {
+          setNewUser(prev => ({ ...prev, avatarUrl: reader.result }));
+        } else {
+          setNewUser(prev => ({ ...prev, signatureDataUrl: reader.result, signaturePdfUrl: reader.result }));
+        }
+        return;
+      }
+      const patch = kind === 'avatar'
+        ? { avatarUrl: reader.result }
+        : { signatureDataUrl: reader.result, signaturePdfUrl: reader.result };
+      const res = await DataService.updateUserRecord({ userId: targetUserId, patch, actorUser: currentUser });
+      if (res.success) {
+        setUsers(res.users);
+        if (currentUser && res.user?.id === currentUser.id && onUserUpdated) {
+          onUserUpdated({ ...currentUser, ...res.user });
+        }
+        notify(`✅ ${kind === 'avatar' ? 'Foto de perfil' : 'Firma autógrafa'} actualizada.`);
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleProjectAssignmentChange = async (userId, projectName) => {
@@ -464,21 +505,37 @@ export default function SettingsView({
           </div>
 
           {isAdminOrSuper && (
-            <form onSubmit={handleAddUser} className="ar-card ar-toolbar" style={{ padding: '18px' }}>
-              <input className="ar-input" placeholder="Nombre completo" required value={newUser.name} onChange={e => setNewUser({ ...newUser, name: e.target.value })} style={{ flex: '1 1 170px' }} />
-              <input className="ar-input" type="email" placeholder="correo@empresa.com" required value={newUser.email} onChange={e => setNewUser({ ...newUser, email: e.target.value })} style={{ flex: '1 1 190px' }} />
-              <input className="ar-input" type="password" placeholder="Contraseña inicial (>= 6)" value={newUser.password} onChange={e => setNewUser({ ...newUser, password: e.target.value })} style={{ flex: '1 1 150px' }} />
-              <select className="ar-input" value={newUser.role} onChange={e => setNewUser({ ...newUser, role: e.target.value })}>
-                {assignableRoles.map(r => <option key={r} value={r}>{r}</option>)}
-              </select>
-              <select className="ar-input" value={newUser.assignedProject} onChange={e => setNewUser({ ...newUser, assignedProject: e.target.value })}>
-                <option value="">Proyecto asignado (Opcional)</option>
-                {projects.map(p => <option key={p.code || p.name} value={p.name}>{p.name}</option>)}
-              </select>
-              <button type="submit" disabled={addingUser} className="ar-btn ar-btn-purple">
-                {addingUser ? <ActionSpinner /> : <PlusIcon size={16} />}
-                {addingUser ? 'Registrando...' : 'Registrar Usuario'}
-              </button>
+            <form onSubmit={handleAddUser} className="ar-card" style={{ padding: '18px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div className="ar-toolbar">
+                <input className="ar-input" placeholder="Nombre completo" required value={newUser.name} onChange={e => setNewUser({ ...newUser, name: e.target.value })} style={{ flex: '1 1 170px' }} />
+                <input className="ar-input" type="email" placeholder="correo@empresa.com" required value={newUser.email} onChange={e => setNewUser({ ...newUser, email: e.target.value })} style={{ flex: '1 1 190px' }} />
+                <input className="ar-input" type="password" placeholder="Contraseña inicial (>= 6)" value={newUser.password} onChange={e => setNewUser({ ...newUser, password: e.target.value })} style={{ flex: '1 1 150px' }} />
+                <select className="ar-input" value={newUser.role} onChange={e => setNewUser({ ...newUser, role: e.target.value })}>
+                  {assignableRoles.map(r => <option key={r} value={r}>{r}</option>)}
+                </select>
+                <select className="ar-input" value={newUser.assignedProject} onChange={e => setNewUser({ ...newUser, assignedProject: e.target.value })}>
+                  <option value="">Proyecto asignado (Opcional)</option>
+                  {projects.map(p => <option key={p.code || p.name} value={p.name}>{p.name}</option>)}
+                </select>
+              </div>
+              <div className="ar-toolbar" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
+                <div className="ar-toolbar" style={{ gap: '8px' }}>
+                  <label className="ar-btn ar-btn-sm ar-btn-outline-cyan" style={{ cursor: 'pointer' }}>
+                    <PaperclipIcon size={13} /> {newUser.avatarUrl ? 'Foto Cargada' : 'Foto Perfil'}
+                    <input type="file" accept="image/*" onChange={e => handleStaffMediaFile(e, 'newUser', 'avatar')} style={{ display: 'none' }} />
+                  </label>
+                  <button type="button" onClick={() => setCameraTarget('newUser')} className="ar-btn ar-btn-sm ar-btn-secondary">
+                    <CameraIcon size={13} /> Cámara
+                  </button>
+                  <button type="button" onClick={() => setSigPadTarget('newUser')} className="ar-btn ar-btn-sm ar-btn-outline-purple">
+                    <PenToolIcon size={13} /> {newUser.signatureDataUrl ? 'Firma Registrada ✓' : 'Registrar Firma'}
+                  </button>
+                </div>
+                <button type="submit" disabled={addingUser} className="ar-btn ar-btn-purple">
+                  {addingUser ? <ActionSpinner /> : <PlusIcon size={16} />}
+                  {addingUser ? 'Registrando...' : 'Registrar Usuario'}
+                </button>
+              </div>
             </form>
           )}
 
@@ -609,15 +666,42 @@ export default function SettingsView({
           {selectedUser && (
             <div className="ar-card" style={{ padding: '20px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-                <h3 style={{ fontSize: '16px', fontWeight: 800, margin: 0 }}>
-                  Matriz Granular de Permisos: <span style={{ color: 'var(--accent-cyan)' }}>{selectedUser.name}</span> ({normalizeRoleCode(selectedUser.role)})
-                </h3>
-                {['SUPERADMIN', 'ADMINISTRADOR'].includes(normalizeRoleCode(selectedUser.role)) && (
-                  <span style={{ fontSize: '12px', color: 'var(--accent-green)', fontWeight: 700 }}>
-                    Acceso Total Garantizado por Rol Administrativo
-                  </span>
-                )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <div style={{ width: '40px', height: '40px', borderRadius: '50%', overflow: 'hidden', backgroundColor: 'var(--accent-purple)', color: '#FFF', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: '13px' }}>
+                    {selectedUser.avatarUrl ? <img src={selectedUser.avatarUrl} alt={selectedUser.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : (selectedUser.avatar || 'AR')}
+                  </div>
+                  <h3 style={{ fontSize: '16px', fontWeight: 800, margin: 0 }}>
+                    Perfil y Permisos: <span style={{ color: 'var(--accent-cyan)' }}>{selectedUser.name}</span> ({normalizeRoleCode(selectedUser.role)})
+                  </h3>
+                </div>
+                <div className="ar-toolbar" style={{ gap: '6px' }}>
+                  {isAdminOrSuper && (
+                    <>
+                      <label className="ar-btn ar-btn-sm ar-btn-outline-cyan" style={{ cursor: 'pointer' }}>
+                        <PaperclipIcon size={13} /> Foto
+                        <input type="file" accept="image/*" onChange={e => handleStaffMediaFile(e, selectedUser.id, 'avatar')} style={{ display: 'none' }} />
+                      </label>
+                      <button type="button" onClick={() => setCameraTarget({ userId: selectedUser.id })} className="ar-btn ar-btn-sm ar-btn-secondary">
+                        <CameraIcon size={13} /> Cámara
+                      </button>
+                      <button type="button" onClick={() => setSigPadTarget({ userId: selectedUser.id, name: selectedUser.name })} className="ar-btn ar-btn-sm ar-btn-outline-purple">
+                        <PenToolIcon size={13} /> {selectedUser.signatureDataUrl ? 'Actualizar Firma' : 'Registrar Firma'}
+                      </button>
+                    </>
+                  )}
+                  {['SUPERADMIN', 'ADMINISTRADOR'].includes(normalizeRoleCode(selectedUser.role)) && (
+                    <span style={{ fontSize: '12px', color: 'var(--accent-green)', fontWeight: 700 }}>
+                      Acceso Total
+                    </span>
+                  )}
+                </div>
               </div>
+              {selectedUser.signatureDataUrl && (
+                <div style={{ marginBottom: '12px', padding: '10px 12px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-subtle)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--accent-green)' }}>✓ Firma autógrafa registrada para contratos de este colaborador</span>
+                  <img src={selectedUser.signatureDataUrl} alt={`Firma de ${selectedUser.name}`} style={{ height: '42px', backgroundColor: '#FFF', padding: '3px 8px', borderRadius: '6px', border: '1px solid #CBD5E1' }} />
+                </div>
+              )}
 
               {normalizeRoleCode(selectedUser.role) === ROLES.GERENTE && (
                 <div style={{ marginBottom: '16px', padding: '14px', borderRadius: '12px', backgroundColor: 'rgba(176,38,255,0.06)', border: '1px solid rgba(176,38,255,0.28)' }}>
@@ -992,7 +1076,7 @@ export default function SettingsView({
             </div>
             <div>
               <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Domicilio Fiscal / Comercial</label>
-              <input className="ar-input" placeholder="Captura dirección fiscal real" style={{ width: '100%' }} value={formData.fiscalAddress} onChange={e => setFormData({ ...formData, fiscalAddress: e.target.value })} />
+              <input className="ar-input" placeholder="Salida a Acaponeta, Boulevard Tecuala, Nayarit" style={{ width: '100%' }} value={formData.fiscalAddress} onChange={e => setFormData({ ...formData, fiscalAddress: e.target.value })} />
             </div>
           </div>
 
@@ -1356,6 +1440,55 @@ export default function SettingsView({
           </div>
         </div>
       )}
+      <SignaturePadModal
+        isOpen={Boolean(sigPadTarget)}
+        onClose={() => setSigPadTarget(null)}
+        mode="profile"
+        defaultSignerName={sigPadTarget === 'newUser' ? newUser.name : (sigPadTarget?.name || '')}
+        user={currentUser}
+        onToast={notify}
+        onConfirm={async (res) => {
+          if (sigPadTarget === 'newUser') {
+            setNewUser(prev => ({ ...prev, signatureDataUrl: res.dataUrl, signaturePdfUrl: res.pdfImageDataUrl || res.dataUrl }));
+          } else if (sigPadTarget?.userId) {
+            const upd = await DataService.updateUserRecord({
+              userId: sigPadTarget.userId,
+              patch: { signatureDataUrl: res.dataUrl, signaturePdfUrl: res.pdfImageDataUrl || res.dataUrl },
+              actorUser: currentUser
+            });
+            if (upd.success) {
+              setUsers(upd.users);
+              if (currentUser && upd.user?.id === currentUser.id && onUserUpdated) {
+                onUserUpdated({ ...currentUser, ...upd.user });
+              }
+            }
+          }
+        }}
+      />
+
+      <CameraCaptureModal
+        isOpen={Boolean(cameraTarget)}
+        title="Tomar Fotografía de Perfil"
+        onClose={() => setCameraTarget(null)}
+        onCapture={async (dataUrl) => {
+          if (cameraTarget === 'newUser') {
+            setNewUser(prev => ({ ...prev, avatarUrl: dataUrl }));
+          } else if (cameraTarget?.userId) {
+            const upd = await DataService.updateUserRecord({
+              userId: cameraTarget.userId,
+              patch: { avatarUrl: dataUrl },
+              actorUser: currentUser
+            });
+            if (upd.success) {
+              setUsers(upd.users);
+              if (currentUser && upd.user?.id === currentUser.id && onUserUpdated) {
+                onUserUpdated({ ...currentUser, ...upd.user });
+              }
+              notify('✅ Foto de perfil guardada.');
+            }
+          }
+        }}
+      />
     </div>
   );
 }

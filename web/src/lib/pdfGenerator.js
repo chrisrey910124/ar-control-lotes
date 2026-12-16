@@ -299,22 +299,22 @@ class PdfDocumentBuilder {
         this.addSignatureStamp(pairs[0].sig);
         return;
       }
-      const boxH = 104;
-      this.ensureSpace(boxH + 14);
+      const boxH = 114;
+      this.ensureSpace(boxH + 16);
       const topY = this.y;
       const totalW = this.widthPt - this.margin * 2;
-      const colGap = 10;
+      const colGap = 12;
       const colW = (totalW - colGap) / 2;
+      const verCode = signature.verificationCode || signature.clientSignature?.verificationCode || signature.advisorSignature?.verificationCode || '';
       pairs.forEach((entry, idx) => {
         const bx = this.margin + idx * (colW + colGap);
         const s = entry.sig;
         this.drawRect(bx, topY - boxH, colW, boxH, [0.97, 0.99, 1.0], [0.01, 0.52, 0.78], 0.85);
-        this.drawText(entry.roleLabel, bx + 8, topY - 13, { size: 7.4, bold: true, rgb: [0.01, 0.52, 0.78] });
-        this.drawText((s.signerName || 'Firmante').slice(0, 34), bx + 8, topY - 25, { size: 8, bold: true });
-        this.drawText(`${s.pointerType || 'Digital'} · ${(s.stampedAt || '').replace('T', ' ').slice(0, 16)}`, bx + 8, topY - 36, { size: 6.8, rgb: [0.35, 0.42, 0.52] });
+        this.drawText(entry.roleLabel, bx + 8, topY - 12, { size: 7.2, bold: true, rgb: [0.01, 0.52, 0.78] });
 
         const jpegDataUrl = s.pdfImageDataUrl || s.dataUrl || '';
         const match = jpegDataUrl.match(/^data:image\/jpe?g;base64,(.+)$/i);
+        const sigLineY = topY - 72;
         if (match) {
           try {
             const bytes = decodeBase64Bytes(match[1]);
@@ -322,20 +322,27 @@ class PdfDocumentBuilder {
             if (dims) {
               const imgName = `/Im${this.images.length + 1}`;
               this.images.push({ name: imgName, bytes, width: dims.width, height: dims.height });
-              const drawW = Math.min(colW - 18, 128);
-              const drawH = Math.min(48, (drawW * dims.height) / Math.max(1, dims.width));
-              const ix = bx + 10;
-              const iy = topY - boxH + 8;
+              const maxDrawW = Math.min(colW - 28, 136);
+              const maxDrawH = 44;
+              const ratio = Math.min(maxDrawW / Math.max(1, dims.width), maxDrawH / Math.max(1, dims.height));
+              const drawW = Math.max(40, dims.width * ratio);
+              const drawH = Math.max(18, dims.height * ratio);
+              const ix = bx + (colW - drawW) / 2;
+              const iy = sigLineY + 3 + (maxDrawH - drawH) / 2;
               this.currentOps().push(`q ${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${ix.toFixed(2)} ${iy.toFixed(2)} cm ${imgName} Do Q`);
             }
           } catch { /* ignore broken image bytes */ }
         }
+        this.drawLine(bx + 16, sigLineY, bx + colW - 16, sigLineY, [0.25, 0.33, 0.44], 0.8);
+        this.drawText((s.signerName || 'Firmante').slice(0, 36), bx + 16, sigLineY - 11, { size: 8, bold: true });
+        this.drawText(`${(s.stampedAt || '').replace('T', ' ').slice(0, 19)}${verCode ? ` · Folio: ${verCode}` : ''}`, bx + 16, sigLineY - 22, { size: 6.5, rgb: [0.35, 0.42, 0.52] });
+        this.drawText(`${s.pointerType || 'Firma Digital'}`, bx + 16, sigLineY - 32, { size: 6.4, rgb: [0.45, 0.52, 0.62] });
       });
       this.y = topY - boxH - 12;
       return;
     }
 
-    const boxH = 88;
+    const boxH = 96;
     this.ensureSpace(boxH + 14);
     const topY = this.y;
     const totalW = this.widthPt - this.margin * 2;
@@ -343,7 +350,9 @@ class PdfDocumentBuilder {
     this.drawText('SELLO Y FIRMA DIGITAL CERTIFICADA', this.margin + 10, topY - 14, { size: 8.5, bold: true, rgb: [0.01, 0.52, 0.78] });
     this.drawText(`Firmante: ${signature.signerName || 'Titular'}`, this.margin + 10, topY - 28, { size: 8.5, bold: true });
     this.drawText(`Entrada: ${signature.pointerType || 'Digital'} • Fecha: ${(signature.stampedAt || '').replace('T', ' ').slice(0, 19)}`, this.margin + 10, topY - 41, { size: 7.5, rgb: [0.35, 0.42, 0.52] });
-    if (signature.deviceSummary) {
+    if (signature.verificationCode) {
+      this.drawText(`Folio Verificación: ${signature.verificationCode}`, this.margin + 10, topY - 53, { size: 7.5, bold: true, rgb: [0.01, 0.52, 0.78] });
+    } else if (signature.deviceSummary) {
       this.drawText(`Dispositivo: ${signature.deviceSummary}`, this.margin + 10, topY - 53, { size: 7.5, rgb: [0.35, 0.42, 0.52] });
     }
 
@@ -356,11 +365,16 @@ class PdfDocumentBuilder {
         if (dims) {
           const imgName = `/Im${this.images.length + 1}`;
           this.images.push({ name: imgName, bytes, width: dims.width, height: dims.height });
-          const drawW = Math.min(145, totalW * 0.42);
-          const drawH = Math.min(62, (drawW * dims.height) / Math.max(1, dims.width));
-          const ix = this.widthPt - this.margin - drawW - 10;
-          const iy = topY - boxH + 10;
+          const maxDrawW = Math.min(150, totalW * 0.38);
+          const maxDrawH = 54;
+          const ratio = Math.min(maxDrawW / Math.max(1, dims.width), maxDrawH / Math.max(1, dims.height));
+          const drawW = Math.max(48, dims.width * ratio);
+          const drawH = Math.max(20, dims.height * ratio);
+          const ix = this.widthPt - this.margin - drawW - 14;
+          const sigLineY = topY - boxH + 18;
+          const iy = sigLineY + 4 + (maxDrawH - drawH) / 2;
           this.currentOps().push(`q ${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${ix.toFixed(2)} ${iy.toFixed(2)} cm ${imgName} Do Q`);
+          this.drawLine(ix - 8, sigLineY, ix + drawW + 8, sigLineY, [0.25, 0.33, 0.44], 0.7);
         }
       } catch { /* ignore broken image bytes */ }
     }

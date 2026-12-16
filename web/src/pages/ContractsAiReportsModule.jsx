@@ -599,6 +599,9 @@ export default function ContractsAiReportsModule({
     notify(`✅ Contrato ${folio} descargado y registrado en auditoría.`);
   };
 
+  const currentContractFolio = `CTR-${activeSale?.folio || matchedLot?.id || '001'}`;
+  const currentContractLock = ErpService.getSignedContractRecord(currentContractFolio);
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', minWidth: 0 }}>
       {/* Plantillas Legales y Generación PDF */}
@@ -611,7 +614,7 @@ export default function ContractsAiReportsModule({
             <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
               {canEditTemplates
                 ? 'Carga, edita y asigna formatos de contrato vinculados a ventas, lotes y proyectos reales.'
-                : 'Visualiza y descarga en PDF los contratos asignados (auditoría registrada automáticamente).'}
+                : 'Visualiza y firma en pantalla los contratos asignados (auditoría y folio de verificación automáticos).'}
             </p>
           </div>
           <div className="ar-toolbar no-print">
@@ -630,13 +633,18 @@ export default function ContractsAiReportsModule({
               <option value="oficio">Formato Oficio</option>
             </select>
             <button type="button" onClick={handleDownloadContractPdfDirect} className="ar-btn ar-btn-outline-green">
-              <DownloadIcon size={15} /> Descargar PDF ({contractFormat === 'oficio' ? 'Oficio' : 'Carta'})
+              <DownloadIcon size={15} /> PDF Limpio ({contractFormat === 'oficio' ? 'Oficio' : 'Carta'})
             </button>
             <button type="button" onClick={() => setShowContractModal(true)} className="ar-btn ar-btn-primary">
-              <PenToolIcon size={15} /> Vista Previa / Firmar
+              <PenToolIcon size={15} /> {currentContractLock?.locked ? 'Ver Contrato Firmado' : 'Firmar Contrato en Pantalla'}
             </button>
           </div>
         </div>
+        {currentContractLock?.locked && (
+          <div className="no-print" style={{ marginBottom: '12px', padding: '10px 14px', borderRadius: '10px', backgroundColor: 'rgba(0, 255, 127, 0.1)', border: '1px solid var(--accent-green)', color: 'var(--accent-green)', fontSize: '12px' }}>
+            🔒 <strong>Contrato {currentContractFolio} sellado tras firma autógrafa</strong> · Verificación: <code>{currentContractLock.verificationCode}</code> · Protegido contra alteraciones (para cambios financieros posteriores usa <strong>Convenio Modificatorio</strong> en Cobranza).
+          </div>
+        )}
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px' }}>
           {canEditTemplates ? (
@@ -789,7 +797,7 @@ export default function ContractsAiReportsModule({
       <div className="ar-card no-print" style={{ padding: '16px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
         <div>
           <div style={{ fontSize: '13px', fontWeight: 800, color: 'var(--accent-green)' }}>
-            Respaldo Documental & Google Drive ({driveCfg?.google_drive?.connected ? 'Conectado' : 'Modo Local Seguro'})
+            Respaldo Documental & Google Drive ({driveCfg?.google_drive?.connected ? 'Conectado' : 'Sin vincular — Respaldo en Navegador'})
           </div>
           <div style={{ fontSize: '11.5px', color: 'var(--text-muted)' }}>
             Carpeta destino: {driveCfg?.google_drive?.folderName || 'AR_CONTROL_LOTES_BACKUPS'}
@@ -953,12 +961,15 @@ export default function ContractsAiReportsModule({
         onClose={() => setShowContractModal(false)}
         title={activeTemplate?.title || 'Contrato Legal Inmobiliario'}
         docType="CONTRATO"
-        folio={`CTR-${activeSale?.folio || matchedLot?.id || '001'}`}
+        folio={currentContractFolio}
+        saleId={activeSale?.id || null}
+        defaultClientName={activeSale?.client_name || 'Cliente Titular'}
         allowPaperFormats={true}
         defaultFormat={contractFormat}
         pdfFileName={`Contrato_${activeSale?.folio || matchedLot?.id || 'AR_Control'}_${contractFormat.toUpperCase()}.pdf`}
         user={user}
         onToast={notify}
+        onContractLocked={() => loadData()}
         buildPdfBlob={({ format, notes, signature }) =>
           buildContractPdf({
             title: activeTemplate?.title || 'Contrato Inmobiliario',

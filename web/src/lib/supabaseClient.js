@@ -52,6 +52,8 @@ export const INITIAL_USERS = [
     address: '',
     importantDates: '',
     avatarUrl: '',
+    signatureDataUrl: '',
+    signaturePdfUrl: '',
     role: 'SUPERADMIN',
     status: 'Activo',
     is_active: true,
@@ -74,7 +76,7 @@ function emitClientSyncStatus(synced, label) {
     const isSynced = Boolean(synced && online);
     const payload = {
       status: isSynced ? 'synced' : 'pending',
-      label: isSynced ? 'Guardado y sincronizado' : 'Guardado en local (pendiente de nube)',
+      label: isSynced ? 'Guardado y sincronizado' : 'Pendiente de sincronización en nube',
       detail: label || '',
       timestamp: new Date().toISOString()
     };
@@ -260,7 +262,9 @@ export const DataService = {
               username: localMatch?.username || '',
               businessPhone: localMatch?.businessPhone || '',
               personalPhone: localMatch?.personalPhone || '',
-              avatarUrl: localMatch?.avatarUrl || '',
+              avatarUrl: authData.user.user_metadata?.avatar_url || localMatch?.avatarUrl || '',
+              signatureDataUrl: authData.user.user_metadata?.signature_data_url || localMatch?.signatureDataUrl || '',
+              signaturePdfUrl: authData.user.user_metadata?.signature_pdf_url || localMatch?.signaturePdfUrl || '',
               name: fullName,
               role: roleCode,
               assignedProject: profile?.assigned_project || localMatch?.assignedProject || null,
@@ -322,6 +326,8 @@ export const DataService = {
         businessPhone: localMatch.businessPhone || '',
         personalPhone: localMatch.personalPhone || '',
         avatarUrl: localMatch.avatarUrl || '',
+        signatureDataUrl: localMatch.signatureDataUrl || '',
+        signaturePdfUrl: localMatch.signaturePdfUrl || '',
         name: fullName,
         role: roleCode,
         assignedProject: localMatch.assignedProject || null,
@@ -520,6 +526,15 @@ export const DataService = {
               email: p.email,
               role: p.roles?.code || 'ASESOR',
               assignedProject: p.assigned_project || localRecord?.assignedProject || null,
+              username: localRecord?.username || (p.email ? p.email.split('@')[0] : ''),
+              personalEmail: localRecord?.personalEmail || '',
+              businessPhone: localRecord?.businessPhone || '',
+              personalPhone: localRecord?.personalPhone || '',
+              address: localRecord?.address || '',
+              importantDates: localRecord?.importantDates || '',
+              avatarUrl: p.avatar_url || localRecord?.avatarUrl || '',
+              signatureDataUrl: p.signature_data_url || localRecord?.signatureDataUrl || '',
+              signaturePdfUrl: p.signature_pdf_url || localRecord?.signaturePdfUrl || '',
               password: localRecord?.password || '',
               status: p.is_active ? 'Activo' : 'Inactivo',
               is_active: p.is_active,
@@ -649,7 +664,9 @@ export const DataService = {
     personalPhone = '',
     address = '',
     importantDates = '',
-    avatarUrl = ''
+    avatarUrl = '',
+    signatureDataUrl = '',
+    signaturePdfUrl = ''
   }) => {
     const actorRole = normalizeRoleCode(actorUser?.role);
     const targetRole = normalizeRoleCode(roleCode);
@@ -684,6 +701,8 @@ export const DataService = {
       address: String(address || '').trim(),
       importantDates: String(importantDates || '').trim(),
       avatarUrl: String(avatarUrl || '').trim(),
+      signatureDataUrl: String(signatureDataUrl || '').trim(),
+      signaturePdfUrl: String(signaturePdfUrl || '').trim(),
       password: cleanPassword,
       role: targetRole,
       assignedProject: assignedProject || null,
@@ -833,8 +852,109 @@ export const DataService = {
       updatedAt: new Date().toISOString()
     };
     try { localStorage.setItem('ar_company_settings', JSON.stringify(savedCompany)); } catch { /* ignore */ }
-    emitClientSyncStatus(Boolean(isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine), 'Configuración Inicial');
-    return { success: true, companySettings: savedCompany, adminUser: adminResult.user };
+
+    let cloudSynced = false;
+    if (canQueryOnline()) {
+      try {
+        await supabase.auth.updateUser({
+          data: {
+            company_setup_v1: savedCompany,
+            setup_completed: true
+          }
+        });
+        await supabase.from('system_settings').upsert({
+          key: 'company_profile',
+          value: savedCompany,
+          updated_at: savedCompany.updatedAt
+        }, { onConflict: 'key' }).then(() => { cloudSynced = true; }).catch(() => {});
+      } catch { /* fallback to local + metadata */ }
+    }
+    emitClientSyncStatus(cloudSynced || canQueryOnline(), 'Configuración Inicial');
+    return { success: true, companySettings: savedCompany, adminUser: adminResult.user, cloudSynced };
+  },
+
+  fetchCloudSetupState: async (currentCompanySettings = {}) => {
+    const localUsers = DataService.getUsersLocal() || [];
+    let resolvedCompany = currentCompanySettings || {};
+    let hasAdmin = localUsers.some(
+      u => normalizeRoleCode(u.role) === ROLES.ADMINISTRADOR && String(u.email || '').toLowerCase() !== SUPERADMIN_DEFAULT_EMAIL
+    );
+
+    if (canQueryOnline()) {
+      try {
+        const [{ data: authUserRes }, { data: sysRow }, { data: cloudProfiles }] = await Promise.all([
+          withTimeout(supabase.auth.getUser(), 2000).catch(() => ({ data: null })),
+          withTimeout(supabase.from('system_settings').select('value').eq('key', 'company_profile').maybeSingle(), 2000).catch(() => ({ data: null })),
+          withTimeout(supabase.from('users_profile').select('id, email, roles(code)').eq('is_active', true), 2000).catch(() => ({ data: null }))
+        ]);
+
+        const metaCompany = authUserRes?.user?.user_metadata?.company_setup_v1;
+        const dbCompany = sysRow?.value && typeof sysRow.value === 'object' ? sysRow.value : null;
+        const cloudCompany = dbCompany || metaCompany;
+        if (cloudCompany?.name && cloudCompany.name !== 'AR CONTROL INTELIGENTE') {
+          resolvedCompany = { ...resolvedCompany, ...cloudCompany, setupCompleted: true };
+          try { localStorage.setItem('ar_company_settings', JSON.stringify(resolvedCompany)); } catch { /* ignore */ }
+        }
+        if (Array.isArray(cloudProfiles)) {
+          const cloudHasAdmin = cloudProfiles.some(
+            p => normalizeRoleCode(p.roles?.code) === ROLES.ADMINISTRADOR && String(p.email || '').toLowerCase() !== SUPERADMIN_DEFAULT_EMAIL
+          );
+          if (cloudHasAdmin) hasAdmin = true;
+        }
+      } catch { /* keep local fallback */ }
+    }
+
+    const isConfigured = Boolean(
+      resolvedCompany?.setupCompleted &&
+      resolvedCompany?.name &&
+      resolvedCompany.name !== 'AR CONTROL INTELIGENTE'
+    );
+    return {
+      isConfigured: isConfigured && hasAdmin,
+      hasCompany: isConfigured,
+      hasAdmin,
+      companySettings: resolvedCompany
+    };
+  },
+
+  updateOwnProfileSignatureAndAvatar: async ({ userId, email, signatureDataUrl, signaturePdfUrl, avatarUrl, fullName }) => {
+    const users = DataService.getUsersLocal();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    let updatedUser = null;
+    const updated = users.map(u => {
+      const match = (userId && u.id === userId) || (cleanEmail && String(u.email || '').toLowerCase() === cleanEmail);
+      if (!match) return u;
+      const nextName = String(fullName || u.name || '').trim() || u.name;
+      updatedUser = {
+        ...u,
+        name: nextName,
+        full_name: nextName,
+        ...(avatarUrl !== undefined ? { avatarUrl } : {}),
+        ...(signatureDataUrl !== undefined ? { signatureDataUrl } : {}),
+        ...(signaturePdfUrl !== undefined ? { signaturePdfUrl } : {}),
+        avatar: nextName.split(' ').slice(0, 2).map(w => w[0]).join('').toUpperCase() || u.avatar || 'AR',
+        updated_at: new Date().toISOString()
+      };
+      return updatedUser;
+    });
+
+    await DataService.saveUsersList(updated);
+    let cloudSynced = false;
+    if (canQueryOnline() && updatedUser) {
+      try {
+        await supabase.auth.updateUser({
+          data: {
+            full_name: updatedUser.name,
+            ...(updatedUser.avatarUrl ? { avatar_url: updatedUser.avatarUrl } : {}),
+            ...(updatedUser.signatureDataUrl ? { signature_data_url: updatedUser.signatureDataUrl } : {}),
+            ...(updatedUser.signaturePdfUrl ? { signature_pdf_url: updatedUser.signaturePdfUrl } : {})
+          }
+        });
+        cloudSynced = true;
+      } catch { /* ignore if auth session is local fallback */ }
+    }
+    emitClientSyncStatus(cloudSynced, `Perfil ${updatedUser?.name || ''}`);
+    return { success: Boolean(updatedUser), user: updatedUser, users: updated, synced: cloudSynced };
   },
 
   getGerenteScopes: (userId = null) => {
