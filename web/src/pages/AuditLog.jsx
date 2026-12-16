@@ -38,6 +38,7 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
   const [refreshing, setRefreshing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
+  const [quickReportFormat, setQuickReportFormat] = useState('a4');
 
   const isAuthorized = isAdminOrSuper(user) || hasGerenteScope(user, 'view_consolidated_audit');
 
@@ -205,10 +206,10 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
 
   const handleQuickShareExecutivePdf = async () => {
     if (!execReport) return;
-    const blob = buildExecutiveReportPdf({ report: execReport, companySettings });
+    const blob = buildExecutiveReportPdf({ report: execReport, format: quickReportFormat, companySettings });
     await shareOrDownloadPdf({
       blob,
-      fileName: `AR_CONTROL_REPORTE_EJECUTIVO_${new Date().toISOString().slice(0, 10)}.pdf`,
+      fileName: `AR_CONTROL_REPORTE_EJECUTIVO_${quickReportFormat === 'oficio' ? 'OFICIO' : 'CARTA'}_${new Date().toISOString().slice(0, 10)}.pdf`,
       title: 'Reporte Financiero Ejecutivo Consolidado',
       text: 'Consolidado de Ingresos Cobrados, Cartera Vencida y Lotes Disponibles — AR CONTROL INTELIGENTE',
       onToast
@@ -217,7 +218,7 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
       user,
       action: 'EXPORTAR_REPORTE_EJECUTIVO_PDF',
       module: 'Auditoría y Reportes',
-      details: 'Reporte Financiero Ejecutivo Consolidado emitido en PDF.'
+      details: `Reporte Financiero Ejecutivo Consolidado emitido en PDF (${quickReportFormat === 'oficio' ? 'Oficio' : 'Carta'}).`
     });
   };
 
@@ -529,37 +530,59 @@ export const AuditLog = ({ user, companySettings, onToast }) => {
           title="Reporte Financiero Ejecutivo Consolidado"
           docType="REPORTE_EJECUTIVO"
           folio={`REP-EJEC-${new Date().toISOString().slice(0, 10)}`}
+          allowPaperFormats={true}
+          defaultFormat={quickReportFormat}
           pdfFileName={`AR_CONTROL_REPORTE_EJECUTIVO_${new Date().toISOString().slice(0, 10)}.pdf`}
           user={user}
           onToast={onToast}
-          buildPdfBlob={({ notes, signature }) => buildExecutiveReportPdf({
+          buildPdfBlob={({ format, notes, signature }) => buildExecutiveReportPdf({
             report: execReport,
+            format,
             companySettings,
             notes,
             signature
           })}
-          renderPreview={() => (
-            <div style={{ fontSize: '12px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', borderBottom: '2px solid #0284C7', paddingBottom: '10px', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
-                <div>
-                  <div style={{ fontSize: '16px', fontWeight: 800 }}>{companySettings?.name || 'AR CONTROL INTELIGENTE'}</div>
-                  <div style={{ fontSize: '11px', color: '#475569' }}>Reporte Financiero Ejecutivo Consolidado</div>
+          renderPreview={({ format }) => {
+            const logoSrc = companySettings?.useOfficialLogo !== false
+              ? '/app_logo_action.png'
+              : (companySettings?.logoUrl || '/app_logo_action.png');
+            return (
+              <div style={{ fontSize: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '2px solid #0284C7', paddingBottom: '10px', marginBottom: '12px', flexWrap: 'wrap', gap: '10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    {companySettings?.showLogoOnReceipts !== false && (
+                      <img src={logoSrc} alt={companySettings?.name || 'AR Control Lotes'} style={{ width: '44px', height: '44px', objectFit: 'contain', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '2px', backgroundColor: '#FFF' }} />
+                    )}
+                    <div>
+                      <div style={{ fontSize: '16px', fontWeight: 800, color: '#0284C7' }}>{companySettings?.name || 'AR CONTROL INTELIGENTE'}</div>
+                      <div style={{ fontSize: '11px', color: '#334155', fontWeight: 600 }}>
+                        {companySettings?.slogan || 'Control Inmobiliario Inteligente'} · Formato {format === 'oficio' ? 'Oficio (Legal MX)' : 'Carta'}
+                      </div>
+                      {companySettings?.fiscalAddress && (
+                        <div style={{ fontSize: '10px', color: '#475569' }}>{companySettings.fiscalAddress}</div>
+                      )}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right', fontSize: '10.5px', color: '#475569' }}>
+                    <div style={{ fontWeight: 700, color: '#0F172A' }}>Fecha: {new Date().toLocaleString('es-MX')}</div>
+                    {companySettings?.rfc && <div>RFC: {companySettings.rfc}</div>}
+                    {(companySettings?.phone || companySettings?.email) && (
+                      <div>{[companySettings.phone, companySettings.email].filter(Boolean).join(' · ')}</div>
+                    )}
+                    <div>{execReport.deviceContext?.summary}</div>
+                  </div>
                 </div>
-                <div style={{ textAlign: 'right', fontSize: '11px', color: '#475569' }}>
-                  <div>Fecha: {new Date().toLocaleString('es-MX')}</div>
-                  <div>{execReport.deviceContext?.summary}</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px', marginBottom: '12px' }}>
+                  <div><strong>Ingresos Cobrados:</strong> ${formatMXN(sum.totalCollected)} MXN</div>
+                  <div><strong>Cartera Vencida + Mora:</strong> ${formatMXN(sum.overdueTotalWithMoratory)} MXN</div>
+                  <div><strong>Lotes Disponibles:</strong> {sum.availableLotsCount} ({formatMXN(sum.availableAreaM2)} m²)</div>
+                  <div><strong>Valor Disponible:</strong> ${formatMXN(sum.availableCommercialValue)} MXN</div>
+                  <div><strong>Egresos Obra:</strong> ${formatMXN(sum.totalExpenses)} MXN</div>
+                  <div><strong>Utilidad Real:</strong> ${formatMXN(sum.realProfit)} MXN</div>
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px', marginBottom: '12px' }}>
-                <div><strong>Ingresos Cobrados:</strong> ${formatMXN(sum.totalCollected)} MXN</div>
-                <div><strong>Cartera Vencida + Mora:</strong> ${formatMXN(sum.overdueTotalWithMoratory)} MXN</div>
-                <div><strong>Lotes Disponibles:</strong> {sum.availableLotsCount} ({formatMXN(sum.availableAreaM2)} m²)</div>
-                <div><strong>Valor Disponible:</strong> ${formatMXN(sum.availableCommercialValue)} MXN</div>
-                <div><strong>Egresos Obra:</strong> ${formatMXN(sum.totalExpenses)} MXN</div>
-                <div><strong>Utilidad Real:</strong> ${formatMXN(sum.realProfit)} MXN</div>
-              </div>
-            </div>
-          )}
+            );
+          }}
         />
       )}
     </div>

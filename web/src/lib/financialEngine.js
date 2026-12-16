@@ -217,22 +217,25 @@ export function calculateAmortization({
 }
 
 /**
- * Cálculo automático de intereses moratorios cuando hoy > due_date
+ * Cálculo automático de intereses moratorios cuando hoy > due_date (respetando días de gracia)
  * @param {Object} params
  * @param {number} params.overdueBalance - Saldo vencido pendiente de la cuota
  * @param {string|Date} params.dueDate - Fecha de vencimiento
  * @param {string|Date} params.referenceDate - Fecha actual o fecha de pago
  * @param {number} params.monthlyMoratoryRatePct - Tasa moratoria mensual (ej. 3.0 = 3% mensual)
+ * @param {number} params.graceDays - Días de gracia tolerados antes de marcar mora (default 0 para compatibilidad)
  */
 export function calculateMoratoryInterest({
   overdueBalance,
   dueDate,
   referenceDate = new Date(),
-  monthlyMoratoryRatePct = 3.0
+  monthlyMoratoryRatePct = 3.0,
+  graceDays = 0
 }) {
   const balance = Math.max(0, round2(overdueBalance));
+  const safeGrace = Math.max(0, Math.round(Number(graceDays) || 0));
   if (balance <= 0 || !dueDate) {
-    return { daysLate: 0, moratoryInterest: 0, isOverdue: false };
+    return { daysLate: 0, graceDays: safeGrace, withinGracePeriod: false, moratoryInterest: 0, isOverdue: false };
   }
 
   const due = new Date(dueDate);
@@ -243,7 +246,17 @@ export function calculateMoratoryInterest({
 
   const diffDays = Math.floor((refUtc - dueUtc) / (1000 * 60 * 60 * 24));
   if (diffDays <= 0) {
-    return { daysLate: 0, moratoryInterest: 0, isOverdue: false };
+    return { daysLate: 0, graceDays: safeGrace, withinGracePeriod: false, moratoryInterest: 0, isOverdue: false };
+  }
+
+  if (safeGrace > 0 && diffDays <= safeGrace) {
+    return {
+      daysLate: diffDays,
+      graceDays: safeGrace,
+      withinGracePeriod: true,
+      moratoryInterest: 0,
+      isOverdue: false
+    };
   }
 
   const dailyRate = (Math.max(0, Number(monthlyMoratoryRatePct) || 0) / 100) / 30;
@@ -251,7 +264,145 @@ export function calculateMoratoryInterest({
 
   return {
     daysLate: diffDays,
+    graceDays: safeGrace,
+    withinGracePeriod: false,
     moratoryInterest,
     isOverdue: true
   };
 }
+
+/**
+ * Simulador de Reestructura de Deuda y Abonos a Capital:
+ * Permite recalcular mensualidades por:
+ * - 'REDUCE_PAYMENT': mantiene o ajusta el plazo restante y reduce el importe de la cuota periódica.
+ * - 'REDUCE_TERM': mantiene (o eleva) el importe de la cuota actual y recorta el número de mensualidades.
+ */
+export function calculateDebtRestructuring({
+  principalBalance = 0,
+  overdueMoratory = 0,
+  capitalPrepayment = 0,
+  currentInstallment = 0,
+  remainingTermCount = 24,
+  annualRate = 12,
+  frequency = 'MENSUAL',
+  mode = 'REDUCE_PAYMENT',
+  startDate = new Date().toISOString().slice(0, 10)
+}) {
+  const safePrincipal = Math.max(0, round2(principalBalance));
+  const safeMoratory = Math.max(0, round2(overdueMoratory));
+  const safePrepayment = Math.max(0, round2(capitalPrepayment));
+  const grossDebt = round2(safePrincipal + safeMoratory);
+  const newBalance = round2(Math.max(0, grossDebt - safePrepayment));
+
+  const freqMeta = PAYMENT_FREQUENCIES[frequency] || PAYMENT_FREQUENCIES.MENSUAL;
+  const safeAnnualRate = Math.max(0, Number(annualRate) || 0);
+  const periodRate = (safeAnnualRate / 100) / freqMeta.periodsPerYear;
+  const origTerm = Math.max(1, Math.round(Number(remainingTermCount) || 1));
+
+  let targetTerm = origTerm;
+  let targetPayment = Math.max(0, round2(currentInstallment));
+
+  if (newBalance <= 0) {
+    return {
+      mode,
+      previousDebt: grossDebt,
+      capitalPrepayment: safePrepayment,
+      newFinancedBalance: 0,
+      previousTermCount: origTerm,
+      newTermCount: 0,
+      previousInstallment: targetPayment,
+      newInstallment: 0,
+      totalInterest: 0,
+      totalToPay: 0,
+      frequency: freqMeta.code,
+      frequencyLabel: freqMeta.label,
+      annualRate: safeAnnualRate,
+      schedule: []
+    };
+  }
+
+  if (mode === 'REDUCE_TERM') {
+    const minNeededInterest = periodRate > 0 ? round2(newBalance * periodRate) + 1 : 1;
+    const effectivePmt = targetPayment > minNeededInterest
+      ? targetPayment
+      : round2(Math.max(minNeededInterest, newBalance / Math.max(1, Math.floor(origTerm / 2))));
+    if (periodRate === 0) {
+      targetTerm = Math.max(1, Math.ceil(newBalance / effectivePmt));
+    } else {
+      const ratio = 1 - (newBalance * periodRate) / effectivePmt;
+      if (ratio <= 0) {
+        targetTerm = origTerm;
+      } else {
+        targetTerm = Math.max(1, Math.min(origTerm * 2, Math.ceil(-Math.log(ratio) / Math.log(1 + periodRate))));
+      }
+    }
+    targetPayment = effectivePmt;
+  } else {
+    targetTerm = origTerm;
+    if (periodRate === 0) {
+      targetPayment = round2(newBalance / targetTerm);
+    } else {
+      const factor = Math.pow(1 + periodRate, targetTerm);
+      targetPayment = round2((newBalance * periodRate * factor) / (factor - 1));
+    }
+  }
+
+  const schedule = [];
+  let running = newBalance;
+  let totalInterest = 0;
+
+  for (let idx = 1; idx <= targetTerm; idx++) {
+    const dueDate = computeDueDate(startDate, idx, freqMeta.code);
+    const interest = periodRate === 0 ? 0 : round2(running * periodRate);
+    let principal = 0;
+    let pmt = 0;
+    let nextBal = 0;
+
+    if (idx === targetTerm) {
+      principal = round2(running);
+      pmt = round2(principal + interest);
+      nextBal = 0;
+    } else {
+      principal = round2(Math.min(running, Math.max(0, targetPayment - interest)));
+      pmt = round2(principal + interest);
+      nextBal = round2(Math.max(0, running - principal));
+    }
+    totalInterest = round2(totalInterest + interest);
+    schedule.push({
+      installment_number: idx,
+      due_date: dueDate,
+      initial_balance: round2(running),
+      payment_amount: pmt,
+      principal_amount: principal,
+      interest_amount: interest,
+      final_balance: nextBal
+    });
+    running = nextBal;
+    if (running <= 0 && idx < targetTerm) {
+      targetTerm = idx;
+      break;
+    }
+  }
+
+  const firstPayment = schedule[0]?.payment_amount ?? targetPayment;
+  return {
+    mode,
+    previousDebt: grossDebt,
+    overdueMoratory: safeMoratory,
+    capitalPrepayment: safePrepayment,
+    newFinancedBalance: newBalance,
+    previousTermCount: origTerm,
+    newTermCount: schedule.length,
+    previousInstallment: round2(currentInstallment),
+    newInstallment: firstPayment,
+    termSaved: Math.max(0, origTerm - schedule.length),
+    paymentDelta: round2((Number(currentInstallment) || 0) - firstPayment),
+    totalInterest,
+    totalToPay: round2(newBalance + totalInterest),
+    frequency: freqMeta.code,
+    frequencyLabel: freqMeta.label,
+    annualRate: safeAnnualRate,
+    schedule
+  };
+}
+

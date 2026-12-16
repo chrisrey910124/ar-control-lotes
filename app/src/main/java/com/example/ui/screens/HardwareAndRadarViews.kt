@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -78,6 +79,7 @@ import com.example.domain.security.PaymentRadarSummary
 import com.example.domain.security.RbacManager
 import com.example.ui.components.ArActionButton
 import com.example.ui.components.ArOutlinedActionButton
+import com.example.ui.components.SignatureCanvasDialog
 import com.example.ui.components.VoiceMicIconButton
 import com.example.ui.theme.ArAccentGold
 import com.example.ui.theme.ArNavyDark
@@ -551,11 +553,16 @@ fun ReceiptPreValidationPreviewDialog(
     paymentMethod: String,
     bodyText: String,
     companyProfile: CompanyProfileState = CompanyProfileState(),
+    advisorName: String = "Asesor Comercial",
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     var printFormatName by rememberSaveable { mutableStateOf(ReceiptPrintFormat.CARTA.name) }
     val printFormat = ReceiptPrintFormat.entries.firstOrNull { it.name == printFormatName } ?: ReceiptPrintFormat.CARTA
+    var clientSignatureDataUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var advisorSignatureDataUrl by rememberSaveable { mutableStateOf<String?>(null) }
+    var showSignatureDialog by rememberSaveable { mutableStateOf(false) }
+
     val validation = remember(folio, recipientName, amount, concept, paymentMethod) {
         RbacManager.validateReceiptPreEmission(folio, recipientName, amount, concept, paymentMethod)
     }
@@ -616,6 +623,35 @@ fun ReceiptPreValidationPreviewDialog(
                     }
                 }
 
+                // Dual handwritten signatures bar
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Firmas Autógrafas (PDF / Impresión)", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            val cOk = if (!clientSignatureDataUrl.isNullOrBlank()) "Cliente ✓" else "Cliente pendiente"
+                            val aOk = if (!advisorSignatureDataUrl.isNullOrBlank()) "Asesor ✓" else "Asesor pendiente"
+                            Text("$cOk · $aOk", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        ArOutlinedActionButton(
+                            onClick = { showSignatureDialog = true },
+                            modifier = Modifier.testTag("btn_open_signature_pad"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Firmar", fontSize = 10.sp)
+                        }
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = ArNavyDark
@@ -631,15 +667,38 @@ fun ReceiptPreValidationPreviewDialog(
             }
         },
         confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 ArOutlinedActionButton(
                     enabled = validation.valid,
                     onClick = {
-                        printReceiptViaPrintManager(context, title, enrichedBody, printFormat)
+                        printReceiptViaPrintManager(
+                            context = context,
+                            title = title,
+                            bodyText = bodyText,
+                            format = printFormat,
+                            companyProfile = companyProfile,
+                            clientName = recipientName,
+                            advisorName = advisorName,
+                            clientSignatureDataUrl = clientSignatureDataUrl,
+                            advisorSignatureDataUrl = advisorSignatureDataUrl
+                        )
                     },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Text("Imprimir", fontSize = 11.sp)
+                    Text("Imprimir / PDF", fontSize = 11.sp)
+                }
+                ArOutlinedActionButton(
+                    enabled = validation.valid,
+                    onClick = {
+                        DocumentGenerator.shareToWhatsApp(context, title, enrichedBody)
+                    },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF22C55E)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Text("WhatsApp", fontSize = 11.sp)
                 }
                 ArActionButton(
                     enabled = validation.valid,
@@ -660,13 +719,33 @@ fun ReceiptPreValidationPreviewDialog(
             TextButton(onClick = onDismiss, modifier = Modifier.minimumInteractiveComponentSize()) { Text("Cerrar") }
         }
     )
+
+    if (showSignatureDialog) {
+        SignatureCanvasDialog(
+            clientName = recipientName,
+            advisorName = advisorName,
+            initialClientSigBase64 = clientSignatureDataUrl,
+            initialAdvisorSigBase64 = advisorSignatureDataUrl,
+            onDismiss = { showSignatureDialog = false },
+            onSaveSignatures = { cSig, aSig ->
+                clientSignatureDataUrl = cSig
+                advisorSignatureDataUrl = aSig
+                showSignatureDialog = false
+            }
+        )
+    }
 }
 
 private fun printReceiptViaPrintManager(
     context: Context,
     title: String,
     bodyText: String,
-    format: ReceiptPrintFormat
+    format: ReceiptPrintFormat,
+    companyProfile: CompanyProfileState = CompanyProfileState(),
+    clientName: String = "Cliente",
+    advisorName: String = "Asesor",
+    clientSignatureDataUrl: String? = null,
+    advisorSignatureDataUrl: String? = null
 ) {
     val webView = WebView(context)
     val fontSizePx = when (format) {
@@ -675,10 +754,55 @@ private fun printReceiptViaPrintManager(
         ReceiptPrintFormat.CARTA, ReceiptPrintFormat.OFICIO -> "12px"
     }
     val safeText = TextUtils.htmlEncode(bodyText).replace("\n", "<br/>")
+    val safeCompany = TextUtils.htmlEncode(companyProfile.name.ifBlank { "AR CONTROL LOTES" })
+    val safeCity = TextUtils.htmlEncode(companyProfile.city)
+    val safeRfc = TextUtils.htmlEncode(companyProfile.rfc)
+    val safeAddress = TextUtils.htmlEncode(companyProfile.fiscalAddress)
+    val contactLine = listOfNotNull(
+        companyProfile.phone.takeIf { it.isNotBlank() }?.let { "Tel: ${TextUtils.htmlEncode(it)}" },
+        companyProfile.email.takeIf { it.isNotBlank() }?.let { TextUtils.htmlEncode(it) }
+    ).joinToString(" · ")
+    val monogram = companyProfile.name.trim().split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() }.ifBlank { "AR" }
+
+    val signatureHtml = if (!clientSignatureDataUrl.isNullOrBlank() || !advisorSignatureDataUrl.isNullOrBlank()) {
+        val cImg = if (!clientSignatureDataUrl.isNullOrBlank()) "<img src=\"$clientSignatureDataUrl\" style=\"max-height:56px; max-width:100%; display:block; margin:4px auto;\"/>" else "<div style=\"height:46px;\"></div>"
+        val aImg = if (!advisorSignatureDataUrl.isNullOrBlank()) "<img src=\"$advisorSignatureDataUrl\" style=\"max-height:56px; max-width:100%; display:block; margin:4px auto;\"/>" else "<div style=\"height:46px;\"></div>"
+        """
+        <div style="display:flex; gap:14px; margin-top:18px; border-top:1px dashed #cbd5e1; padding-top:12px;">
+          <div style="flex:1; border:1px solid #0284c7; border-radius:6px; padding:8px; text-align:center; background:#f8fafc;">
+            <div style="font-size:9px; font-weight:700; color:#0284c7;">FIRMA DEL CLIENTE / TITULAR</div>
+            $cImg
+            <div style="border-top:1px solid #64748b; font-size:9.5px; padding-top:3px;">${TextUtils.htmlEncode(clientName)}</div>
+          </div>
+          <div style="flex:1; border:1px solid #0284c7; border-radius:6px; padding:8px; text-align:center; background:#f8fafc;">
+            <div style="font-size:9px; font-weight:700; color:#0284c7;">FIRMA DEL ASESOR / INMOBILIARIA</div>
+            $aImg
+            <div style="border-top:1px solid #64748b; font-size:9.5px; padding-top:3px;">${TextUtils.htmlEncode(advisorName)}</div>
+          </div>
+        </div>
+        """.trimIndent()
+    } else ""
+
     val html = """
-        <html><body style="font-family: monospace; font-size: $fontSizePx; color: #0f172a; padding: 12px;">
-        <h3 style="margin-bottom:8px;">${TextUtils.htmlEncode(title)}</h3>
-        <div>$safeText</div>
+        <html><body style="font-family: 'Segoe UI', Roboto, Arial, sans-serif; font-size: $fontSizePx; color: #0f172a; padding: 14px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #0284c7; padding-bottom:8px; margin-bottom:10px; gap:10px;">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <div style="width:34px; height:34px; border-radius:8px; background:#030712; color:#00F5FF; font-weight:800; display:flex; align-items:center; justify-content:center; border:1px solid #0284c7;">$monogram</div>
+            <div>
+              <div style="font-weight:800; font-size:14px; color:#0284c7;">$safeCompany</div>
+              ${if (safeCity.isNotBlank()) "<div style=\"font-size:10px; color:#475569;\">$safeCity</div>" else ""}
+              ${if (safeAddress.isNotBlank()) "<div style=\"font-size:9.5px; color:#475569;\">$safeAddress</div>" else ""}
+            </div>
+          </div>
+          <div style="text-align:right; font-size:9.5px; color:#475569;">
+            <div style="font-weight:700; color:#0f172a;">${TextUtils.htmlEncode(format.label.uppercase())}</div>
+            ${if (safeRfc.isNotBlank()) "<div>RFC: $safeRfc</div>" else ""}
+            ${if (contactLine.isNotBlank()) "<div>$contactLine</div>" else ""}
+          </div>
+        </div>
+        <h3 style="margin:6px 0 8px 0; color:#0f172a;">${TextUtils.htmlEncode(title)}</h3>
+        <div style="font-family: monospace; line-height:1.45;">$safeText</div>
+        $signatureHtml
         </body></html>
     """.trimIndent()
 

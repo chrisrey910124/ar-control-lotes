@@ -21,11 +21,13 @@ import com.example.data.remote.SyncBatchRequest
 import com.example.data.remote.toDto
 import com.example.data.remote.toEntity
 import com.example.domain.calculator.FinancingEngine
+import com.example.domain.map.LotGpsHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 enum class CloudSyncState {
@@ -35,6 +37,28 @@ enum class CloudSyncState {
     OFFLINE_CACHED,
     ERROR
 }
+
+data class SyncConflictRecord(
+    val id: String,
+    val lotId: Long,
+    val lotLabel: String,
+    val localClientName: String,
+    val localStatus: String,
+    val cloudClientName: String,
+    val cloudStatus: String,
+    val cloudPayloadStatus: LotStatus,
+    val detectedAtMillis: Long = System.currentTimeMillis(),
+    val localClientHint: String = "",
+    val cloudUpdatedAt: String = ""
+)
+
+data class CollectionSweepSummary(
+    val overdueLotIds: Set<Long>,
+    val overdueCount: Int,
+    val totalMoratory: Double,
+    val releasedReservationsCount: Int,
+    val releasedLotLabels: List<String>
+)
 
 /**
  * ARControlLotesRepository implements the OFFLINE-FIRST / CLOUD-SYNC architectural pattern.
@@ -64,6 +88,9 @@ class ARControlLotesRepository(
     private val _lastSyncTimestamp = MutableStateFlow<Long>(System.currentTimeMillis())
     val lastSyncTimestamp: StateFlow<Long> = _lastSyncTimestamp.asStateFlow()
 
+    private val _syncConflicts = MutableStateFlow<List<SyncConflictRecord>>(emptyList())
+    val syncConflicts: StateFlow<List<SyncConflictRecord>> = _syncConflicts.asStateFlow()
+
     // Reactive Local Cache Flows
     val allProjects: Flow<List<Project>> = projectDao.getAllProjects()
     val allLots: Flow<List<Lot>> = lotDao.getAllLots()
@@ -89,6 +116,7 @@ class ARControlLotesRepository(
         paymentMethod: String = "TRANSFERENCIA",
         reference: String = "",
         notes: String = "",
+        validityDays: Int = 15,
         hasCreatePermission: Boolean = true
     ): Result<Reservation> = withContext(Dispatchers.IO) {
         if (!hasCreatePermission) {
@@ -144,7 +172,7 @@ class ARControlLotesRepository(
             paymentMethod = paymentMethod,
             transactionReference = reference,
             reservationDate = now,
-            expirationDate = now + (15L * 24 * 60 * 60 * 1000), // 15 días hábiles
+            expirationDate = now + (validityDays.coerceIn(1, 30).toLong() * 24L * 60 * 60 * 1000),
             status = "ACTIVA",
             receiptFolio = recFolio,
             notes = notes,
@@ -204,6 +232,12 @@ class ARControlLotesRepository(
             val response = apiService.createReservation(createdReservation.toDto())
             if (response.isSuccessful) {
                 reservationDao.updateReservation(createdReservation.copy(syncStatus = SyncStatus.SYNCED))
+                lotDao.updateLotStatusWithSync(
+                    id = lotId,
+                    status = LotStatus.RESERVED,
+                    syncStatus = SyncStatus.SYNCED,
+                    lastUpdated = System.currentTimeMillis()
+                )
                 _syncState.value = CloudSyncState.SYNCED
             } else {
                 _syncState.value = CloudSyncState.OFFLINE_CACHED
@@ -250,6 +284,24 @@ class ARControlLotesRepository(
             syncStatus = SyncStatus.PENDING_UPDATE,
             lastUpdated = now
         )
+        try {
+            _syncState.value = CloudSyncState.SYNCING
+            val response = apiService.updateLotStatus(lotId, mapOf("status" to LotStatus.AVAILABLE.name))
+            if (response.isSuccessful) {
+                lotDao.updateLotStatusWithSync(
+                    id = lotId,
+                    status = LotStatus.AVAILABLE,
+                    syncStatus = SyncStatus.SYNCED,
+                    lastUpdated = System.currentTimeMillis()
+                )
+                reservationDao.updateReservation(updatedRes.copy(syncStatus = SyncStatus.SYNCED))
+                _syncState.value = CloudSyncState.SYNCED
+            } else {
+                _syncState.value = CloudSyncState.OFFLINE_CACHED
+            }
+        } catch (_: Exception) {
+            _syncState.value = CloudSyncState.OFFLINE_CACHED
+        }
         return@withContext Result.success(updatedRes)
     }
 
@@ -379,7 +431,8 @@ class ARControlLotesRepository(
         )
 
         try {
-            apiService.createSaleAtomic(
+            _syncState.value = CloudSyncState.SYNCING
+            val response = apiService.createSaleAtomic(
                 AtomicSaleRpcRequest(
                     p_lot_id = lotId.toString(),
                     p_client_id = clientId.toString(),
@@ -391,6 +444,17 @@ class ARControlLotesRepository(
                     p_advisor_name = advisorName
                 )
             )
+            if (response.isSuccessful) {
+                lotDao.updateLotStatusWithSync(
+                    id = lotId,
+                    status = LotStatus.SOLD,
+                    syncStatus = SyncStatus.SYNCED,
+                    lastUpdated = System.currentTimeMillis()
+                )
+                _syncState.value = CloudSyncState.SYNCED
+            } else {
+                _syncState.value = CloudSyncState.OFFLINE_CACHED
+            }
         } catch (_: Exception) {
             _syncState.value = CloudSyncState.OFFLINE_CACHED
         }
@@ -620,6 +684,7 @@ class ARControlLotesRepository(
         _syncState.value = CloudSyncState.SYNCING
         try {
             val pendingLots = lotDao.getPendingSyncLots()
+            val pendingIds = pendingLots.map { it.id }.toSet()
             val request = SyncBatchRequest(
                 deviceId = "android-device-primary",
                 lastSyncTimestamp = _lastSyncTimestamp.value,
@@ -633,7 +698,25 @@ class ARControlLotesRepository(
                     lotDao.updateLot(lot.copy(syncStatus = SyncStatus.SYNCED))
                 }
                 syncData.updatedLots.forEach { dto ->
-                    lotDao.insertLot(dto.toEntity(SyncStatus.SYNCED))
+                    val localLot = lotDao.getLotByIdDirect(dto.id)
+                    val incomingTimestamp = maxOf(dto.lastUpdatedAt, syncData.serverTimestamp)
+                    val cloudStatus = try { LotStatus.valueOf(dto.status) } catch (_: Exception) { LotStatus.AVAILABLE }
+                    if (pendingIds.contains(dto.id) && localLot != null && cloudStatus != localLot.status) {
+                        val activeRes = reservationDao.getActiveReservationForLot(dto.id)
+                        val conflict = SyncConflictRecord(
+                            id = "CONF-${dto.id}-${System.currentTimeMillis()}",
+                            lotId = dto.id,
+                            lotLabel = "${localLot.blockNumber} ${localLot.lotNumber}",
+                            localClientName = activeRes?.clientName ?: "Operación local",
+                            localStatus = localLot.status.displayName,
+                            cloudClientName = "Registro remoto sincronizado",
+                            cloudStatus = cloudStatus.displayName,
+                            cloudPayloadStatus = cloudStatus
+                        )
+                        _syncConflicts.value = _syncConflicts.value.filterNot { it.lotId == dto.id } + conflict
+                    } else if (!pendingIds.contains(dto.id) && shouldAcceptCloudLotUpdate(localLot, incomingTimestamp)) {
+                        lotDao.insertLot(dto.toEntity(SyncStatus.SYNCED))
+                    }
                 }
                 _lastSyncTimestamp.value = syncData.serverTimestamp
                 _syncState.value = CloudSyncState.SYNCED
@@ -646,6 +729,133 @@ class ARControlLotesRepository(
             _syncState.value = CloudSyncState.OFFLINE_CACHED
             return@withContext false
         }
+    }
+
+    suspend fun resolveSyncConflict(conflictId: String, keepLocal: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val conflict = _syncConflicts.value.firstOrNull { it.id == conflictId } ?: return@withContext false
+        val lot = lotDao.getLotByIdDirect(conflict.lotId)
+        val now = System.currentTimeMillis()
+        if (lot != null) {
+            if (keepLocal) {
+                lotDao.updateLotStatusWithSync(
+                    id = lot.id,
+                    status = lot.status,
+                    syncStatus = SyncStatus.PENDING_UPDATE,
+                    lastUpdated = now
+                )
+            } else {
+                lotDao.updateLotStatusWithSync(
+                    id = lot.id,
+                    status = conflict.cloudPayloadStatus,
+                    syncStatus = SyncStatus.SYNCED,
+                    lastUpdated = now
+                )
+                val activeRes = reservationDao.getActiveReservationForLot(lot.id)
+                if (activeRes != null) {
+                    val existingClient = clientDao.getClientByIdDirect(activeRes.clientId)
+                    if (existingClient != null) {
+                        clientDao.updateClient(
+                            existingClient.copy(
+                                status = "SEGUIMIENTO_CONFLICTO",
+                                notes = "${existingClient.notes}\n[CONFLICTO SINCRONIZACIÓN]: Prioridad otorgada a nube en ${conflict.lotLabel}".trim(),
+                                lastUpdatedAt = now
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        _syncConflicts.value = _syncConflicts.value.filterNot { it.id == conflictId }
+        true
+    }
+
+    suspend fun runAutomatedCollectionAndExpirationSweep(graceDays: Int = 5): CollectionSweepSummary = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val reservations = reservationDao.getAllReservations().first()
+        var releasedCount = 0
+        val releasedLabels = mutableListOf<String>()
+
+        reservations.filter { it.status == "ACTIVA" && it.expirationDate > 0L && it.expirationDate < now }
+            .forEach { res ->
+                val lot = lotDao.getLotByIdDirect(res.lotId)
+                if (lot != null && lot.status != LotStatus.SOLD) {
+                    reservationDao.updateReservation(
+                        res.copy(
+                            status = "VENCIDA",
+                            notes = "${res.notes}\n[AUTO-LIBERADO]: Vigencia expirada automáticamente".trim(),
+                            syncStatus = SyncStatus.PENDING_UPDATE,
+                            lastUpdatedAt = now
+                        )
+                    )
+                    lotDao.updateLotStatusWithSync(
+                        id = lot.id,
+                        status = LotStatus.AVAILABLE,
+                        syncStatus = SyncStatus.PENDING_UPDATE,
+                        lastUpdated = now
+                    )
+                    releasedCount++
+                    releasedLabels.add("${lot.blockNumber} ${lot.lotNumber}")
+                }
+            }
+
+        val allPays = paymentDao.getAllPayments().first()
+        val overdueIds = mutableSetOf<Long>()
+        var overdueCount = 0
+        var totalMoratory = 0.0
+
+        allPays.filter { it.status != "PAGADO" && it.amountDue > it.amountPaid }
+            .forEach { pay ->
+                val pending = (pay.amountDue - pay.amountPaid).coerceAtLeast(0.0)
+                val mor = FinancingEngine.calculateMoratoryInterest(
+                    overdueBalance = pending,
+                    dueDateMillis = pay.dueDate,
+                    referenceDateMillis = now,
+                    graceDays = graceDays
+                )
+                if (mor.isOverdue) {
+                    overdueIds.add(pay.lotId)
+                    overdueCount++
+                    totalMoratory = FinancingEngine.roundToTwoDecimals(totalMoratory + mor.moratoryInterest)
+                }
+            }
+
+        CollectionSweepSummary(
+            overdueLotIds = overdueIds,
+            overdueCount = overdueCount,
+            totalMoratory = totalMoratory,
+            releasedReservationsCount = releasedCount,
+            releasedLotLabels = releasedLabels
+        )
+    }
+
+    suspend fun updateLotGps(lotId: Long, lat: Double, lng: Double): Boolean = withContext(Dispatchers.IO) {
+        val lot = lotDao.getLotByIdDirect(lotId) ?: return@withContext false
+        val now = System.currentTimeMillis()
+        val updatedLot = lot.copy(
+            features = LotGpsHelper.withGps(lot.features, lat, lng),
+            syncStatus = SyncStatus.PENDING_UPDATE,
+            lastUpdatedAt = now
+        )
+        lotDao.updateLot(updatedLot)
+        try {
+            _syncState.value = CloudSyncState.SYNCING
+            val response = apiService.syncBatch(
+                SyncBatchRequest(
+                    deviceId = "android-device-primary",
+                    lastSyncTimestamp = _lastSyncTimestamp.value,
+                    modifiedLots = listOf(updatedLot.toDto())
+                )
+            )
+            if (response.isSuccessful) {
+                lotDao.updateLot(updatedLot.copy(syncStatus = SyncStatus.SYNCED))
+                _syncState.value = CloudSyncState.SYNCED
+            } else {
+                _syncState.value = CloudSyncState.OFFLINE_CACHED
+            }
+        } catch (_: Exception) {
+            _syncState.value = CloudSyncState.OFFLINE_CACHED
+        }
+        true
     }
 
     suspend fun createProjectWithStage(
@@ -733,5 +943,14 @@ class ARControlLotesRepository(
      */
     suspend fun seedInitialDataIfNeeded() {
         // Deliberadamente vacío: 0 proyectos, 0 lotes, 0 clientes y 0 cobros ficticios.
+    }
+
+    companion object {
+        fun shouldAcceptCloudLotUpdate(localLot: Lot?, incomingTimestamp: Long): Boolean {
+            if (localLot == null) return true
+            if (localLot.syncStatus != SyncStatus.SYNCED) return false
+            if (incomingTimestamp > 0L && localLot.lastUpdatedAt > incomingTimestamp) return false
+            return true
+        }
     }
 }

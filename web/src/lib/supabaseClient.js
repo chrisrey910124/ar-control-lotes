@@ -92,8 +92,17 @@ const withTimeout = (promise, ms = 2000) => Promise.race([
   new Promise((_, reject) => setTimeout(() => reject(new Error('SUPABASE_TIMEOUT')), ms))
 ]);
 
+const isManualOfflineActive = () => {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem('ar_manual_offline_mode') === 'true';
+  } catch {
+    return false;
+  }
+};
+
 const canQueryOnline = () => (
   isSupabaseConfigured() &&
+  !isManualOfflineActive() &&
   (typeof navigator === 'undefined' || navigator.onLine !== false)
 );
 
@@ -920,45 +929,112 @@ export const DataService = {
     return { success: true, users: updated };
   },
 
+  // Fusión segura offline-first y contra eventos fuera de orden
+  mergeLotsPreservingOffline: (cloudLots = [], localLots = [], pendingQueue = []) => {
+    const normalizeLot = (d) => ({
+      ...d,
+      area: d.area_m2 || d.area || 0,
+      block: d.block_code || d.block || 'MZA-A',
+      status: String(d.status || 'disponible').toLowerCase()
+    });
+    const pendingLotIds = new Set();
+    const pendingLotKeys = new Set();
+    (Array.isArray(pendingQueue) ? pendingQueue : []).forEach(q => {
+      if (q?.type === 'LOT_STATUS' && q.payload?.lotId) pendingLotIds.add(String(q.payload.lotId));
+      if (q?.type === 'LOT' && q.payload) {
+        if (q.payload.id) pendingLotIds.add(String(q.payload.id));
+        if (q.payload.block && q.payload.lot_number) {
+          pendingLotKeys.add(`${String(q.payload.block).toUpperCase()}::${String(q.payload.lot_number).toUpperCase()}`);
+        }
+      }
+    });
+    const localMap = new Map();
+    const localKeyMap = new Map();
+    (Array.isArray(localLots) ? localLots : []).forEach(raw => {
+      const l = normalizeLot(raw);
+      if (l.id != null) localMap.set(String(l.id), l);
+      if (l.block && l.lot_number) {
+        localKeyMap.set(`${String(l.block).toUpperCase()}::${String(l.lot_number).toUpperCase()}`, l);
+      }
+    });
+    const mergedMap = new Map();
+    (Array.isArray(cloudLots) ? cloudLots : []).forEach(raw => {
+      const cloud = normalizeLot(raw);
+      const idKey = cloud.id != null ? String(cloud.id) : '';
+      const compKey = `${String(cloud.block).toUpperCase()}::${String(cloud.lot_number).toUpperCase()}`;
+      const local = (idKey && localMap.get(idKey)) || localKeyMap.get(compKey);
+      const hasPending = (idKey && pendingLotIds.has(idKey)) || pendingLotKeys.has(compKey);
+      const localTs = local ? Date.parse(local.updated_at || local.last_updated || 0) : 0;
+      const cloudTs = Date.parse(cloud.updated_at || cloud.last_updated || 0);
+      if (local && (hasPending || (Number.isFinite(localTs) && Number.isFinite(cloudTs) && localTs > cloudTs))) {
+        mergedMap.set(idKey || compKey, local);
+      } else {
+        const preservedGps = local ? {
+          gps_lat: cloud.gps_lat ?? local.gps_lat,
+          gps_lng: cloud.gps_lng ?? local.gps_lng,
+          gps_accuracy: cloud.gps_accuracy ?? local.gps_accuracy
+        } : {};
+        mergedMap.set(idKey || compKey, { ...cloud, ...preservedGps });
+      }
+    });
+    // Preserve offline-created local lots not yet in cloud
+    localMap.forEach((local, idKey) => {
+      const compKey = `${String(local.block).toUpperCase()}::${String(local.lot_number).toUpperCase()}`;
+      if (!mergedMap.has(idKey) && !mergedMap.has(compKey)) {
+        if (pendingLotIds.has(idKey) || pendingLotKeys.has(compKey) || String(idKey).startsWith('LOT-')) {
+          mergedMap.set(idKey || compKey, local);
+        }
+      }
+    });
+    return Array.from(mergedMap.values());
+  },
+
   // Obtener todos los lotes
   getLots: async () => {
+    let localCache = [];
+    try {
+      const saved = localStorage.getItem('ar_lots_cache');
+      if (saved) localCache = JSON.parse(saved);
+    } catch { /* ignore */ }
+    let pendingQueue = [];
+    try {
+      pendingQueue = JSON.parse(localStorage.getItem('ar_pending_sync_queue_v1') || '[]');
+    } catch { /* ignore */ }
+
     if (canQueryOnline()) {
       try {
         const { data, error } = await withTimeout(supabase.from('lots').select('*').order('lot_number'), 2000);
         if (!error && data) {
-          const normalized = data.map(d => ({
-            ...d,
-            area: d.area_m2 || d.area || 0,
-            block: d.block_code || d.block || 'MZA-A',
-            status: (d.status || 'disponible').toLowerCase()
-          }));
-          localStorage.setItem('ar_lots_cache', JSON.stringify(normalized));
-          return normalized;
+          const merged = DataService.mergeLotsPreservingOffline(data, localCache, pendingQueue);
+          localStorage.setItem('ar_lots_cache', JSON.stringify(merged));
+          return merged;
         }
       } catch (err) {
         console.warn('Fallo consulta Supabase, usando respaldo local:', err);
       }
     }
 
-    try {
-      const saved = localStorage.getItem('ar_lots_cache');
-      if (saved) return JSON.parse(saved);
-    } catch { /* ignore */ }
+    if (Array.isArray(localCache) && localCache.length > 0) return localCache;
     return INITIAL_LOTS;
   },
 
   // Guardar/Actualizar estado de un lote
   saveLotStatus: async (lotId, newStatus, extraData = {}) => {
     let cloudSynced = false;
-    const manualOffline = typeof localStorage !== 'undefined' && localStorage.getItem('ar_manual_offline_mode') === 'true';
-    if (isSupabaseConfigured() && !manualOffline && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    const nowIso = new Date().toISOString();
+    const safeCloudPatch = {
+      status: String(newStatus || 'DISPONIBLE').toUpperCase(),
+      updated_at: nowIso,
+      ...(extraData?.gps_lat != null ? { gps_lat: extraData.gps_lat } : {}),
+      ...(extraData?.gps_lng != null ? { gps_lng: extraData.gps_lng } : {}),
+      ...(extraData?.gps_accuracy != null ? { gps_accuracy: extraData.gps_accuracy } : {}),
+      ...(typeof extraData?.notes === 'string' ? { notes: extraData.notes } : {})
+    };
+    if (canQueryOnline()) {
       try {
         const { error } = await supabase
           .from('lots')
-          .update({
-            status: newStatus.toUpperCase(),
-            updated_at: new Date().toISOString()
-          })
+          .update(safeCloudPatch)
           .eq('id', lotId);
         if (!error) cloudSynced = true;
       } catch (err) {
@@ -967,14 +1043,21 @@ export const DataService = {
     }
 
     try {
-      const currentLots = await DataService.getLots();
+      let currentLots = [];
+      try {
+        currentLots = JSON.parse(localStorage.getItem('ar_lots_cache') || '[]');
+      } catch { /* ignore */ }
+      if (!Array.isArray(currentLots) || currentLots.length === 0) {
+        currentLots = await DataService.getLots();
+      }
       const updatedLots = currentLots.map(lot => {
         if (lot.id === lotId) {
           return {
             ...lot,
             status: newStatus.toLowerCase(),
             ...extraData,
-            last_updated: new Date().toISOString()
+            updated_at: nowIso,
+            last_updated: nowIso
           };
         }
         return lot;
@@ -982,9 +1065,16 @@ export const DataService = {
       localStorage.setItem('ar_lots_cache', JSON.stringify(updatedLots));
       if (!cloudSynced) {
         try {
-          const q = JSON.parse(localStorage.getItem('ar_pending_sync_queue_v1') || '[]');
-          q.push({ id: `SYNC-${Date.now()}`, type: 'LOT_STATUS', label: `Lote ${lotId}`, payload: { lotId, status: newStatus }, queued_at: new Date().toISOString() });
-          localStorage.setItem('ar_pending_sync_queue_v1', JSON.stringify(q.slice(-200)));
+          const prevQ = JSON.parse(localStorage.getItem('ar_pending_sync_queue_v1') || '[]');
+          const filteredQ = prevQ.filter(q => !(q?.type === 'LOT_STATUS' && String(q?.payload?.lotId) === String(lotId)));
+          filteredQ.push({
+            id: `SYNC-${Date.now()}`,
+            type: 'LOT_STATUS',
+            label: `Lote ${lotId}`,
+            payload: { lotId, status: newStatus, extraData, updated_at: nowIso },
+            queued_at: nowIso
+          });
+          localStorage.setItem('ar_pending_sync_queue_v1', JSON.stringify(filteredQ.slice(-200)));
           if (typeof window !== 'undefined') window.dispatchEvent(new Event('ar_sync_queue_updated'));
         } catch { /* ignore */ }
       }

@@ -19,6 +19,7 @@ export function UsageAnalytics({ user, onNavigate, onToast, companySettings }) {
   const [filterModule, setFilterModule] = useState('ALL');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [paperFormat, setPaperFormat] = useState('a4');
   const [exporting, setExporting] = useState(false);
 
   const hasGlobalScope = isAdminOrSuper(user) || hasGerenteScope(user, 'view_consolidated_audit');
@@ -162,11 +163,12 @@ export function UsageAnalytics({ user, onNavigate, onToast, companySettings }) {
         user,
         logs: scopedLogs,
         moduleBreakdown: breakdown,
+        format: paperFormat,
         companySettings
       });
       await shareOrDownloadPdf({
         blob,
-        fileName: `AR_CONTROL_USO_FUNCIONES_${new Date().toISOString().slice(0, 10)}.pdf`,
+        fileName: `AR_CONTROL_USO_FUNCIONES_${paperFormat === 'oficio' ? 'OFICIO' : 'CARTA'}_${new Date().toISOString().slice(0, 10)}.pdf`,
         title: 'Reporte Real de Uso de Funciones',
         text: 'Extracción de actividad funcional auditada — AR CONTROL INTELIGENTE',
         onToast
@@ -220,12 +222,21 @@ export function UsageAnalytics({ user, onNavigate, onToast, companySettings }) {
           </p>
         </div>
         <div className="ar-toolbar">
+          <select
+            className="ar-input"
+            aria-label="Formato de papel PDF"
+            value={paperFormat}
+            onChange={e => setPaperFormat(e.target.value)}
+          >
+            <option value="a4">Carta</option>
+            <option value="oficio">Oficio</option>
+          </select>
           <button type="button" onClick={handleExportCsv} disabled={exporting || scopedLogs.length === 0} className="ar-btn ar-btn-outline-green">
             {exporting ? <ActionSpinner size={14} /> : <DownloadIcon size={16} />}
             Exportar CSV ({scopedLogs.length})
           </button>
           <button type="button" onClick={handleExportPdf} disabled={exporting} className="ar-btn ar-btn-primary">
-            <PrinterIcon size={16} /> Exportar PDF
+            <PrinterIcon size={16} /> Exportar PDF ({paperFormat === 'oficio' ? 'Oficio' : 'Carta'})
           </button>
         </div>
       </div>

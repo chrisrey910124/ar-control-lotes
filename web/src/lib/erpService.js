@@ -1,5 +1,5 @@
 import { supabase, isSupabaseConfigured, DataService, SUPABASE_URL } from './supabaseClient.js';
-import { calculateAmortization, calculateMoratoryInterest, round2, formatMXN } from './financialEngine.js';
+import { calculateAmortization, calculateMoratoryInterest, calculateDebtRestructuring, round2, formatMXN } from './financialEngine.js';
 import { canPerformAction, hasGerenteScope, MODULES, normalizeRoleCode, ROLES } from './permissions.js';
 import { NotificationsService } from './notificationsService.js';
 
@@ -47,7 +47,8 @@ const STORAGE_KEYS = {
   MARKETING_MEDIA: 'ar_erp_marketing_media_v1',
   CASH_MOVEMENTS: 'ar_erp_cash_movements_v1',
   CASH_CATEGORIES: 'ar_erp_cash_categories_v1',
-  SAVE_SYNC_STATUS: 'ar_erp_last_save_status_v1'
+  SAVE_SYNC_STATUS: 'ar_erp_last_save_status_v1',
+  SYNC_CONFLICTS: 'ar_erp_sync_conflicts_v1'
 };
 
 function isCloudReadyOnline() {
@@ -743,6 +744,7 @@ export const ErpService = {
       amount: round2(amount),
       payment_method: paymentMethod || 'TRANSFERENCIA',
       status: 'ACTIVA',
+      validity_days: Number(daysValid) || 15,
       created_at: new Date().toISOString(),
       expires_at: expiresAt
     };
@@ -758,7 +760,15 @@ export const ErpService = {
       user,
       action: 'APARTADO_LOTE',
       module: 'Apartados',
-      details: `Apartado ${folio} en ${record.lot_label} por $${formatMXN(record.amount)} (${record.client_name}).`
+      details: `Apartado ${folio} en ${record.lot_label} por $${formatMXN(record.amount)} (${record.client_name}, vigencia ${daysValid}d).`
+    });
+    await NotificationsService.pushNotification({
+      title: `Apartado Activo (${daysValid} días): ${folio}`,
+      body: `${record.lot_label} apartado para ${record.client_name} (Asesor: ${record.advisor_name}).`,
+      category: 'APARTADO',
+      linkView: 'reservations',
+      referenceKey: `res-created-${folio}`,
+      silent: true
     });
 
     return { success: true, reservation: record, source: res.source, synced: cloudSynced };
@@ -884,14 +894,123 @@ export const ErpService = {
   },
 
   // ---------------- ATOMIC SALE (RPC create_sale_atomic) ----------------
+  mergeSalesPreservingOffline: (cloudSales = [], localSales = [], pendingQueue = []) => {
+    const pendingSaleIds = new Set();
+    const pendingFolios = new Set();
+    (Array.isArray(pendingQueue) ? pendingQueue : []).forEach(q => {
+      if ((q?.type === 'SALE' || q?.type === 'PAYMENT') && q.payload) {
+        if (q.payload.id) pendingSaleIds.add(String(q.payload.id));
+        if (q.payload.sale_id) pendingSaleIds.add(String(q.payload.sale_id));
+        if (q.payload.folio) pendingFolios.add(String(q.payload.folio));
+      }
+    });
+    const localMap = new Map();
+    const localFolioMap = new Map();
+    (Array.isArray(localSales) ? localSales : []).forEach(s => {
+      if (!s) return;
+      if (s.id != null) localMap.set(String(s.id), s);
+      if (s.folio) localFolioMap.set(String(s.folio), s);
+    });
+    const mergedMap = new Map();
+    (Array.isArray(cloudSales) ? cloudSales : []).forEach(cloud => {
+      if (!cloud) return;
+      const idKey = cloud.id != null ? String(cloud.id) : '';
+      const folioKey = cloud.folio ? String(cloud.folio) : '';
+      const local = (idKey && localMap.get(idKey)) || (folioKey && localFolioMap.get(folioKey));
+      const hasPending = (idKey && pendingSaleIds.has(idKey)) || (folioKey && pendingFolios.has(folioKey));
+      const localTs = local ? Date.parse(local.updated_at || local.last_updated || local.created_at || 0) : 0;
+      const cloudTs = Date.parse(cloud.updated_at || cloud.last_updated || cloud.created_at || 0);
+      if (local && (hasPending || (Number.isFinite(localTs) && Number.isFinite(cloudTs) && localTs > cloudTs))) {
+        mergedMap.set(idKey || folioKey, local);
+      } else {
+        mergedMap.set(idKey || folioKey, cloud);
+      }
+    });
+    localMap.forEach((local, idKey) => {
+      const folioKey = local.folio ? String(local.folio) : '';
+      if (!mergedMap.has(idKey) && (!folioKey || !mergedMap.has(folioKey))) {
+        if (pendingSaleIds.has(idKey) || (folioKey && pendingFolios.has(folioKey)) || String(idKey).startsWith('VTA-')) {
+          mergedMap.set(idKey || folioKey, local);
+        }
+      }
+    });
+    return Array.from(mergedMap.values()).sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+  },
+
+  saveLotGpsDetails: async ({ lotId, gps_lat, gps_lng, gps_accuracy = null, boundaries = null, user = null }) => {
+    const latNum = Number(gps_lat);
+    const lngNum = Number(gps_lng);
+    if (!Number.isFinite(latNum) || !Number.isFinite(lngNum) || latNum < -90 || latNum > 90 || lngNum < -180 || lngNum > 180) {
+      return { success: false, error: 'Coordenadas GPS inválidas. Verifica latitud (-90 a 90) y longitud (-180 a 180).' };
+    }
+    const nowIso = new Date().toISOString();
+    const accNum = gps_accuracy != null ? Math.round(Number(gps_accuracy) || 0) : null;
+    let currentLots = readCache('ar_lots_cache', []);
+    if (!Array.isArray(currentLots) || currentLots.length === 0) {
+      currentLots = await DataService.getLots();
+    }
+    let targetLot = null;
+    const updatedLots = currentLots.map(l => {
+      if (l.id !== lotId) return l;
+      targetLot = {
+        ...l,
+        gps_lat: Number(latNum.toFixed(6)),
+        gps_lng: Number(lngNum.toFixed(6)),
+        ...(accNum != null ? { gps_accuracy: accNum } : {}),
+        ...(boundaries != null && String(boundaries).trim() ? { boundaries: String(boundaries).trim() } : {}),
+        updated_at: nowIso,
+        last_updated: nowIso
+      };
+      return targetLot;
+    });
+    if (!targetLot) return { success: false, error: 'No se encontró el lote especificado.' };
+
+    writeCache('ar_lots_cache', updatedLots);
+    let cloudSynced = false;
+    if (isCloudReadyOnline()) {
+      try {
+        const { error } = await supabase
+          .from('lots')
+          .update({
+            gps_lat: targetLot.gps_lat,
+            gps_lng: targetLot.gps_lng,
+            updated_at: nowIso
+          })
+          .eq('id', lotId);
+        if (!error) cloudSynced = true;
+      } catch { /* fallback queue */ }
+    }
+    if (!cloudSynced) {
+      ErpService.enqueuePendingSync({
+        type: 'LOT',
+        label: `GPS ${targetLot.block}-${targetLot.lot_number}`,
+        payload: targetLot,
+        user
+      });
+    }
+    publishSaveSyncStatus(cloudSynced, `GPS ${targetLot.block}-${targetLot.lot_number}`);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('ar_lots_sales_realtime', { detail: { table: 'lots', lotId, record: targetLot } }));
+    }
+    await ErpService.logAuditAction({
+      user,
+      action: 'CAPTURA_GPS_LOTE',
+      module: 'Lotificación e Inventario',
+      details: `Coordenadas GPS (${targetLot.gps_lat}, ${targetLot.gps_lng}) guardadas en ${targetLot.block} Lote ${targetLot.lot_number}.`
+    });
+    return { success: true, lot: targetLot, lots: updatedLots, synced: cloudSynced };
+  },
+
   getSales: async () => {
     const cached = readCache(STORAGE_KEYS.SALES, DEFAULT_SALES);
-    if (isSupabaseConfigured()) {
+    const queue = readCache(STORAGE_KEYS.SYNC_QUEUE, []);
+    if (isCloudReadyOnline()) {
       try {
         const { data, error } = await supabase.from('sales').select('*').order('created_at', { ascending: false });
-        if (!error && data && data.length > 0) {
-          writeCache(STORAGE_KEYS.SALES, data);
-          return data;
+        if (!error && Array.isArray(data)) {
+          const merged = ErpService.mergeSalesPreservingOffline(data, cached, queue);
+          writeCache(STORAGE_KEYS.SALES, merged);
+          return merged;
         }
       } catch { /* fallback */ }
     }
@@ -1034,6 +1153,7 @@ export const ErpService = {
       }
     }
 
+    const nowIso = new Date().toISOString();
     const resolvedAdvisor = advisorName === 'Sin asesor' ? 'Sin asesor' : (advisorName || user?.name || 'Asesor');
     const saleRecord = {
       id: saleFolio,
@@ -1052,7 +1172,10 @@ export const ErpService = {
       frequency: plan.frequency,
       annual_rate: plan.annualRate,
       status: plan.financedBalance <= 0 ? 'LIQUIDADA' : 'ACTIVA',
-      sale_date: new Date().toISOString().slice(0, 10)
+      sale_date: nowIso.slice(0, 10),
+      created_at: nowIso,
+      updated_at: nowIso,
+      last_updated: nowIso
     };
 
     const sales = [saleRecord, ...readCache(STORAGE_KEYS.SALES, DEFAULT_SALES)];
@@ -1939,7 +2062,15 @@ export const ErpService = {
       queued_by: user?.email || 'system',
       queued_at: new Date().toISOString()
     };
-    const next = [...queue, item].slice(-200);
+    let filteredQueue = queue;
+    if (item.type === 'LOT_STATUS' && item.payload?.lotId != null) {
+      filteredQueue = queue.filter(q => !(q?.type === 'LOT_STATUS' && String(q?.payload?.lotId) === String(item.payload.lotId)));
+    } else if (item.type === 'LOT' && item.payload?.id != null) {
+      filteredQueue = queue.filter(q => !(q?.type === 'LOT' && String(q?.payload?.id) === String(item.payload.id)));
+    } else if (item.type === 'SALE' && item.payload?.folio) {
+      filteredQueue = queue.filter(q => !(q?.type === 'SALE' && String(q?.payload?.folio) === String(item.payload.folio)));
+    }
+    const next = [...filteredQueue, item].slice(-200);
     writeCache(STORAGE_KEYS.SYNC_QUEUE, next);
     try {
       if (typeof window !== 'undefined') window.dispatchEvent(new Event('ar_sync_queue_updated'));
@@ -1960,14 +2091,30 @@ export const ErpService = {
         if (isSupabaseConfigured()) {
           let opError = null;
           if (item.type === 'LOT_STATUS' && item.payload?.lotId) {
-            ({ error: opError } = await supabase.from('lots').update({ status: String(item.payload.status || 'DISPONIBLE').toUpperCase(), updated_at: new Date().toISOString() }).eq('id', item.payload.lotId));
+            const extra = item.payload.extraData || {};
+            const lotPatch = {
+              status: String(item.payload.status || 'DISPONIBLE').toUpperCase(),
+              updated_at: item.payload.updated_at || new Date().toISOString(),
+              ...(extra.gps_lat != null ? { gps_lat: extra.gps_lat } : {}),
+              ...(extra.gps_lng != null ? { gps_lng: extra.gps_lng } : {}),
+              ...(extra.gps_accuracy != null ? { gps_accuracy: extra.gps_accuracy } : {}),
+              ...(typeof extra.notes === 'string' ? { notes: extra.notes } : {})
+            };
+            ({ error: opError } = await supabase.from('lots').update(lotPatch).eq('id', item.payload.lotId));
           } else if (item.type === 'LOT' && item.payload) {
+            const numericLotId = typeof item.payload.id === 'number' || /^\d+$/.test(String(item.payload.id || ''));
             ({ error: opError } = await supabase.from('lots').upsert([{
+              ...(numericLotId ? { id: Number(item.payload.id) } : {}),
               block_code: item.payload.block,
+              block_number: item.payload.block,
               lot_number: item.payload.lot_number,
               area_m2: item.payload.area,
               price_per_m2: item.payload.price_per_m2,
-              total_price: item.payload.total_price,
+              list_price: item.payload.total_price,
+              ...(item.payload.gps_lat != null ? { gps_lat: item.payload.gps_lat } : {}),
+              ...(item.payload.gps_lng != null ? { gps_lng: item.payload.gps_lng } : {}),
+              ...(item.payload.gps_accuracy != null ? { gps_accuracy: item.payload.gps_accuracy } : {}),
+              updated_at: item.payload.updated_at || new Date().toISOString(),
               status: String(item.payload.status || 'DISPONIBLE').toUpperCase()
             }]));
           } else if (item.type === 'SALE' && item.payload) {
@@ -1990,8 +2137,12 @@ export const ErpService = {
             if (rpcRes.error) {
               const insRes = await supabase.from('sales').upsert([{
                 folio: p.folio,
-                lot_id: p.lot_id,
-                client_id: p.client_id,
+                lot_id: typeof p.lot_id === 'number' || /^\d+$/.test(String(p.lot_id || '')) ? Number(p.lot_id) : null,
+                client_id: typeof p.client_id === 'number' || /^\d+$/.test(String(p.client_id || '')) ? Number(p.client_id) : null,
+                client_name: p.client_name || null,
+                advisor_name: p.advisor_name || null,
+                lot_label: p.lot_label || null,
+                project_name: p.project_name || null,
                 sale_price: p.sale_price,
                 down_payment: p.down_payment,
                 financed_balance: p.financed_balance,
@@ -1999,8 +2150,10 @@ export const ErpService = {
                 term_months: p.term_months,
                 frequency: p.frequency,
                 annual_rate: p.annual_rate,
-                status: p.status || 'ACTIVA'
-              }]);
+                status: p.status || 'ACTIVA',
+                sale_date: p.sale_date || new Date().toISOString().slice(0, 10),
+                updated_at: p.updated_at || new Date().toISOString()
+              }], { onConflict: 'folio' });
               opError = insRes.error;
             }
           } else if (item.type === 'CLIENT' && item.payload) {
@@ -2187,8 +2340,8 @@ export const ErpService = {
   // ---------------- ESPACIO DE USUARIO (CONTACTOS, NOTAS, RECORDATORIOS, PROPUESTAS, QUEJAS, DUDAS) ----------------
   getWorkspaceItems: async ({ user = null, type = null } = {}) => {
     const all = readCache(STORAGE_KEYS.WORKSPACE, []);
-    const role = String(user?.role || '').toUpperCase();
-    const isAdmin = role === 'SUPERADMIN' || role === 'ADMINISTRADOR' || role === 'GERENTE';
+    const role = normalizeRoleCode(user?.role);
+    const isAdmin = role === 'SUPERADMIN' || role === 'ADMINISTRADOR';
     const userEmail = String(user?.email || '').toLowerCase();
 
     const filtered = all.filter(item => {
@@ -2335,18 +2488,23 @@ export const ErpService = {
     }
   },
 
-  getUserReminders: async () => {
-    const cached = readCache(STORAGE_KEYS.REMINDERS, []);
-    if (isSupabaseConfigured()) {
+  getUserReminders: async (user = null) => {
+    let rows = readCache(STORAGE_KEYS.REMINDERS, []);
+    if (isCloudReadyOnline()) {
       try {
         const { data, error } = await supabase.from('user_reminders').select('*').order('due_date');
-        if (!error && data && data.length > 0) {
+        if (!error && Array.isArray(data) && data.length > 0) {
           writeCache(STORAGE_KEYS.REMINDERS, data);
-          return data;
+          rows = data;
         }
       } catch { /* fallback */ }
     }
-    return cached;
+    if (!user) return rows;
+    const role = normalizeRoleCode(user?.role);
+    const isAdminOrSuper = role === 'SUPERADMIN' || role === 'ADMINISTRADOR';
+    if (isAdminOrSuper) return rows;
+    const email = String(user?.email || '').toLowerCase();
+    return rows.filter(r => !r.owner_email || String(r.owner_email).toLowerCase() === email);
   },
 
   saveUserReminder: async (reminder, user) => {
@@ -2404,9 +2562,11 @@ export const ErpService = {
     const now = new Date();
     const todayStr = now.toISOString().slice(0, 10);
     const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
-    const role = (user?.role || '').toUpperCase();
+    const role = normalizeRoleCode(user?.role);
     const isGlobal = ['SUPERADMIN', 'ADMINISTRADOR', 'GERENTE'].includes(role);
+    const isAdminOrSuper = role === 'SUPERADMIN' || role === 'ADMINISTRADOR';
     const userNameLower = (user?.name || '').toLowerCase();
+    const userEmailLower = String(user?.email || '').toLowerCase();
 
     const scopedSales = sales.filter(s => {
       if (projectFilter && projectFilter !== 'ALL' && s.project_name && s.project_name !== projectFilter) return false;
@@ -2457,7 +2617,7 @@ export const ErpService = {
       return ['Prospecto', 'Visita Agendada', 'En Negociación'].includes(c.status);
     });
 
-    const scopedReminders = reminders.filter(r => isGlobal || !r.owner_email || r.owner_email === user?.email);
+    const scopedReminders = reminders.filter(r => isAdminOrSuper || !r.owner_email || String(r.owner_email).toLowerCase() === userEmailLower);
 
     return {
       pendingPayments: { count: unsettled.length, amount: pendingTotal, items: unsettled.slice(0, 12) },
@@ -2683,6 +2843,8 @@ export const ErpService = {
     } catch { /* ignore */ }
 
     const currentEmail = String(user?.email || '').toLowerCase();
+    const roleCode = normalizeRoleCode(user?.role);
+    const isAdminOrSuper = roleCode === 'SUPERADMIN' || roleCode === 'ADMINISTRADOR';
     const dmChannels = (users || [])
       .filter(u => u && u.email && String(u.email).toLowerCase() !== currentEmail)
       .map(u => {
@@ -2697,7 +2859,32 @@ export const ErpService = {
         };
       });
 
-    const combined = [...baseChannels, ...projChannels, ...dmChannels];
+    // Solo SUPERADMIN y ADMINISTRADOR pueden supervisar conversaciones 1:1 del resto del equipo
+    const supervisionDmChannels = [];
+    if (isAdminOrSuper) {
+      const otherUsers = (users || []).filter(u => u && u.email && String(u.email).toLowerCase() !== currentEmail);
+      const seenPairs = new Set(dmChannels.map(c => c.id));
+      for (let i = 0; i < otherUsers.length; i++) {
+        for (let j = i + 1; j < otherUsers.length; j++) {
+          const u1 = otherUsers[i];
+          const u2 = otherUsers[j];
+          const pair = [String(u1.email).toLowerCase(), String(u2.email).toLowerCase()].sort().join('__');
+          const dmId = `DM-${pair}`;
+          if (seenPairs.has(dmId)) continue;
+          seenPairs.add(dmId);
+          supervisionDmChannels.push({
+            id: dmId,
+            name: `${u1.name || u1.email} ↔ ${u2.name || u2.email}`,
+            kind: 'DIRECTO',
+            isSupervision: true,
+            area: 'Supervisión 1:1',
+            peer_role: `${normalizeRoleCode(u1.role)} / ${normalizeRoleCode(u2.role)}`
+          });
+        }
+      }
+    }
+
+    const combined = [...baseChannels, ...projChannels, ...dmChannels, ...supervisionDmChannels];
     writeCache(STORAGE_KEYS.CHAT_CHANNELS, combined);
     return combined;
   },
@@ -2918,6 +3105,83 @@ export const ErpService = {
     };
   },
 
+  applyRealtimeRecordSafely: (table, record, eventType = 'UPDATE') => {
+    if (!record || typeof record !== 'object') return false;
+    const queue = readCache(STORAGE_KEYS.SYNC_QUEUE, []);
+    if (table === 'lots') {
+      const hasPending = queue.some(q =>
+        (q.type === 'LOT_STATUS' && String(q.payload?.lotId) === String(record.id)) ||
+        (q.type === 'LOT' && String(q.payload?.id) === String(record.id)) ||
+        (q.type === 'RESERVATION' && String(q.payload?.lot_id) === String(record.id))
+      );
+      if (hasPending) {
+        const localLots = readCache('ar_lots_cache', []);
+        const localLot = localLots.find(l => String(l.id) === String(record.id));
+        const pendingRes = queue.find(q => q.type === 'RESERVATION' && String(q.payload?.lot_id) === String(record.id));
+        const localClient = String(pendingRes?.payload?.client_name || localLot?.client_name || '').trim();
+        const cloudClient = String(record.client_name || '').trim();
+        const cloudStatus = String(record.status || '').toLowerCase();
+        if (
+          localClient &&
+          cloudClient &&
+          localClient.toLowerCase() !== cloudClient.toLowerCase() &&
+          ['apartado', 'reservado', 'vendido'].includes(cloudStatus)
+        ) {
+          ErpService.recordSyncConflict({
+            lotId: record.id,
+            lotLabel: `${record.block || localLot?.block || 'Lote'}-${record.lot_number || localLot?.lot_number || record.id}`,
+            localClientName: localClient,
+            localAdvisor: pendingRes?.payload?.advisor_name || localLot?.advisor || 'Asesor Local',
+            localStatus: localLot?.status || 'apartado',
+            localTimestamp: localLot?.updated_at || pendingRes?.queued_at || new Date().toISOString(),
+            cloudClientName: cloudClient,
+            cloudAdvisor: record.advisor || 'Asesor Remoto',
+            cloudStatus: record.status,
+            cloudTimestamp: record.updated_at || new Date().toISOString(),
+            cloudRecord: record
+          });
+        }
+        return false;
+      }
+      const localLots = readCache('ar_lots_cache', []);
+      const existing = localLots.find(l => String(l.id) === String(record.id));
+      const localTs = existing ? Date.parse(existing.updated_at || existing.last_updated || 0) : 0;
+      const incomingTs = Date.parse(record.updated_at || record.last_updated || 0);
+      if (existing && Number.isFinite(localTs) && Number.isFinite(incomingTs) && localTs > incomingTs) {
+        return false;
+      }
+      if (eventType === 'DELETE') {
+        writeCache('ar_lots_cache', localLots.filter(l => String(l.id) !== String(record.id)));
+      } else {
+        const merged = DataService.mergeLotsPreservingOffline([record], localLots, queue);
+        const byId = new Map(localLots.map(l => [String(l.id), l]));
+        merged.forEach(m => byId.set(String(m.id), m));
+        writeCache('ar_lots_cache', Array.from(byId.values()));
+      }
+      return true;
+    }
+    if (table === 'sales') {
+      const hasPending = queue.some(q =>
+        (q.type === 'SALE' || q.type === 'PAYMENT') &&
+        (String(q.payload?.id) === String(record.id) || String(q.payload?.sale_id) === String(record.id) || (record.folio && q.payload?.folio === record.folio))
+      );
+      if (hasPending) return false;
+      const localSales = readCache(STORAGE_KEYS.SALES, DEFAULT_SALES);
+      const existing = localSales.find(s => String(s.id) === String(record.id));
+      const localTs = existing ? Date.parse(existing.updated_at || existing.last_updated || existing.created_at || 0) : 0;
+      const incomingTs = Date.parse(record.updated_at || record.last_updated || record.created_at || 0);
+      if (existing && Number.isFinite(localTs) && Number.isFinite(incomingTs) && localTs > incomingTs) {
+        return false;
+      }
+      const nextSales = existing
+        ? localSales.map(s => String(s.id) === String(record.id) ? record : s)
+        : [record, ...localSales];
+      writeCache(STORAGE_KEYS.SALES, nextSales);
+      return true;
+    }
+    return true;
+  },
+
   subscribeToLotsAndSalesRealtime: (onEvent) => {
     let channel = null;
     let bc = null;
@@ -2934,12 +3198,24 @@ export const ErpService = {
         channel = supabase
           .channel('ar-lots-sales-realtime')
           .on('postgres_changes', { event: '*', schema: 'public', table: 'lots' }, (payload) => {
-            onEvent && onEvent({ table: 'lots', eventType: payload?.eventType, record: payload?.new || payload?.old || null });
+            const rec = payload?.new || payload?.old || null;
+            const accepted = ErpService.applyRealtimeRecordSafely('lots', rec, payload?.eventType);
+            if (accepted && onEvent) {
+              onEvent({ table: 'lots', eventType: payload?.eventType, record: rec });
+            }
           })
           .on('postgres_changes', { event: '*', schema: 'public', table: 'sales' }, (payload) => {
-            onEvent && onEvent({ table: 'sales', eventType: payload?.eventType, record: payload?.new || payload?.old || null });
+            const rec = payload?.new || payload?.old || null;
+            const accepted = ErpService.applyRealtimeRecordSafely('sales', rec, payload?.eventType);
+            if (accepted && onEvent) {
+              onEvent({ table: 'sales', eventType: payload?.eventType, record: rec });
+            }
           })
-          .subscribe();
+          .subscribe((status) => {
+            if (status === 'SUBSCRIBED' && ErpService.getPendingSyncCount() > 0) {
+              ErpService.syncPendingOperations().catch(() => {});
+            }
+          });
       }
     } catch { /* ignore realtime fallback */ }
 
@@ -3301,12 +3577,11 @@ export const ErpService = {
       module: 'Autorizaciones y Ventas',
       details: `Solicitud ${target.id} (${target.type} · ${target.target_label}) marcada como ${finalDecision} por ${user?.name || 'Admin'}.`
     });
-    await NotificationsService.pushNotification({
-      title: `Solicitud ${finalDecision}: ${target.type}`,
-      body: `${target.target_label || target.target_id} fue ${finalDecision.toLowerCase()}.`,
-      category: 'SISTEMA',
-      linkView: 'sales',
-      referenceKey: `apr-res-${target.id}`
+    await NotificationsService.notifyApprovalDecision({
+      requestType: target.type,
+      targetLabel: target.target_label || target.target_id,
+      decision: finalDecision,
+      advisorName: target.requested_by
     });
     return { success: true, list: next };
   },
@@ -3340,7 +3615,7 @@ export const ErpService = {
       payments,
       company: {
         name: companySettings?.name || 'AR CONTROL INTELIGENTE',
-        rfc: companySettings?.rfc || 'ACI261019HDR',
+        rfc: companySettings?.rfc || '',
         slogan: companySettings?.slogan || '',
         fiscalAddress: companySettings?.fiscalAddress || '',
         logoUrl: companySettings?.useOfficialLogo !== false ? '/app_logo_action.png' : (companySettings?.logoUrl || '/app_logo_action.png')
@@ -3490,9 +3765,60 @@ export const ErpService = {
     };
   },
 
+  validateSystemBackupPayload: (backupObj) => {
+    if (!backupObj || typeof backupObj !== 'object' || Array.isArray(backupObj)) {
+      return { valid: false, error: 'El archivo JSON no contiene un objeto de respaldo válido.' };
+    }
+    const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+    if (!isPlainObj(backupObj.core) && !isPlainObj(backupObj.erp)) {
+      return { valid: false, error: 'Estructura inválida: faltan las secciones obligatorias "core" o "erp".' };
+    }
+    if (backupObj.core !== undefined && !isPlainObj(backupObj.core)) {
+      return { valid: false, error: 'La sección "core" del respaldo está corrupta o no es un objeto.' };
+    }
+    if (backupObj.erp !== undefined && !isPlainObj(backupObj.erp)) {
+      return { valid: false, error: 'La sección "erp" del respaldo está corrupta o no es un objeto.' };
+    }
+    const core = backupObj.core || {};
+    const erp = backupObj.erp || {};
+    const coreArrays = ['projects', 'lots', 'clients', 'users'];
+    for (const k of coreArrays) {
+      if (core[k] !== undefined && !Array.isArray(core[k])) {
+        return { valid: false, error: `Campo "core.${k}" inválido: debe ser una lista.` };
+      }
+    }
+    if (core.companySettings !== undefined && !isPlainObj(core.companySettings)) {
+      return { valid: false, error: 'Campo "core.companySettings" inválido: debe ser un objeto.' };
+    }
+    const erpArrays = [
+      'quotations', 'reservations', 'sales', 'installments', 'payments',
+      'cash_sessions', 'commissions', 'vendors', 'expenses', 'urbanization',
+      'templates', 'deeding', 'blueprints', 'price_history', 'record_docs',
+      'reminders', 'workspace', 'contract_assignments', 'staff_members',
+      'staff_payroll', 'marketing_media', 'chat_channels', 'chat_messages',
+      'approval_requests'
+    ];
+    let recognizedKeys = 0;
+    coreArrays.forEach(k => { if (Array.isArray(core[k])) recognizedKeys++; });
+    if (isPlainObj(core.companySettings)) recognizedKeys++;
+    for (const k of erpArrays) {
+      if (erp[k] !== undefined) {
+        if (!Array.isArray(erp[k])) {
+          return { valid: false, error: `Campo "erp.${k}" inválido: debe ser un arreglo JSON.` };
+        }
+        recognizedKeys++;
+      }
+    }
+    if (recognizedKeys === 0) {
+      return { valid: false, error: 'El archivo JSON no contiene tablas o módulos reconocibles de AR CONTROL LOTES.' };
+    }
+    return { valid: true, recognizedKeys };
+  },
+
   importFullSystemBackup: async (backupObj, user = null) => {
-    if (!backupObj || typeof backupObj !== 'object' || (!backupObj.core && !backupObj.erp)) {
-      return { success: false, error: 'El archivo JSON no corresponde a un respaldo válido de AR CONTROL LOTES.' };
+    const check = ErpService.validateSystemBackupPayload(backupObj);
+    if (!check.valid) {
+      return { success: false, error: check.error };
     }
     const core = backupObj.core || {};
     const erp = backupObj.erp || {};
@@ -3793,5 +4119,319 @@ export const ErpService = {
       text: bodyText,
       user
     });
+  },
+
+  // ---------------- FASE 5: MOTOR AUTOMÁTICO DE MORA, VENCIMIENTOS, REESTRUCTURA Y CONFLICTOS ----------------
+  runAutomatedCollectionAndExpirationSweep: async ({
+    user = null,
+    graceDays = null,
+    monthlyMoratoryRatePct = 3.0,
+    referenceDate = new Date()
+  } = {}) => {
+    const companyCfg = readCache('ar_company_settings', {}) || {};
+    const effectiveGrace = graceDays != null ? Math.max(0, Number(graceDays) || 0) : Math.max(0, Number(companyCfg.graceDays ?? 5));
+    const effectiveRate = Number(monthlyMoratoryRatePct ?? companyCfg.monthlyMoratoryRatePct ?? 3.0);
+    const refMs = new Date(referenceDate).getTime();
+
+    const [reservations, sales, installments, payments, lots] = await Promise.all([
+      ErpService.getReservations(),
+      ErpService.getSales(),
+      ErpService.getSaleInstallments(),
+      ErpService.getPayments(),
+      DataService.getLots()
+    ]);
+
+    // 1. Liberación automática de apartados vencidos sin pago inicial/enganche ni venta formalizada
+    const expiredReleased = [];
+    const nextReservations = reservations.map(r => {
+      if (r.status !== 'ACTIVA' || !r.expires_at) return r;
+      const expMs = Date.parse(r.expires_at);
+      if (!Number.isFinite(expMs) || expMs >= refMs) return r;
+
+      const hasFormalSale = sales.some(s => String(s.lot_id) === String(r.lot_id) && s.status !== 'CANCELADA');
+      const hasInitialPayment = payments.some(p =>
+        String(p.lot_id) === String(r.lot_id) &&
+        /ENGANCHE|PAGO_INICIAL|INICIAL|LIQUIDACION/i.test(String(p.concept || ''))
+      );
+      if (hasFormalSale || hasInitialPayment) return r;
+
+      expiredReleased.push(r);
+      return {
+        ...r,
+        status: 'EXPIRADA_LIBERADA',
+        cancel_reason: 'Liberación automática por vigencia vencida sin pago inicial / enganche',
+        cancelled_by: 'Motor Automático',
+        cancelled_at: new Date(refMs).toISOString()
+      };
+    });
+
+    if (expiredReleased.length > 0) {
+      writeCache(STORAGE_KEYS.RESERVATIONS, nextReservations);
+      for (const rel of expiredReleased) {
+        await DataService.saveLotStatus(rel.lot_id, 'disponible', {
+          client_name: null,
+          deposit: null,
+          collection_alert: false
+        });
+        await ErpService.logAuditAction({
+          user,
+          action: 'LIBERACION_AUTOMATICA_APARTADO',
+          module: 'Apartados y Vigencias',
+          details: `Apartado ${rel.folio} (${rel.lot_label || rel.lot_id}, cliente ${rel.client_name}) liberado automáticamente a DISPONIBLE al expirar su vigencia.`
+        });
+        await NotificationsService.pushNotification({
+          title: `Apartado Expirado y Liberado: ${rel.folio}`,
+          body: `${rel.lot_label || rel.lot_id} volvió a DISPONIBLE (Asesor: ${rel.advisor_name || 'Sin asignar'}).`,
+          category: 'APARTADO',
+          linkView: 'reservations',
+          referenceKey: `auto-exp-${rel.id}`
+        });
+      }
+    }
+
+    // 2. Recálculo automático de intereses moratorios respetando días de gracia + alerta de cobranza
+    let overdueCount = 0;
+    let totalMoratoryAccrued = 0;
+    const overdueSaleIds = new Set();
+    const overdueLotIds = new Set();
+    const moratoryBySale = new Map();
+
+    const updatedInstallments = installments.map(inst => {
+      if (inst.status === 'PAGADO' || round2(inst.balance) <= 0) {
+        return { ...inst, moratory_interest: 0, days_late: 0, collection_alert: false };
+      }
+      const m = calculateMoratoryInterest({
+        overdueBalance: inst.balance,
+        dueDate: inst.due_date,
+        referenceDate,
+        monthlyMoratoryRatePct: effectiveRate,
+        graceDays: effectiveGrace
+      });
+      if (m.isOverdue) {
+        overdueCount++;
+        totalMoratoryAccrued = round2(totalMoratoryAccrued + m.moratoryInterest);
+        if (inst.sale_id) {
+          overdueSaleIds.add(String(inst.sale_id));
+          moratoryBySale.set(String(inst.sale_id), round2((moratoryBySale.get(String(inst.sale_id)) || 0) + m.moratoryInterest));
+        }
+        if (inst.lot_id) overdueLotIds.add(String(inst.lot_id));
+      }
+      return {
+        ...inst,
+        days_late: m.daysLate,
+        within_grace_period: m.withinGracePeriod,
+        moratory_interest: m.moratoryInterest,
+        collection_alert: m.isOverdue
+      };
+    });
+    writeCache(STORAGE_KEYS.INSTALLMENTS, updatedInstallments);
+
+    const updatedSales = sales.map(s => {
+      const sid = String(s.id || s.folio || '');
+      const hasAlert = overdueSaleIds.has(sid) || overdueSaleIds.has(String(s.folio || ''));
+      if (hasAlert && s.lot_id) overdueLotIds.add(String(s.lot_id));
+      return {
+        ...s,
+        collection_alert: hasAlert,
+        moratory_accrued: moratoryBySale.get(sid) || moratoryBySale.get(String(s.folio || '')) || 0
+      };
+    });
+    writeCache(STORAGE_KEYS.SALES, updatedSales);
+
+    const currentLotsCache = readCache('ar_lots_cache', lots);
+    const updatedLots = currentLotsCache.map(l => ({
+      ...l,
+      collection_alert: overdueLotIds.has(String(l.id))
+    }));
+    writeCache('ar_lots_cache', updatedLots);
+
+    if (overdueCount > 0) {
+      await NotificationsService.pushNotification({
+        title: `Alerta de Cobranza (${overdueCount} cuotas vencidas)`,
+        body: `Se recalcularon $${formatMXN(totalMoratoryAccrued)} MXN en intereses moratorios (gracia: ${effectiveGrace}d).`,
+        category: 'COBRANZA',
+        linkView: 'finance',
+        referenceKey: `sweep-mora-${new Date(refMs).toISOString().slice(0, 10)}-${overdueCount}`,
+        severity: 'error',
+        silent: true
+      });
+    }
+
+    return {
+      success: true,
+      graceDays: effectiveGrace,
+      releasedReservations: expiredReleased,
+      overdueInstallmentsCount: overdueCount,
+      totalMoratoryAccrued,
+      alertedSalesCount: overdueSaleIds.size,
+      ranAt: new Date(refMs).toISOString()
+    };
+  },
+
+  applyDebtRestructuring: async ({
+    saleId,
+    mode = 'REDUCE_PAYMENT',
+    capitalPrepayment = 0,
+    remainingTermCount = null,
+    currentInstallment = null,
+    annualRate = null,
+    frequency = null,
+    notes = '',
+    user = null
+  }) => {
+    const sales = await ErpService.getSales();
+    const sale = sales.find(s => s.id === saleId || s.folio === saleId);
+    if (!sale) return { success: false, error: 'Venta / contrato no encontrado.' };
+
+    const allInstallments = await ErpService.getSaleInstallments();
+    const saleInsts = allInstallments.filter(i => i.sale_id === sale.id || i.sale_id === sale.folio);
+    const paidInsts = saleInsts.filter(i => i.status === 'PAGADO' || round2(i.balance) <= 0);
+    const pendingInsts = saleInsts.filter(i => i.status !== 'PAGADO' && round2(i.balance) > 0);
+    const overdueMoratory = round2(pendingInsts.reduce((sum, i) => sum + (Number(i.moratory_interest) || 0), 0));
+    const avgCurrentPmt = currentInstallment != null
+      ? Number(currentInstallment)
+      : (pendingInsts[0]?.amount_due || round2(sale.current_balance / Math.max(1, pendingInsts.length || sale.term_months || 12)));
+
+    const restructuring = calculateDebtRestructuring({
+      principalBalance: sale.current_balance,
+      overdueMoratory,
+      capitalPrepayment,
+      currentInstallment: avgCurrentPmt,
+      remainingTermCount: remainingTermCount ?? Math.max(1, pendingInsts.length || sale.term_months || 12),
+      annualRate: annualRate ?? (sale.annual_rate ?? 12),
+      frequency: frequency ?? (sale.frequency || 'MENSUAL'),
+      mode
+    });
+
+    const startIdx = paidInsts.length;
+    const rebuiltPending = restructuring.schedule.map((row, idx) => ({
+      id: `INST-${sale.folio}-R${Date.now().toString().slice(-4)}-${idx + 1}`,
+      sale_id: sale.id,
+      lot_id: sale.lot_id,
+      client_name: sale.client_name,
+      installment_number: startIdx + row.installment_number,
+      due_date: row.due_date,
+      amount_due: row.payment_amount,
+      principal_amount: row.principal_amount,
+      interest_amount: row.interest_amount,
+      amount_paid: 0,
+      balance: row.payment_amount,
+      moratory_interest: 0,
+      days_late: 0,
+      collection_alert: false,
+      status: 'PENDIENTE'
+    }));
+
+    const otherInsts = allInstallments.filter(i => i.sale_id !== sale.id && i.sale_id !== sale.folio);
+    writeCache(STORAGE_KEYS.INSTALLMENTS, [...otherInsts, ...paidInsts, ...rebuiltPending]);
+
+    const nowIso = new Date().toISOString();
+    const updatedSales = sales.map(s => (s.id === sale.id || s.folio === sale.folio) ? {
+      ...s,
+      current_balance: restructuring.newFinancedBalance,
+      term_months: startIdx + restructuring.newTermCount,
+      annual_rate: restructuring.annualRate,
+      frequency: restructuring.frequency,
+      collection_alert: false,
+      moratory_accrued: 0,
+      restructured_at: nowIso,
+      status: restructuring.newFinancedBalance <= 0 ? 'LIQUIDADA' : 'ACTIVA',
+      updated_at: nowIso
+    } : s);
+    writeCache(STORAGE_KEYS.SALES, updatedSales);
+
+    publishSaveSyncStatus(isCloudReadyOnline(), `Convenio Reestructura ${sale.folio}`);
+    await ErpService.logAuditAction({
+      user,
+      action: 'REESTRUCTURA_CONVENIO',
+      module: 'Cobranza y Reestructura',
+      details: `Convenio aplicado a ${sale.folio} (${mode === 'REDUCE_TERM' ? 'Reducir Plazo' : 'Reducir Mensualidad'}): Abono $${formatMXN(capitalPrepayment)}, saldo $${formatMXN(restructuring.newFinancedBalance)}, ${restructuring.newTermCount} cuotas de $${formatMXN(restructuring.newInstallment)}. ${notes}`
+    });
+
+    return {
+      success: true,
+      sale: updatedSales.find(s => s.id === sale.id || s.folio === sale.folio),
+      restructuring,
+      installments: [...paidInsts, ...rebuiltPending]
+    };
+  },
+
+  getSyncConflicts: () => {
+    return readCache(STORAGE_KEYS.SYNC_CONFLICTS, []);
+  },
+
+  recordSyncConflict: (conflict) => {
+    const current = readCache(STORAGE_KEYS.SYNC_CONFLICTS, []);
+    const existing = current.find(c => String(c.lotId) === String(conflict.lotId) && c.status === 'PENDIENTE');
+    if (existing) return current;
+    const item = {
+      id: `CNF-${Date.now().toString().slice(-6)}`,
+      status: 'PENDIENTE',
+      detectedAt: new Date().toISOString(),
+      ...conflict
+    };
+    const next = [item, ...current];
+    writeCache(STORAGE_KEYS.SYNC_CONFLICTS, next);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('ar_sync_conflict_detected', { detail: item }));
+    }
+    return next;
+  },
+
+  resolveSyncConflict: async ({ conflictId, winner = 'local', user = null }) => {
+    const role = normalizeRoleCode(user?.role);
+    if (role !== ROLES.SUPERADMIN && role !== ROLES.ADMINISTRADOR) {
+      return { success: false, error: 'Solo ADMINISTRADOR o SUPERADMIN pueden resolver conflictos de sincronización.' };
+    }
+    const conflicts = readCache(STORAGE_KEYS.SYNC_CONFLICTS, []);
+    const target = conflicts.find(c => c.id === conflictId);
+    if (!target) return { success: false, error: 'Conflicto no encontrado.' };
+
+    const winLocal = winner === 'local';
+    const winnerName = winLocal ? target.localClientName : target.cloudClientName;
+    const winnerStatus = winLocal ? (target.localStatus || 'apartado') : (target.cloudStatus || 'apartado');
+    const winnerAdvisor = winLocal ? target.localAdvisor : target.cloudAdvisor;
+    const displacedName = winLocal ? target.cloudClientName : target.localClientName;
+    const displacedAdvisor = winLocal ? target.cloudAdvisor : target.localAdvisor;
+
+    // 1. Mantener al cliente ganador en el lote
+    await DataService.saveLotStatus(target.lotId, winnerStatus, {
+      client_name: winnerName,
+      advisor: winnerAdvisor
+    });
+
+    // 2. Reasignar limpiamente al cliente desplazado al CRM para atención prioritaria sin perder datos
+    if (displacedName) {
+      await DataService.addClient({
+        full_name: displacedName,
+        phone: '',
+        email: '',
+        advisor_name: displacedAdvisor || user?.name || 'Asesor',
+        status: 'Seguimiento Prioritario',
+        interested_lot: `${target.lotLabel} (Reasignación por conflicto offline)`,
+        notes: `Cliente conservado automáticamente tras conflicto de sincronización en ${target.lotLabel}. Se asignó lote a ${winnerName}.`
+      });
+    }
+
+    const updated = conflicts.map(c => c.id === conflictId ? {
+      ...c,
+      status: 'RESUELTO',
+      winner,
+      winnerClient: winnerName,
+      displacedClient: displacedName,
+      resolvedBy: user?.name || role,
+      resolvedAt: new Date().toISOString()
+    } : c);
+    writeCache(STORAGE_KEYS.SYNC_CONFLICTS, updated);
+
+    await ErpService.logAuditAction({
+      user,
+      action: 'RESOLVER_CONFLICTO_SYNC',
+      module: 'Sincronización Offline',
+      details: `Conflicto ${target.lotLabel} resuelto a favor de ${winnerName} (${winner}). Cliente ${displacedName} conservado en CRM para reasignación.`
+    });
+
+    return { success: true, conflicts: updated, winnerName, displacedName };
   }
 };
+

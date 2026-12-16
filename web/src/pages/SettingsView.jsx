@@ -32,7 +32,7 @@ export default function SettingsView({
 
   const [formData, setFormData] = useState({
     name: companySettings?.name || 'AR CONTROL INTELIGENTE',
-    rfc: companySettings?.rfc || 'ACI261019HDR',
+    rfc: companySettings?.rfc || '',
     fiscalRegime: companySettings?.fiscalRegime || '601 - General de Ley Personas Morales',
     fiscalAddress: companySettings?.fiscalAddress || '',
     phone: companySettings?.phone || '',
@@ -817,8 +817,8 @@ export default function SettingsView({
                 <input className="ar-input" style={{ width: '100%' }} placeholder="https://..." value={formData.website || ''} onChange={e => setFormData({ ...formData, website: e.target.value })} />
               </div>
               <div>
-                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>RFC Fiscal</label>
-                <input className="ar-input" style={{ width: '100%' }} value={formData.rfc} onChange={e => setFormData({ ...formData, rfc: e.target.value })} />
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>RFC Fiscal (opcional)</label>
+                <input className="ar-input" style={{ width: '100%' }} placeholder="Opcional" value={formData.rfc} onChange={e => setFormData({ ...formData, rfc: e.target.value })} />
               </div>
               <div>
                 <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>URL de Logotipo Personalizado</label>

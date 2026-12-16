@@ -227,6 +227,60 @@ Autorizó / Emitió: ${issuerName.ifBlank { "Administración" }}
 """.trimIndent()
     }
 
+    fun generateModificationAgreement(
+        lotLabel: String,
+        clientName: String,
+        saleFolio: String,
+        result: com.example.data.model.DebtRestructuringResult,
+        advisorName: String = "",
+        companyName: String = "AR CONTROL INTELIGENTE",
+        companyCity: String = "Monterrey, Nuevo León"
+    ): String {
+        val today = dateFormat.format(Date())
+        val cleanCompany = companyName.ifBlank { "AR CONTROL INTELIGENTE" }
+        val cleanAdvisor = advisorName.ifBlank { "Asesor Comercial" }
+        val schedulePreview = result.schedule.take(12).joinToString("\n") { row ->
+            String.format(
+                Locale.US,
+                "  #%02d | Inicial: %s | Cuota: %s | Capital: %s | Interés: %s | Final: %s",
+                row.installmentNumber,
+                currencyFormat.format(row.initialBalance),
+                currencyFormat.format(row.monthlyPayment),
+                currencyFormat.format(row.principalPayment),
+                currencyFormat.format(row.interestPayment),
+                currencyFormat.format(row.finalBalance)
+            )
+        }
+        return """
+================================================================================
+CONVENIO MODIFICATORIO DE REESTRUCTURA DE DEUDA
+$cleanCompany — AR CONTROL LOTES
+FOLIO CONVENIO: CONV-${saleFolio.ifBlank { "001" }}
+================================================================================
+Fecha: $today | Ciudad: $companyCity
+Titular / Comprador: ${clientName.ifBlank { "Cliente Titular" }}
+Inmueble: $lotLabel
+Modalidad Pactada: ${result.mode.displayName.uppercase()}
+Asesor / Representante: $cleanAdvisor
+
+CONDICIONES FINANCIERAS CONVENIDAS:
+   • Adeudo Previo Total: ${currencyFormat.format(result.previousDebt)}
+   • Interés Moratorio Incluido: ${currencyFormat.format(result.overdueMoratory)}
+   • Abono a Capital Aplicado: ${currencyFormat.format(result.capitalPrepayment)}
+   • Nuevo Saldo Financiado: ${currencyFormat.format(result.newFinancedBalance)}
+   • Plazo Anterior -> Nuevo: ${result.previousTermCount} -> ${result.newTermCount} cuotas (${result.frequency.displayName})
+   • Cuota Anterior -> Nueva: ${currencyFormat.format(result.previousInstallment)} -> ${currencyFormat.format(result.newInstallment)}
+   • Tasa Anual Ordinaria: ${result.annualRate}%
+   • Total a Pagar Proyectado: ${currencyFormat.format(result.totalToPay)}
+
+PRIMERAS CUOTAS DE NUEVA TABLA DE AMORTIZACIÓN:
+$schedulePreview
+
+Leído el presente convenio modificatorio, ambas partes lo ratifican mediante firma autógrafa al calce.
+================================================================================
+        """.trimIndent()
+    }
+
     /**
      * Shares a text/contract document using the native Android Share Intent.
      */
@@ -239,5 +293,20 @@ Autorizó / Emitió: ${issuerName.ifBlank { "Administración" }}
         val chooser = Intent.createChooser(shareIntent, "Compartir o Imprimir Documento...")
         chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(chooser)
+    }
+
+    fun shareToWhatsApp(context: Context, subject: String, documentText: String) {
+        val message = "*$subject*\n\n$documentText"
+        val waIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            setPackage("com.whatsapp")
+            putExtra(Intent.EXTRA_TEXT, message)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(waIntent)
+        } catch (_: Exception) {
+            shareDocument(context, subject, message)
+        }
     }
 }

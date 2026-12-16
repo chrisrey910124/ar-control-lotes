@@ -14,10 +14,12 @@ import com.example.data.model.Stage
 import com.example.domain.ai.ArAiAssistant
 import com.example.domain.calculator.FinancingEngine
 import com.example.domain.docs.DocumentGenerator
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -177,5 +179,30 @@ class FinalCapabilitiesTest {
         )
         assertTrue(answerSales.contains("BALANCE COMERCIAL"))
         assertTrue(answerSales.contains("Lotes Vendidos: 1"))
+    }
+
+    @Test
+    fun `test backup json validation rejects corrupted payload and restores valid backup`() = runBlocking {
+        val badResult = BackupManager.importDatabaseFromJson(db, "{ \"corrupt\": true }")
+        assertTrue(badResult.isFailure)
+        assertFalse(BackupManager.validateBackupJson("not-json").isSuccess)
+        assertEquals(0, db.projectDao().getAllProjects().first().size)
+
+        val projId = db.projectDao().insertProject(
+            Project(name = "Campestre Sol", code = "CS-01", description = "Prueba", location = "Sur")
+        )
+        val stageId = db.stageDao().insertStage(Stage(projectId = projId, stageNumber = 1, name = "Etapa 1"))
+        db.lotDao().insertLot(
+            Lot(projectId = projId, stageId = stageId, blockNumber = "MZA-A", lotNumber = "L-01", areaM2 = 200.0, pricePerM2 = 2500.0, listPrice = 500000.0, cashPrice = 450000.0)
+        )
+        val exported = BackupManager.exportDatabaseToJson(db)
+
+        db.clearAllTables()
+        assertEquals(0, db.lotDao().getAllLots().first().size)
+
+        val restored = BackupManager.importDatabaseFromJson(db, exported)
+        assertTrue(restored.isSuccess)
+        assertEquals(1, db.projectDao().getAllProjects().first().size)
+        assertEquals(1, db.lotDao().getAllLots().first().size)
     }
 }

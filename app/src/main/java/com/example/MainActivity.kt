@@ -1,10 +1,15 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -53,6 +58,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Business
 import androidx.compose.material.icons.filled.Calculate
@@ -65,13 +71,17 @@ import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MonetizationOn
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -114,10 +124,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.model.AdvisorCommission
 import com.example.data.model.Client
+import com.example.data.model.DebtRestructuringMode
+import com.example.data.model.DebtRestructuringResult
 import com.example.data.model.FinancingPlanResult
 import com.example.data.model.Lot
 import com.example.data.model.LotStatus
@@ -127,9 +140,12 @@ import com.example.data.model.Project
 import com.example.data.model.Quote
 import com.example.data.model.Reservation
 import com.example.data.repository.CloudSyncState
+import com.example.data.repository.CollectionSweepSummary
+import com.example.data.repository.SyncConflictRecord
 import com.example.domain.ai.ArAiAssistant
 import com.example.domain.calculator.FinancingEngine
 import com.example.domain.docs.DocumentGenerator
+import com.example.domain.notifications.AppAlertNotification
 import com.example.domain.security.ErpAction
 import com.example.domain.security.ErpModule
 import com.example.domain.security.ErpRole
@@ -226,6 +242,13 @@ class MainActivity : ComponentActivity() {
         val aiConfig by viewModel.aiConfig.collectAsStateWithLifecycle()
         val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
         val companyProfile by viewModel.companyProfile.collectAsStateWithLifecycle()
+        val syncConflicts by viewModel.syncConflicts.collectAsStateWithLifecycle()
+        val advisorMode by viewModel.advisorMode.collectAsStateWithLifecycle()
+        val geoMapLayer by viewModel.geoMapLayer.collectAsStateWithLifecycle()
+        val notificationsInbox by viewModel.notificationsInbox.collectAsStateWithLifecycle()
+        val collectionAlertLotIds by viewModel.collectionAlertLotIds.collectAsStateWithLifecycle()
+        val recentlySoldLotIds by viewModel.recentlySoldLotIds.collectAsStateWithLifecycle()
+        val lastSweepSummary by viewModel.lastSweepSummary.collectAsStateWithLifecycle()
         val companyName = companyProfile.name
         val companyCity = companyProfile.city
 
@@ -246,9 +269,16 @@ class MainActivity : ComponentActivity() {
         var showDeveloperReportDialog by rememberSaveable { mutableStateOf(false) }
         var showCreateProjectDialog by rememberSaveable { mutableStateOf(false) }
         var showPermissionsWizardManual by rememberSaveable { mutableStateOf(false) }
+        var showNotificationsDialog by rememberSaveable { mutableStateOf(false) }
+        var showConflictsDialog by rememberSaveable { mutableStateOf(false) }
+        var showRestructuringDialog by rememberSaveable { mutableStateOf(false) }
         var previewContractText by rememberSaveable { mutableStateOf<String?>(null) }
         var previewContractTitle by rememberSaveable { mutableStateOf("Contrato de Promesa de Compraventa") }
         var receiptPreview by mutableStateOf<ReceiptPreviewPayload?>(null)
+
+        val notificationsPermLauncher = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.RequestPermission()
+        ) { _ -> }
 
         val lotToChangeStatus = lots.firstOrNull { it.id == lotToChangeStatusId }
         val lotToReserve = lots.firstOrNull { it.id == lotToReserveId }
@@ -303,16 +333,30 @@ class MainActivity : ComponentActivity() {
                 containerColor = Color.Transparent,
                 modifier = Modifier.weight(1f).fillMaxHeight().testTag("main_scaffold"),
                 topBar = {
+                  val canSeeConflicts = currentRole == ErpRole.SUPERADMIN || currentRole == ErpRole.ADMINISTRADOR
                   AppHeader(
                     title = currentTab.title,
-                    subtitle = if (previewRole != null) "VISTA PREVIA: ${currentRole.code}" else "$companyName • ${currentRole.code}",
+                    subtitle = if (advisorMode) "MODO PRESENTACIÓN ASESOR" else if (previewRole != null) "VISTA PREVIA: ${currentRole.code}" else "$companyName • ${currentRole.code}",
                     syncState = syncState,
                     isDarkTheme = isDarkTheme,
+                    advisorMode = advisorMode,
+                    unreadAlertsCount = notificationsInbox.count { !it.isRead },
+                    conflictsCount = if (canSeeConflicts) syncConflicts.size else 0,
                     onToggleTheme = { viewModel.toggleTheme() },
+                    onToggleAdvisorMode = { viewModel.toggleAdvisorMode() },
+                    onNotificationsClick = {
+                      if (Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                      ) {
+                        notificationsPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                      }
+                      showNotificationsDialog = true
+                    },
+                    onConflictsClick = { showConflictsDialog = true },
                     onRoleClick = {
-                      if (RbacManager.canPreviewRoles(authenticatedUser.role)) {
+                      if (!advisorMode && RbacManager.canPreviewRoles(authenticatedUser.role)) {
                         showRoleSelectorDialog = true
-                      } else {
+                      } else if (!advisorMode) {
                         reservationErrorMessage = "Solo SUPERADMIN o ADMINISTRADOR puede previsualizar otros roles."
                       }
                     },
@@ -346,7 +390,30 @@ class MainActivity : ComponentActivity() {
                   }
                 }
               ) { innerPadding ->
-                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                  if (advisorMode) {
+                    Surface(
+                      color = ArPrimaryBlue.copy(alpha = 0.16f),
+                      border = BorderStroke(1.dp, ArPrimaryBlue.copy(alpha = 0.45f)),
+                      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                      shape = RoundedCornerShape(10.dp)
+                    ) {
+                      Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                      ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                          Icon(Icons.Default.Visibility, contentDescription = null, tint = ArPrimaryBlue, modifier = Modifier.size(16.dp))
+                          Text("MODO ASESOR ACTIVO: Precios internos, comisiones y administración ocultos", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(onClick = { viewModel.toggleAdvisorMode() }, modifier = Modifier.minimumInteractiveComponentSize()) {
+                          Text("Salir", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                      }
+                    }
+                  }
+                  Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                   AnimatedContent(
                     targetState = currentTab,
                     transitionSpec = {
@@ -365,6 +432,7 @@ class MainActivity : ComponentActivity() {
                       paymentRadar = paymentRadar,
                       manualReminders = manualReminders,
                       currentRole = currentRole,
+                      advisorMode = advisorMode,
                       onSelectProject = { viewModel.setActiveProject(it) },
                       onCreateProject = { showCreateProjectDialog = true },
                       onOpenGovernance = { showGovernanceDialog = true },
@@ -380,13 +448,20 @@ class MainActivity : ComponentActivity() {
                       lots = lots,
                       selectedLot = selectedLot,
                       projectName = activeProject?.name.orEmpty(),
+                      activeProject = activeProject,
+                      geoMapLayer = geoMapLayer,
+                      collectionAlertLotIds = collectionAlertLotIds,
+                      recentlySoldLotIds = recentlySoldLotIds,
+                      advisorMode = advisorMode,
                       onLotSelected = { lot -> viewModel.selectLot(lot) },
                       onQuoteRequested = { lot ->
                         viewModel.selectLot(lot)
                         viewModel.setTab(MainTab.COTIZADOR)
                       },
                       onChangeStatusRequested = { lot ->
-                        if (viewModel.canPerform(ErpModule.LOTS, ErpAction.EDIT)) {
+                        if (advisorMode) {
+                          reservationErrorMessage = "Desactiva el Modo Asesor para modificar estatus de inventario."
+                        } else if (viewModel.canPerform(ErpModule.LOTS, ErpAction.EDIT)) {
                           lotToChangeStatusId = lot.id
                         } else {
                           reservationErrorMessage = "Tu rol (${currentRole.displayName}) no tiene permiso para cambiar estatus de lotes."
@@ -395,10 +470,25 @@ class MainActivity : ComponentActivity() {
                       onReserveRequested = { lot -> lotToReserveId = lot.id },
                       onSellRequested = { lot -> lotToSellId = lot.id },
                       onCancelReservationRequested = { lot -> lotToCancelReservationId = lot.id },
-                      onCreateOrImportRequested = { showCreateProjectDialog = true }
+                      onUpdateLotGps = { lot, lat, lng ->
+                        viewModel.updateLotGps(lot.id, lat, lng) { ok ->
+                          if (ok) {
+                            saleSuccessNotice = "Coordenadas GPS de ${lot.blockNumber} ${lot.lotNumber} guardadas."
+                          } else {
+                            reservationErrorMessage = "No fue posible guardar las coordenadas GPS."
+                          }
+                        }
+                      },
+                      onCreateOrImportRequested = { showCreateProjectDialog = true },
+                      onImportGeoFile = { rawText, fileName ->
+                        val parsed = viewModel.loadGeoMapFromText(rawText, fileName)
+                        saleSuccessNotice = "Capa ${parsed.format.uppercase()} cargada con ${parsed.polygons.size} polígonos."
+                      },
+                      onClearGeoFile = { viewModel.clearGeoMapLayer() }
                     )
                     MainTab.LOTES -> LotsInventoryContent(
                       lots = lots,
+                      advisorMode = advisorMode,
                       onCreateProject = { showCreateProjectDialog = true },
                       onSelectLotForQuote = { lot ->
                         viewModel.selectLot(lot)
@@ -490,6 +580,14 @@ class MainActivity : ComponentActivity() {
                       paymentRadar = paymentRadar,
                       manualReminders = manualReminders,
                       currentAdvisorName = authenticatedUser.fullName,
+                      advisorMode = advisorMode,
+                      lastSweepSummary = lastSweepSummary,
+                      onRunSweepClick = {
+                        viewModel.runAutomatedCollectionSweep(notifyDevice = true) { summary ->
+                          saleSuccessNotice = "Barrido completado: ${summary.releasedReservationsCount} apartados vencidos liberados, ${summary.overdueCount} cuotas con mora (${formatMoney(summary.totalMoratory)})."
+                        }
+                      },
+                      onOpenRestructuring = { showRestructuringDialog = true },
                       onAddReminder = { name, note, due, amt -> viewModel.addManualReminder(name, note, due, amt) },
                       onToggleReminder = { viewModel.toggleReminderDone(it) },
                       onNewPaymentClick = {
@@ -549,6 +647,7 @@ class MainActivity : ComponentActivity() {
                     )
                     }
                   }
+                  }
                 }
               }
             }
@@ -563,6 +662,7 @@ class MainActivity : ComponentActivity() {
                 onOpacityChanged = { op -> viewModel.updateFloatingMenuOpacity(op) },
                 currentTab = currentTab,
                 currentRole = currentRole,
+                advisorMode = advisorMode,
                 onSelectTab = { viewModel.setTab(it) },
                 onOpenGovernance = { showGovernanceDialog = true },
                 onOpenAnalytics = { showAnalyticsDialog = true },
@@ -634,7 +734,8 @@ class MainActivity : ComponentActivity() {
             },
             onSaveAiConfig = { p, m, ep, k -> viewModel.saveAiConfig(p, m, ep, k) },
             onTestAiConnection = { viewModel.testAiConnection() },
-            onOpenPermissionsWizard = { showPermissionsWizardManual = true }
+            onOpenPermissionsWizard = { showPermissionsWizardManual = true },
+            onImportBackupJson = { rawJson, cb -> viewModel.importBackupJson(rawJson, cb) }
           )
         }
 
@@ -670,7 +771,71 @@ class MainActivity : ComponentActivity() {
             paymentMethod = rp.paymentMethod,
             bodyText = rp.bodyText,
             companyProfile = companyProfile,
+            advisorName = authenticatedUser.fullName,
             onDismiss = { receiptPreview = null }
+          )
+        }
+
+        if (showNotificationsDialog) {
+          NotificationsInboxDialog(
+            notifications = notificationsInbox,
+            onDismiss = { showNotificationsDialog = false },
+            onMarkAllRead = { viewModel.markAllNotificationsRead() },
+            onRunSweep = {
+              viewModel.runAutomatedCollectionSweep(notifyDevice = true) { summary ->
+                saleSuccessNotice = "Barrido Mora/Vencimientos: ${summary.releasedReservationsCount} apartados liberados, ${summary.overdueCount} cuotas vencidas."
+              }
+            }
+          )
+        }
+
+        if (showConflictsDialog) {
+          SyncConflictResolutionDialog(
+            conflicts = syncConflicts,
+            onDismiss = { showConflictsDialog = false },
+            onResolve = { conflictId, keepLocal ->
+              viewModel.resolveSyncConflict(conflictId, keepLocal) { ok ->
+                if (ok) {
+                  saleSuccessNotice = if (keepLocal) "Conflicto resuelto conservando versión local." else "Conflicto resuelto aplicando nube y conservando seguimiento del cliente."
+                }
+              }
+            }
+          )
+        }
+
+        if (showRestructuringDialog) {
+          DebtRestructuringSimulatorDialog(
+            lots = lots,
+            clients = clients,
+            onDismiss = { showRestructuringDialog = false },
+            onApplyRestructuring = { lotId, clientId, res ->
+              viewModel.applyDebtRestructuring(lotId, clientId, res, authenticatedUser.fullName) { out ->
+                showRestructuringDialog = false
+                out.onSuccess { msg -> saleSuccessNotice = msg }
+                  .onFailure { err -> reservationErrorMessage = err.message }
+              }
+            },
+            onPreviewAgreementPdf = { lotLabel, clientName, res ->
+              val body = DocumentGenerator.generateModificationAgreement(
+                lotLabel = lotLabel,
+                clientName = clientName,
+                saleFolio = "CONV-${System.currentTimeMillis().toString().takeLast(5)}",
+                result = res,
+                advisorName = authenticatedUser.fullName,
+                companyName = companyName,
+                companyCity = companyCity
+              )
+              showRestructuringDialog = false
+              receiptPreview = ReceiptPreviewPayload(
+                title = "Convenio Modificatorio • $lotLabel",
+                folio = "CONV-${System.currentTimeMillis().toString().takeLast(5)}",
+                recipientName = clientName,
+                amount = res.newFinancedBalance,
+                concept = "REESTRUCTURA (${res.mode.displayName})",
+                paymentMethod = res.frequency.displayName,
+                bodyText = body
+              )
+            }
           )
         }
 
@@ -685,7 +850,7 @@ class MainActivity : ComponentActivity() {
               clients = clients,
               defaultAdvisor = authenticatedUser.fullName,
               onDismiss = { lotToReserveId = null },
-              onConfirmReservation = { clientId, deposit, advisor, method, ref, notes, onFinished ->
+              onConfirmReservation = { clientId, deposit, advisor, method, ref, notes, validityDays, onFinished ->
                 viewModel.createReservation(
                   lotId = lotToReserve.id,
                   clientId = clientId,
@@ -693,7 +858,8 @@ class MainActivity : ComponentActivity() {
                   advisorName = advisor,
                   paymentMethod = method,
                   reference = ref,
-                  notes = notes
+                  notes = notes,
+                  validityDays = validityDays
                 ) { result ->
                   onFinished()
                   lotToReserveId = null
@@ -1013,7 +1179,13 @@ fun AppHeader(
   subtitle: String,
   syncState: CloudSyncState,
   isDarkTheme: Boolean = true,
+  advisorMode: Boolean = false,
+  unreadAlertsCount: Int = 0,
+  conflictsCount: Int = 0,
   onToggleTheme: () -> Unit = {},
+  onToggleAdvisorMode: () -> Unit = {},
+  onNotificationsClick: () -> Unit = {},
+  onConflictsClick: () -> Unit = {},
   onRoleClick: () -> Unit = {},
   onGovernanceClick: () -> Unit = {},
   onSyncClick: () -> Unit,
@@ -1048,14 +1220,50 @@ fun AppHeader(
       TextButton(onClick = onToggleTheme, modifier = Modifier.minimumInteractiveComponentSize()) {
         Text(if (isDarkTheme) "☀" else "🌙", fontSize = 13.sp)
       }
-      IconButton(onClick = onGovernanceClick, modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_governance")) {
-        Icon(Icons.Default.AdminPanelSettings, contentDescription = "Gobernanza y Configuración", tint = ArPrimaryBlue)
+      IconButton(
+        onClick = onToggleAdvisorMode,
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_toggle_advisor_mode")
+      ) {
+        Icon(
+          Icons.Default.Visibility,
+          contentDescription = "Modo Asesor",
+          tint = if (advisorMode) LotAvailable else MaterialTheme.colorScheme.onSurface
+        )
+      }
+      IconButton(
+        onClick = onNotificationsClick,
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_notifications")
+      ) {
+        if (unreadAlertsCount > 0) {
+          BadgedBox(badge = { Badge { Text(unreadAlertsCount.toString(), fontSize = 9.sp) } }) {
+            Icon(Icons.Default.Notifications, contentDescription = "Centro de Alertas", tint = ArAccentGold)
+          }
+        } else {
+          Icon(Icons.Default.Notifications, contentDescription = "Centro de Alertas", tint = MaterialTheme.colorScheme.onSurface)
+        }
+      }
+      if (conflictsCount > 0 && !advisorMode) {
+        IconButton(
+          onClick = onConflictsClick,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_conflicts")
+        ) {
+          BadgedBox(badge = { Badge { Text(conflictsCount.toString(), fontSize = 9.sp) } }) {
+            Icon(Icons.Default.Warning, contentDescription = "Conflictos de Sincronización", tint = LotSold)
+          }
+        }
+      }
+      if (!advisorMode) {
+        IconButton(onClick = onGovernanceClick, modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_governance")) {
+          Icon(Icons.Default.AdminPanelSettings, contentDescription = "Gobernanza y Configuración", tint = ArPrimaryBlue)
+        }
       }
       IconButton(onClick = onAiClick, modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_ai")) {
         Icon(Icons.Default.AutoAwesome, contentDescription = "AR AI", tint = ArAccentGold)
       }
-      IconButton(onClick = onBackupClick, modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_backup")) {
-        Icon(Icons.Default.Backup, contentDescription = "Backup JSON", tint = MaterialTheme.colorScheme.onSurface)
+      if (!advisorMode) {
+        IconButton(onClick = onBackupClick, modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_backup")) {
+          Icon(Icons.Default.Backup, contentDescription = "Backup JSON", tint = MaterialTheme.colorScheme.onSurface)
+        }
       }
       IconButton(onClick = onLogoutClick, modifier = Modifier.minimumInteractiveComponentSize().testTag("btn_top_logout")) {
         Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Cerrar sesión", tint = LotSold)
@@ -1147,6 +1355,7 @@ fun DashboardContent(
   paymentRadar: PaymentRadarSummary,
   manualReminders: List<ManualPaymentReminder>,
   currentRole: ErpRole,
+  advisorMode: Boolean = false,
   onSelectProject: (Long) -> Unit,
   onCreateProject: () -> Unit,
   onOpenGovernance: () -> Unit,
@@ -1264,7 +1473,9 @@ fun DashboardContent(
           Text("1. Registra al Administrador y equipo en Gobernanza.\n2. Crea un proyecto inmobiliario o importa tu CSV de lotes.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ArActionButton(onClick = onCreateProject, modifier = Modifier.weight(1f)) { Text("Crear Proyecto") }
-            ArOutlinedActionButton(onClick = onOpenGovernance, modifier = Modifier.weight(1f)) { Text("Gobernanza") }
+            if (!advisorMode) {
+              ArOutlinedActionButton(onClick = onOpenGovernance, modifier = Modifier.weight(1f)) { Text("Gobernanza") }
+            }
           }
         }
       }
@@ -1361,6 +1572,7 @@ fun StatusMiniCard(label: String, count: Int, color: Color, modifier: Modifier =
 @Composable
 fun LotsInventoryContent(
   lots: List<Lot>,
+  advisorMode: Boolean = false,
   onCreateProject: () -> Unit,
   onSelectLotForQuote: (Lot) -> Unit,
   onUpdateStatus: (Long, LotStatus) -> Unit,
@@ -1433,6 +1645,7 @@ fun LotsInventoryContent(
         items(filteredLots, key = { it.id }) { lot ->
           LotCard(
             lot = lot,
+            advisorMode = advisorMode,
             onQuoteClick = { onSelectLotForQuote(lot) },
             onChangeStatusClick = { lotToChangeStatusId = lot.id },
             onReserveClick = { onReserveLot(lot) },
@@ -1473,6 +1686,7 @@ fun LotsInventoryContent(
 @Composable
 fun LotCard(
   lot: Lot,
+  advisorMode: Boolean = false,
   onQuoteClick: () -> Unit,
   onChangeStatusClick: () -> Unit,
   onReserveClick: () -> Unit,
@@ -1500,7 +1714,11 @@ fun LotCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
           Text("${lot.blockNumber} • ${lot.lotNumber}", fontWeight = FontWeight.Bold, fontSize = 16.sp)
           Spacer(modifier = Modifier.width(8.dp))
-          Surface(shape = RoundedCornerShape(6.dp), color = statusColor.copy(alpha = 0.15f), modifier = Modifier.clickable { onChangeStatusClick() }) {
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = statusColor.copy(alpha = 0.15f),
+            modifier = if (advisorMode) Modifier else Modifier.clickable { onChangeStatusClick() }
+          ) {
             Text(lot.status.displayName, color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
           }
         }
@@ -1911,6 +2129,10 @@ fun BillingAndCommissionsContent(
   paymentRadar: PaymentRadarSummary,
   manualReminders: List<ManualPaymentReminder>,
   currentAdvisorName: String,
+  advisorMode: Boolean = false,
+  lastSweepSummary: CollectionSweepSummary? = null,
+  onRunSweepClick: () -> Unit = {},
+  onOpenRestructuring: () -> Unit = {},
   onAddReminder: (String, String, String, Double) -> Unit,
   onToggleReminder: (String) -> Unit,
   onNewPaymentClick: () -> Unit,
@@ -1919,12 +2141,15 @@ fun BillingAndCommissionsContent(
   onLiquidateCommission: (Long) -> Unit
 ) {
   var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+  if (advisorMode && selectedTab == 1) {
+    selectedTab = 0
+  }
 
   Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
       Column(modifier = Modifier.weight(1f)) {
-        Text("COBRANZA Y COMISIONES", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-        Text("Recibos validados y liquidación de asesores", fontSize = 11.sp, color = MaterialTheme.colorScheme.secondary)
+        Text(if (advisorMode) "COBRANZA Y REESTRUCTURA" else "COBRANZA Y COMISIONES", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text(if (advisorMode) "Recibos validados y simulador de abono a capital" else "Recibos validados y liquidación de asesores", fontSize = 11.sp, color = MaterialTheme.colorScheme.secondary)
       }
       ArActionButton(onClick = onNewPaymentClick, colors = ButtonDefaults.buttonColors(containerColor = ArPrimaryBlue), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1933,11 +2158,51 @@ fun BillingAndCommissionsContent(
       }
     }
 
+    Spacer(modifier = Modifier.height(8.dp))
+
+    Row(
+      modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      ArOutlinedActionButton(
+        onClick = onOpenRestructuring,
+        modifier = Modifier.testTag("btn_open_debt_restructuring"),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+      ) {
+        Icon(Icons.Default.Calculate, contentDescription = null, modifier = Modifier.size(14.dp))
+        Spacer(modifier = Modifier.width(4.dp))
+        Text("Reestructurar Deuda", fontSize = 11.sp)
+      }
+      ArOutlinedActionButton(
+        onClick = onRunSweepClick,
+        modifier = Modifier.testTag("btn_run_collection_sweep"),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+      ) {
+        Icon(Icons.Default.Autorenew, contentDescription = null, modifier = Modifier.size(14.dp))
+        Spacer(modifier = Modifier.width(4.dp))
+        Text("Barrido Mora/Venc.", fontSize = 11.sp)
+      }
+      if (lastSweepSummary != null) {
+        Surface(shape = RoundedCornerShape(8.dp), color = LotReserved.copy(alpha = 0.16f)) {
+          Text(
+            text = "Mora: ${lastSweepSummary.overdueCount} (${formatMoney(lastSweepSummary.totalMoratory)}) · Lib: ${lastSweepSummary.releasedReservationsCount}",
+            fontSize = 10.sp,
+            color = LotReserved,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+          )
+        }
+      }
+    }
+
     Spacer(modifier = Modifier.height(10.dp))
 
-    TabRow(selectedTabIndex = selectedTab) {
+    TabRow(selectedTabIndex = if (advisorMode && selectedTab == 2) 1 else selectedTab) {
       Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Recibos (${payments.size})", fontSize = 11.sp) })
-      Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Comisiones (${commissions.size})", fontSize = 11.sp) })
+      if (!advisorMode) {
+        Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Comisiones (${commissions.size})", fontSize = 11.sp) })
+      }
       Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Radar", fontSize = 11.sp) })
     }
 
@@ -2169,10 +2434,11 @@ fun FormalReservationDialog(
   clients: List<Client>,
   defaultAdvisor: String,
   onDismiss: () -> Unit,
-  onConfirmReservation: (clientId: Long, deposit: Double, advisor: String, method: String, ref: String, notes: String, onFinished: () -> Unit) -> Unit
+  onConfirmReservation: (clientId: Long, deposit: Double, advisor: String, method: String, ref: String, notes: String, validityDays: Int, onFinished: () -> Unit) -> Unit
 ) {
   var selectedClientId by rememberSaveable { mutableStateOf(clients.firstOrNull()?.id ?: 0L) }
   var depositInput by rememberSaveable { mutableStateOf("10000") }
+  var validityDays by rememberSaveable { mutableIntStateOf(15) }
   var advisorInput by rememberSaveable { mutableStateOf(defaultAdvisor) }
   var paymentMethodInput by rememberSaveable { mutableStateOf("TRANSFERENCIA") }
   var referenceInput by rememberSaveable { mutableStateOf("") }
@@ -2191,6 +2457,21 @@ fun FormalReservationDialog(
             Text("Superficie: ${lot.areaM2} m² • Lista: ${formatMoney(lot.listPrice)}", color = Color(0xFF94A3B8), fontSize = 12.sp)
             Text("Depósito Mínimo: $10,000.00 MXN", color = ArAccentGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
           }
+        }
+        Text("Vigencia del Apartado:", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FilterChip(
+            selected = validityDays == 7,
+            onClick = { validityDays = 7 },
+            label = { Text("7 días naturales", fontSize = 11.sp) },
+            modifier = Modifier.testTag("chip_validity_7")
+          )
+          FilterChip(
+            selected = validityDays == 15,
+            onClick = { validityDays = 15 },
+            label = { Text("15 días naturales", fontSize = 11.sp) },
+            modifier = Modifier.testTag("chip_validity_15")
+          )
         }
         Text("Seleccionar Cliente:", fontWeight = FontWeight.Bold, fontSize = 12.sp)
         clients.forEach { client ->
@@ -2229,11 +2510,11 @@ fun FormalReservationDialog(
             errorMessage = "El monto mínimo de apartado es de $10,000.00 MXN."
           } else {
             isSubmitting = true
-            onConfirmReservation(selectedClientId, deposit, advisorInput, paymentMethodInput, referenceInput, notesInput) { isSubmitting = false }
+            onConfirmReservation(selectedClientId, deposit, advisorInput, paymentMethodInput, referenceInput, notesInput, validityDays) { isSubmitting = false }
           }
         },
         colors = ButtonDefaults.buttonColors(containerColor = ArAccentGold)
-      ) { Text(if (isSubmitting) "Procesando..." else "Confirmar y Bloquear", color = ArNavyDark, fontWeight = FontWeight.Bold) }
+      ) { Text(if (isSubmitting) "Procesando..." else "Confirmar (${validityDays}d)", color = ArNavyDark, fontWeight = FontWeight.Bold) }
     },
     dismissButton = {
       TextButton(enabled = !isSubmitting, onClick = onDismiss, modifier = Modifier.minimumInteractiveComponentSize()) { Text("Cancelar") }
@@ -2484,6 +2765,253 @@ fun CancelReservationReasonDialog(
     },
     dismissButton = {
       TextButton(enabled = !isSubmitting, onClick = onDismiss, modifier = Modifier.minimumInteractiveComponentSize()) { Text("Cerrar") }
+    }
+  )
+}
+
+@Composable
+fun NotificationsInboxDialog(
+  notifications: List<AppAlertNotification>,
+  onDismiss: () -> Unit,
+  onMarkAllRead: () -> Unit,
+  onRunSweep: () -> Unit
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text("Centro de Alertas (${notifications.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        IconButton(onClick = onDismiss, modifier = Modifier.minimumInteractiveComponentSize()) {
+          Icon(Icons.Default.Close, contentDescription = "Cerrar")
+        }
+      }
+    },
+    text = {
+      Column(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          ArOutlinedActionButton(onClick = onRunSweep, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            Text("Barrido Mora/Venc.", fontSize = 11.sp)
+          }
+          ArOutlinedActionButton(onClick = onMarkAllRead, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            Text("Marcar leídas", fontSize = 11.sp)
+          }
+        }
+        if (notifications.isEmpty()) {
+          Text("Sin notificaciones operativas recientes.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+          LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(notifications, key = { it.id }) { alert ->
+              val tone = when (alert.severity) {
+                "CRITICAL" -> LotSold
+                "WARNING" -> LotReserved
+                "SUCCESS" -> LotAvailable
+                else -> ArPrimaryBlue
+              }
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = tone.copy(alpha = if (alert.isRead) 0.08f else 0.16f),
+                border = BorderStroke(1.dp, tone.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+              ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(alert.title, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = tone)
+                  Text(alert.message, fontSize = 11.sp)
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      ArActionButton(onClick = onDismiss) { Text("Cerrar") }
+    }
+  )
+}
+
+@Composable
+fun SyncConflictResolutionDialog(
+  conflicts: List<SyncConflictRecord>,
+  onDismiss: () -> Unit,
+  onResolve: (conflictId: String, keepLocal: Boolean) -> Unit
+) {
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Conflictos de Sincronización (${conflicts.size})", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+    text = {
+      Column(modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (conflicts.isEmpty()) {
+          Text("No hay conflictos pendientes entre cambios offline y nube.", fontSize = 12.sp)
+        } else {
+          Text("Compara ambos registros antes de decidir. Si aceptas la nube, el prospecto local desplazado se conserva en CRM para seguimiento.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(conflicts, key = { it.id }) { conflict ->
+              Card(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, LotReserved.copy(alpha = 0.5f))) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                  Text("Lote ${conflict.lotLabel}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                  Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(modifier = Modifier.weight(1f), color = ArPrimaryBlue.copy(alpha = 0.12f), shape = RoundedCornerShape(8.dp)) {
+                      Column(modifier = Modifier.padding(8.dp)) {
+                        Text("LOCAL (Offline)", fontWeight = FontWeight.Bold, fontSize = 10.sp, color = ArPrimaryBlue)
+                        Text("Estado: ${conflict.localStatus}", fontSize = 11.sp)
+                        if (conflict.localClientHint.isNotBlank()) {
+                          Text(conflict.localClientHint, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                      }
+                    }
+                    Surface(modifier = Modifier.weight(1f), color = LotReserved.copy(alpha = 0.12f), shape = RoundedCornerShape(8.dp)) {
+                      Column(modifier = Modifier.padding(8.dp)) {
+                        Text("NUBE (Remoto)", fontWeight = FontWeight.Bold, fontSize = 10.sp, color = LotReserved)
+                        Text("Estado: ${conflict.cloudStatus}", fontSize = 11.sp)
+                        if (conflict.cloudUpdatedAt.isNotBlank()) {
+                          Text(conflict.cloudUpdatedAt.take(19), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                      }
+                    }
+                  }
+                  Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ArActionButton(
+                      onClick = { onResolve(conflict.id, true) },
+                      modifier = Modifier.weight(1f),
+                      contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) { Text("Conservar Local", fontSize = 10.sp) }
+                    ArOutlinedActionButton(
+                      onClick = { onResolve(conflict.id, false) },
+                      modifier = Modifier.weight(1f),
+                      contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) { Text("Aceptar Nube", fontSize = 10.sp) }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = onDismiss, modifier = Modifier.minimumInteractiveComponentSize()) { Text("Cerrar") }
+    }
+  )
+}
+
+@Composable
+fun DebtRestructuringSimulatorDialog(
+  lots: List<Lot>,
+  clients: List<Client>,
+  onDismiss: () -> Unit,
+  onApplyRestructuring: (lotId: Long, clientId: Long, result: DebtRestructuringResult) -> Unit,
+  onPreviewAgreementPdf: (lotLabel: String, clientName: String, result: DebtRestructuringResult) -> Unit
+) {
+  var selectedLotId by rememberSaveable { mutableStateOf(lots.firstOrNull()?.id ?: 0L) }
+  var selectedClientId by rememberSaveable { mutableStateOf(clients.firstOrNull()?.id ?: 0L) }
+  var balanceInput by rememberSaveable { mutableStateOf("180000") }
+  var moratoryInput by rememberSaveable { mutableStateOf("0") }
+  var prepayInput by rememberSaveable { mutableStateOf("20000") }
+  var termInput by rememberSaveable { mutableStateOf("24") }
+  var rateInput by rememberSaveable { mutableStateOf("6") }
+  var freqName by rememberSaveable { mutableStateOf(PaymentFrequency.MENSUAL.name) }
+  var modeName by rememberSaveable { mutableStateOf(DebtRestructuringMode.REDUCE_PAYMENT.name) }
+
+  val freq = PaymentFrequency.entries.firstOrNull { it.name == freqName } ?: PaymentFrequency.MENSUAL
+  val mode = DebtRestructuringMode.entries.firstOrNull { it.name == modeName } ?: DebtRestructuringMode.REDUCE_PAYMENT
+
+  val result = FinancingEngine.calculateDebtRestructuring(
+    principalBalance = (balanceInput.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0),
+    overdueMoratory = (moratoryInput.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0),
+    capitalPrepayment = (prepayInput.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0),
+    remainingTermCount = (termInput.toIntOrNull() ?: 12).coerceAtLeast(1),
+    annualRate = (rateInput.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0),
+    frequency = freq,
+    mode = mode
+  )
+
+  val selectedLot = lots.firstOrNull { it.id == selectedLotId }
+  val selectedClient = clients.firstOrNull { it.id == selectedClientId }
+  val lotLabel = selectedLot?.let { "${it.blockNumber} ${it.lotNumber}" } ?: "Lote General"
+  val clientName = selectedClient?.fullName ?: "Cliente Titular"
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Simulador de Reestructura y Abono a Capital", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+    text = {
+      Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (lots.isNotEmpty()) {
+          Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            lots.forEach { l ->
+              FilterChip(selected = selectedLotId == l.id, onClick = { selectedLotId = l.id }, label = { Text("${l.blockNumber} ${l.lotNumber}", fontSize = 10.sp) })
+            }
+          }
+        }
+        if (clients.isNotEmpty()) {
+          Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            clients.forEach { c ->
+              FilterChip(selected = selectedClientId == c.id, onClick = { selectedClientId = c.id }, label = { Text(c.fullName, fontSize = 10.sp) })
+            }
+          }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FilterChip(
+            selected = mode == DebtRestructuringMode.REDUCE_PAYMENT,
+            onClick = { modeName = DebtRestructuringMode.REDUCE_PAYMENT.name },
+            label = { Text("Reducir Cuota", fontSize = 11.sp) }
+          )
+          FilterChip(
+            selected = mode == DebtRestructuringMode.REDUCE_TERM,
+            onClick = { modeName = DebtRestructuringMode.REDUCE_TERM.name },
+            label = { Text("Reducir Plazo", fontSize = 11.sp) }
+          )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(value = balanceInput, onValueChange = { balanceInput = it }, label = { Text("Saldo Insoluto ($)") }, modifier = Modifier.weight(1f), singleLine = true)
+          OutlinedTextField(value = prepayInput, onValueChange = { prepayInput = it }, label = { Text("Abono Capital ($)") }, modifier = Modifier.weight(1f), singleLine = true)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(value = moratoryInput, onValueChange = { moratoryInput = it }, label = { Text("Moratorios ($)") }, modifier = Modifier.weight(1f), singleLine = true)
+          OutlinedTextField(value = termInput, onValueChange = { termInput = it }, label = { Text("Plazo Restante") }, modifier = Modifier.weight(1f), singleLine = true)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(value = rateInput, onValueChange = { rateInput = it }, label = { Text("Tasa Anual (%)") }, modifier = Modifier.weight(1f), singleLine = true)
+          Row(modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            PaymentFrequency.entries.forEach { f ->
+              FilterChip(selected = freq == f, onClick = { freqName = f.name }, label = { Text(f.displayName, fontSize = 9.sp) })
+            }
+          }
+        }
+
+        Surface(shape = RoundedCornerShape(10.dp), color = ArNavyDark, modifier = Modifier.fillMaxWidth()) {
+          Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("RESULTADO DE REESTRUCTURA", color = ArAccentGold, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+            Text("Nuevo Saldo: ${formatMoney(result.newFinancedBalance)}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text("Cuota: ${formatMoney(result.previousInstallment)} → ${formatMoney(result.newInstallment)}", color = LotAvailable, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text("Plazo: ${result.previousTermCount} → ${result.newTermCount} cuotas (${result.frequency.displayName})", color = Color(0xFF94A3B8), fontSize = 11.sp)
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          ArOutlinedActionButton(
+            onClick = { onPreviewAgreementPdf(lotLabel, clientName, result) },
+            modifier = Modifier.testTag("btn_preview_modification_agreement"),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+          ) { Text("Convenio PDF / Firmas", fontSize = 11.sp) }
+          ArActionButton(
+            onClick = {
+              if (selectedLotId > 0L && selectedClientId > 0L) {
+                onApplyRestructuring(selectedLotId, selectedClientId, result)
+              }
+            },
+            modifier = Modifier.testTag("btn_apply_restructuring"),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+          ) { Text("Aplicar", fontSize = 11.sp) }
+        }
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = onDismiss, modifier = Modifier.minimumInteractiveComponentSize()) { Text("Cerrar") }
     }
   )
 }

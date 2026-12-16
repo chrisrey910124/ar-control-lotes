@@ -707,11 +707,18 @@ html, body {
   animation: blink 1s infinite;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 900px) {
+  .ar-app-main {
+    padding-bottom: max(116px, calc(env(safe-area-inset-bottom) + 104px));
+  }
   .ar-pill-footer {
     border-radius: 18px;
     padding: 6px 12px;
+    flex-direction: column;
+    align-items: center;
     justify-content: center;
+    gap: 4px;
+    text-align: center;
   }
 }
 
@@ -810,3 +817,53 @@ html, body {
     box-shadow: none !important;
   }
 }
+
+/* Phase 5: Recently Sold Lot Pulse, Sync Shimmer & Advisor Presentation Banner */
+@keyframes arLotSoldPulse {
+  0%, 100% {
+    filter: drop-shadow(0 0 4px rgba(0, 255, 127, 0.55));
+    stroke-width: 2.5;
+  }
+  50% {
+    filter: drop-shadow(0 0 12px rgba(244, 63, 94, 0.85));
+    stroke-width: 4;
+  }
+}
+
+.ar-lot-sold-pulse {
+  animation: arLotSoldPulse 2.1s ease-in-out infinite;
+}
+
+.ar-skeleton-sync {
+  background: linear-gradient(90deg, rgba(0, 245, 255, 0.08) 25%, rgba(176, 38, 255, 0.2) 50%, rgba(0, 245, 255, 0.08) 75%);
+  background-size: 600px 100%;
+  animation: shimmer 1.2s infinite linear;
+}
+
+.ar-geo-overlay {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background-color: rgba(0, 245, 255, 0.12);
+  border: 1px solid rgba(0, 245, 255, 0.4);
+  color: var(--accent-cyan);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.ar-banner-advisor {
+  background: linear-gradient(90deg, rgba(0, 245, 255, 0.16) 0%, rgba(176, 38, 255, 0.16) 100%);
+  border-bottom: 1px solid var(--accent-cyan);
+  color: var(--text-main);
+  padding: 7px 16px;
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+

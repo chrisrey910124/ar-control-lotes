@@ -12,6 +12,7 @@ export function DocumentOutputCenterModal({
   title = 'Vista Previa y Salida Documental',
   docType = 'DOCUMENTO',
   folio = 'DOC-001',
+  defaultClientName = '',
   allowTicketFormats = false,
   allowPaperFormats = false,
   defaultFormat = 'a4',
@@ -23,8 +24,9 @@ export function DocumentOutputCenterModal({
 }) {
   const [format, setFormat] = useState(defaultFormat);
   const [notes, setNotes] = useState('');
-  const [signature, setSignature] = useState(null);
-  const [showSignPad, setShowSignPad] = useState(false);
+  const [clientSignature, setClientSignature] = useState(null);
+  const [advisorSignature, setAdvisorSignature] = useState(null);
+  const [signTarget, setSignTarget] = useState(null); // 'CLIENT' | 'ADVISOR' | null
   const [savingNotes, setSavingNotes] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [showEmailForm, setShowEmailForm] = useState(false);
@@ -36,11 +38,17 @@ export function DocumentOutputCenterModal({
     setFormat(defaultFormat);
     const savedNote = ErpService.getDocumentNotes(folio);
     setNotes(savedNote?.notes || '');
-    const savedSig = ErpService.getDigitalSignatureStamp(folio);
-    setSignature(savedSig || null);
+    const savedClientSig = ErpService.getDigitalSignatureStamp(`${folio}::CLIENT`) || ErpService.getDigitalSignatureStamp(folio);
+    const savedAdvisorSig = ErpService.getDigitalSignatureStamp(`${folio}::ADVISOR`);
+    setClientSignature(savedClientSig || null);
+    setAdvisorSignature(savedAdvisorSig || null);
   }, [isOpen, folio, defaultFormat]);
 
   if (!isOpen) return null;
+
+  const combinedSignature = (clientSignature || advisorSignature)
+    ? { clientSignature, advisorSignature }
+    : null;
 
   const handleSaveNotes = async () => {
     setSavingNotes(true);
@@ -56,7 +64,7 @@ export function DocumentOutputCenterModal({
     if (!buildPdfBlob || exportingPdf) return;
     setExportingPdf(true);
     try {
-      const blob = buildPdfBlob({ format, notes, signature });
+      const blob = buildPdfBlob({ format, notes, signature: combinedSignature });
       if (mode === 'share') {
         await shareOrDownloadPdf({
           blob,
@@ -108,9 +116,17 @@ export function DocumentOutputCenterModal({
   };
 
   const maxPreviewWidth = format === 'pos58' ? '300px' : (format === 'pos80' || format === 'pos') ? '390px' : '820px';
+  const pageSizeCss = format === 'pos58'
+    ? '58mm auto'
+    : (format === 'pos80' || format === 'pos')
+      ? '80mm auto'
+      : format === 'oficio'
+        ? '8.5in 14in'
+        : 'letter';
 
   return (
     <div className="ar-modal-backdrop" onClick={onClose}>
+      <style>{`@media print { @page { size: ${pageSizeCss}; margin: ${format === 'pos58' || format === 'pos80' || format === 'pos' ? '3mm' : '12mm'}; } }`}</style>
       <div
         className="ar-card ar-modal-panel"
         onClick={e => e.stopPropagation()}
@@ -127,7 +143,7 @@ export function DocumentOutputCenterModal({
         <div className="no-print" style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
           <div>
             <span style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-cyan)' }}>
-              CENTRO DE IMPRESIÓN, FIRMA Y SALIDA • {folio}
+              CENTRO DE IMPRESIÓN, FIRMA AUTÓGRAFA Y SALIDA • {folio}
             </span>
             <h3 style={{ margin: '2px 0 0 0', fontSize: '18px', fontWeight: 800 }}>{title}</h3>
           </div>
@@ -184,7 +200,7 @@ export function DocumentOutputCenterModal({
             boxShadow: '0 8px 24px rgba(0,0,0,0.2)'
           }}
         >
-          {renderPreview && renderPreview({ format, notes, signature })}
+          {renderPreview && renderPreview({ format, notes, signature: combinedSignature })}
 
           {notes.trim() && (
             <div style={{ marginTop: '14px', padding: '10px 12px', borderRadius: '8px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', fontSize: '11.5px' }}>
@@ -195,30 +211,41 @@ export function DocumentOutputCenterModal({
             </div>
           )}
 
-          {signature && (
+          {combinedSignature && (
             <div style={{
               marginTop: '14px',
-              padding: '12px',
-              borderRadius: '10px',
-              border: '1px solid #0284C7',
-              backgroundColor: '#F0F9FF',
-              display: 'flex',
-              flexWrap: 'wrap',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: '12px'
+              display: 'grid',
+              gridTemplateColumns: clientSignature && advisorSignature ? 'repeat(auto-fit, minmax(220px, 1fr))' : '1fr',
+              gap: '10px'
             }}>
-              <div style={{ fontSize: '11px', lineHeight: 1.45 }}>
-                <div style={{ fontWeight: 800, color: '#0284C7', fontSize: '10px' }}>FIRMA DIGITAL CERTIFICADA</div>
-                <div><strong>Firmante:</strong> {signature.signerName}</div>
-                <div style={{ color: '#475569' }}>Sello: {signature.stampedAt?.replace('T', ' ').slice(0, 19)}</div>
-                <div style={{ color: '#64748B', fontSize: '10px' }}>{signature.deviceSummary}</div>
-              </div>
-              <img
-                src={signature.dataUrl}
-                alt={`Firma de ${signature.signerName}`}
-                style={{ height: '56px', width: 'auto', maxWidth: '190px', objectFit: 'contain', backgroundColor: '#FFF', borderRadius: '6px', padding: '2px 6px', border: '1px solid #CBD5E1' }}
-              />
+              {[
+                { label: 'FIRMA DEL CLIENTE / TITULAR', sig: clientSignature },
+                { label: 'FIRMA DEL ASESOR / INMOBILIARIA', sig: advisorSignature }
+              ].filter(x => x.sig).map((entry) => (
+                <div key={entry.label} style={{
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  border: '1px solid #0284C7',
+                  backgroundColor: '#F0F9FF',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '10px'
+                }}>
+                  <div style={{ fontSize: '10.5px', lineHeight: 1.4 }}>
+                    <div style={{ fontWeight: 800, color: '#0284C7', fontSize: '9.5px' }}>{entry.label}</div>
+                    <div><strong>{entry.sig.signerName}</strong></div>
+                    <div style={{ color: '#475569' }}>{entry.sig.stampedAt?.replace('T', ' ').slice(0, 19)}</div>
+                    <div style={{ color: '#64748B', fontSize: '9.5px' }}>{entry.sig.pointerType} · {entry.sig.deviceSummary}</div>
+                  </div>
+                  <img
+                    src={entry.sig.dataUrl}
+                    alt={`Firma de ${entry.sig.signerName}`}
+                    style={{ height: '50px', width: 'auto', maxWidth: '170px', objectFit: 'contain', backgroundColor: '#FFF', borderRadius: '6px', padding: '2px 6px', border: '1px solid #CBD5E1' }}
+                  />
+                </div>
+              ))}
             </div>
           )}
         </div>
@@ -251,14 +278,20 @@ export function DocumentOutputCenterModal({
 
         {/* Action Toolbar */}
         <div className="ar-toolbar no-print" style={{ justifyContent: 'space-between' }}>
-          <button type="button" onClick={() => setShowSignPad(true)} className="ar-btn ar-btn-outline-cyan">
-            <PenToolIcon size={15} />
-            {signature ? 'Actualizar Firma Digital' : 'Firmar Documento'}
-          </button>
+          <div className="ar-toolbar" style={{ gap: '8px' }}>
+            <button type="button" onClick={() => setSignTarget('CLIENT')} className="ar-btn ar-btn-sm ar-btn-outline-cyan">
+              <PenToolIcon size={14} />
+              {clientSignature ? 'Re-firmar Cliente' : 'Firma Cliente'}
+            </button>
+            <button type="button" onClick={() => setSignTarget('ADVISOR')} className="ar-btn ar-btn-sm ar-btn-outline-purple">
+              <PenToolIcon size={14} />
+              {advisorSignature ? 'Re-firmar Asesor' : 'Firma Asesor'}
+            </button>
+          </div>
 
           <div className="ar-toolbar">
             <button type="button" onClick={() => window.print()} className="ar-btn ar-btn-secondary">
-              <PrinterIcon size={15} /> Imprimir ({format === 'pos58' ? '58mm' : format === 'pos80' || format === 'pos' ? '80mm' : format === 'oficio' ? 'Oficio' : 'A4'})
+              <PrinterIcon size={15} /> Imprimir ({format === 'pos58' ? '58mm' : format === 'pos80' || format === 'pos' ? '80mm' : format === 'oficio' ? 'Oficio' : 'Carta'})
             </button>
             {buildPdfBlob && (
               <>
@@ -271,6 +304,16 @@ export function DocumentOutputCenterModal({
                 </button>
               </>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                const msg = `*${title}* (${folio})\nFormato: ${format === 'oficio' ? 'Oficio' : format === 'pos80' ? '80mm' : format === 'pos58' ? '58mm' : 'Carta'}${notes ? `\nObservaciones: ${notes}` : ''}\nEmitido desde AR CONTROL LOTES`;
+                window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+              }}
+              className="ar-btn ar-btn-outline-green"
+            >
+              WhatsApp
+            </button>
             <button type="button" onClick={() => setShowEmailForm(v => !v)} className="ar-btn ar-btn-outline-purple">
               <MailIcon size={15} /> Enviar por Correo
             </button>
@@ -297,13 +340,17 @@ export function DocumentOutputCenterModal({
       </div>
 
       <SignaturePadModal
-        isOpen={showSignPad}
-        onClose={() => setShowSignPad(false)}
-        docType={docType}
-        folio={folio}
+        isOpen={Boolean(signTarget)}
+        onClose={() => setSignTarget(null)}
+        docType={`${docType}_${signTarget || 'CLIENT'}`}
+        folio={`${folio}::${signTarget || 'CLIENT'}`}
+        defaultSignerName={signTarget === 'ADVISOR' ? (user?.name || 'Asesor Inmobiliario') : (defaultClientName || 'Cliente Titular')}
         user={user}
         onToast={onToast}
-        onConfirm={(stamp) => setSignature(stamp)}
+        onConfirm={(stamp) => {
+          if (signTarget === 'ADVISOR') setAdvisorSignature(stamp);
+          else setClientSignature(stamp);
+        }}
       />
     </div>
   );

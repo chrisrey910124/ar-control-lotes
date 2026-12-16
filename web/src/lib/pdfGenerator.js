@@ -288,6 +288,53 @@ class PdfDocumentBuilder {
 
   addSignatureStamp(signature) {
     if (!signature) return;
+    const isDualContainer = Boolean(signature.clientSignature || signature.advisorSignature);
+    if (isDualContainer) {
+      const pairs = [
+        { roleLabel: 'FIRMA DEL CLIENTE / TITULAR', sig: signature.clientSignature },
+        { roleLabel: 'FIRMA DEL ASESOR / INMOBILIARIA', sig: signature.advisorSignature }
+      ].filter(p => p.sig);
+      if (pairs.length === 0) return;
+      if (pairs.length === 1) {
+        this.addSignatureStamp(pairs[0].sig);
+        return;
+      }
+      const boxH = 104;
+      this.ensureSpace(boxH + 14);
+      const topY = this.y;
+      const totalW = this.widthPt - this.margin * 2;
+      const colGap = 10;
+      const colW = (totalW - colGap) / 2;
+      pairs.forEach((entry, idx) => {
+        const bx = this.margin + idx * (colW + colGap);
+        const s = entry.sig;
+        this.drawRect(bx, topY - boxH, colW, boxH, [0.97, 0.99, 1.0], [0.01, 0.52, 0.78], 0.85);
+        this.drawText(entry.roleLabel, bx + 8, topY - 13, { size: 7.4, bold: true, rgb: [0.01, 0.52, 0.78] });
+        this.drawText((s.signerName || 'Firmante').slice(0, 34), bx + 8, topY - 25, { size: 8, bold: true });
+        this.drawText(`${s.pointerType || 'Digital'} · ${(s.stampedAt || '').replace('T', ' ').slice(0, 16)}`, bx + 8, topY - 36, { size: 6.8, rgb: [0.35, 0.42, 0.52] });
+
+        const jpegDataUrl = s.pdfImageDataUrl || s.dataUrl || '';
+        const match = jpegDataUrl.match(/^data:image\/jpe?g;base64,(.+)$/i);
+        if (match) {
+          try {
+            const bytes = decodeBase64Bytes(match[1]);
+            const dims = parseJpegDimensions(bytes);
+            if (dims) {
+              const imgName = `/Im${this.images.length + 1}`;
+              this.images.push({ name: imgName, bytes, width: dims.width, height: dims.height });
+              const drawW = Math.min(colW - 18, 128);
+              const drawH = Math.min(48, (drawW * dims.height) / Math.max(1, dims.width));
+              const ix = bx + 10;
+              const iy = topY - boxH + 8;
+              this.currentOps().push(`q ${drawW.toFixed(2)} 0 0 ${drawH.toFixed(2)} ${ix.toFixed(2)} ${iy.toFixed(2)} cm ${imgName} Do Q`);
+            }
+          } catch { /* ignore broken image bytes */ }
+        }
+      });
+      this.y = topY - boxH - 12;
+      return;
+    }
+
     const boxH = 88;
     this.ensureSpace(boxH + 14);
     const topY = this.y;
@@ -530,14 +577,24 @@ export function buildReceiptPdf({ receipt, format = 'a4', companySettings = {}, 
   return doc.toBlob();
 }
 
-export function buildQuotePdf({ lot, calc, clientName, folio = 'COT-PRELIMINAR', companySettings = {}, notes = '', signature = null }) {
-  const doc = new PdfDocumentBuilder();
-  const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
-  doc.addBanner(brandName, `RFC: ${companySettings?.rfc || 'ACI261019HDR'} · Cotización Oficial`, folio, new Date().toLocaleDateString('es-MX'));
+export function buildQuotePdf({ lot, calc, clientName, folio = 'COT-PRELIMINAR', format = 'a4', companySettings = {}, notes = '', signature = null }) {
+  const isOficio = format === 'oficio';
+  const agency = formatAgencyContactMeta(companySettings);
+  const doc = new PdfDocumentBuilder({ widthPt: 612, heightPt: isOficio ? 1008 : 792, margin: 36, footerBrandText: agency.footerBrandText });
+  doc.addBanner(
+    agency.brandName,
+    `${agency.brandSlogan}${agency.contactLine ? ` · ${agency.contactLine}` : ''} · Cotización Oficial`,
+    `${folio} (${isOficio ? 'OFICIO' : 'CARTA'})`,
+    new Date().toLocaleDateString('es-MX'),
+    agency.logoJpeg
+  );
+  if (agency.brandAddress) {
+    doc.addParagraph(`Domicilio: ${agency.brandAddress}`, { size: 8.2, rgb: [0.35, 0.42, 0.52] });
+  }
   doc.addHeading('FICHA TÉCNICA Y CONDICIONES COMERCIALES');
   doc.addKeyValues([
     { label: 'Cliente / Prospecto', value: clientName || 'Prospecto General', bold: true },
-    { label: 'Desarrollo', value: lot?.project_name || companySettings?.name || 'Sin proyecto asignado' },
+    { label: 'Desarrollo', value: lot?.project_name || agency.brandName },
     { label: 'Ubicación', value: `${lot?.block || 'MZA'} · Lote ${lot?.lot_number || ''}`, bold: true },
     { label: 'Superficie', value: `${lot?.area || lot?.area_m2 || 0} m²` },
     { label: 'Precio Final', value: `$${formatMXN(calc.finalPrice)} MXN`, bold: true },
@@ -566,10 +623,20 @@ export function buildQuotePdf({ lot, calc, clientName, folio = 'COT-PRELIMINAR',
   return doc.toBlob();
 }
 
-export function buildAccountStatementPdf({ sale, installments = [], payments = [], companySettings = {}, notes = '', signature = null }) {
-  const doc = new PdfDocumentBuilder();
-  const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
-  doc.addBanner(brandName, `Estado de Cuenta Inmobiliario · RFC: ${companySettings?.rfc || 'ACI261019HDR'}`, sale.folio || sale.id, new Date().toLocaleDateString('es-MX'));
+export function buildAccountStatementPdf({ sale, installments = [], payments = [], format = 'a4', companySettings = {}, notes = '', signature = null }) {
+  const isOficio = format === 'oficio';
+  const agency = formatAgencyContactMeta(companySettings);
+  const doc = new PdfDocumentBuilder({ widthPt: 612, heightPt: isOficio ? 1008 : 792, margin: 36, footerBrandText: agency.footerBrandText });
+  doc.addBanner(
+    agency.brandName,
+    `Estado de Cuenta Inmobiliario${agency.contactLine ? ` · ${agency.contactLine}` : ''}`,
+    `${sale.folio || sale.id} (${isOficio ? 'OFICIO' : 'CARTA'})`,
+    new Date().toLocaleDateString('es-MX'),
+    agency.logoJpeg
+  );
+  if (agency.brandAddress) {
+    doc.addParagraph(`Domicilio: ${agency.brandAddress}`, { size: 8.2, rgb: [0.35, 0.42, 0.52] });
+  }
 
   doc.addHeading('RESUMEN DEL CONTRATO');
   const totalPaid = round2(payments.reduce((s, p) => s + (Number(p.amount) || 0), 0));
@@ -640,16 +707,21 @@ export function buildContractPdf({ title, bodyText, folio = 'CONTRATO', format =
   return doc.toBlob();
 }
 
-export function buildExecutiveReportPdf({ report, companySettings = {}, notes = '', signature = null }) {
-  const doc = new PdfDocumentBuilder();
-  const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
+export function buildExecutiveReportPdf({ report, format = 'a4', companySettings = {}, notes = '', signature = null }) {
+  const isOficio = format === 'oficio';
+  const agency = formatAgencyContactMeta(companySettings);
+  const doc = new PdfDocumentBuilder({ widthPt: 612, heightPt: isOficio ? 1008 : 792, margin: 36, footerBrandText: agency.footerBrandText });
   const sum = report.summary || {};
   doc.addBanner(
-    brandName,
-    `Reporte Financiero Ejecutivo Consolidado · ${report.deviceContext?.summary || 'Web'}`,
-    `CORTE ${new Date().toISOString().slice(0, 10)}`,
-    'AUDITORÍA & FINANZAS'
+    agency.brandName,
+    `${agency.brandSlogan} · Reporte Financiero Ejecutivo Consolidado${agency.contactLine ? ` · ${agency.contactLine}` : ''}`,
+    `CORTE ${new Date().toISOString().slice(0, 10)} (${isOficio ? 'OFICIO' : 'CARTA'})`,
+    `AUDITORÍA · ${report.deviceContext?.summary || 'Web'}`,
+    agency.logoJpeg
   );
+  if (agency.brandAddress) {
+    doc.addParagraph(`Domicilio de la Inmobiliaria: ${agency.brandAddress}`, { size: 8.2, rgb: [0.35, 0.42, 0.52] });
+  }
 
   doc.addHeading('1. RESUMEN EJECUTIVO CONSOLIDADO');
   doc.addKeyValues([
@@ -701,21 +773,26 @@ export function buildExecutiveReportPdf({ report, companySettings = {}, notes = 
   return doc.toBlob();
 }
 
-export function buildCommissionReceiptPdf({ commission, companySettings = {}, notes = '', signature = null }) {
-  const doc = new PdfDocumentBuilder();
-  const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
+export function buildCommissionReceiptPdf({ commission, format = 'a4', companySettings = {}, notes = '', signature = null }) {
+  const isOficio = format === 'oficio';
+  const agency = formatAgencyContactMeta(companySettings);
+  const doc = new PdfDocumentBuilder({ widthPt: 612, heightPt: isOficio ? 1008 : 792, margin: 36, footerBrandText: agency.footerBrandText });
   doc.addBanner(
-    brandName,
-    `Comprobante de Comisión de Asesor · RFC: ${companySettings?.rfc || 'ACI261019HDR'}`,
-    commission.folio || `COM-${commission.id}`,
-    new Date().toLocaleDateString('es-MX')
+    agency.brandName,
+    `${agency.brandSlogan} · Comprobante de Comisión${agency.contactLine ? ` · ${agency.contactLine}` : ''}`,
+    `${commission.folio || `COM-${commission.id}`} (${isOficio ? 'OFICIO' : 'CARTA'})`,
+    new Date().toLocaleDateString('es-MX'),
+    agency.logoJpeg
   );
+  if (agency.brandAddress) {
+    doc.addParagraph(`Domicilio de la Inmobiliaria: ${agency.brandAddress}`, { size: 8.2, rgb: [0.35, 0.42, 0.52] });
+  }
   doc.addHeading('RECIBO DE COMISIÓN COMERCIAL');
   doc.addKeyValues([
     { label: 'Asesor Beneficiario', value: commission.advisor_name, bold: true },
     { label: 'Folio de Venta', value: commission.sale_id, bold: true },
     { label: 'Lote / Manzana', value: commission.lot_label },
-    { label: 'Desarrollo', value: commission.project_name || brandName },
+    { label: 'Desarrollo', value: commission.project_name || agency.brandName },
     { label: 'Estatus', value: commission.status, bold: true },
     { label: 'Tasa Aplicada', value: `${commission.rate_pct}%` }
   ], 2);
@@ -736,15 +813,88 @@ export function buildCommissionReceiptPdf({ commission, companySettings = {}, no
   return doc.toBlob();
 }
 
-export function buildUsageAnalyticsPdf({ user, logs = [], moduleBreakdown = [], companySettings = {}, filters = {} }) {
-  const doc = new PdfDocumentBuilder();
-  const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
+export function buildClientExpedientePdf({ client, docs = [], quotes = [], sales = [], format = 'a4', companySettings = {}, notes = '', signature = null }) {
+  const isOficio = format === 'oficio';
+  const agency = formatAgencyContactMeta(companySettings);
+  const doc = new PdfDocumentBuilder({ widthPt: 612, heightPt: isOficio ? 1008 : 792, margin: 36, footerBrandText: agency.footerBrandText });
   doc.addBanner(
-    brandName,
-    `Extracción de Uso y Actividad del Sistema · Usuario: ${user?.name || 'Sistema'} (${user?.role || ''})`,
-    `${logs.length} EVENTOS`,
-    new Date().toLocaleDateString('es-MX')
+    agency.brandName,
+    `Expediente Integral de Cliente${agency.contactLine ? ` · ${agency.contactLine}` : ''}`,
+    `EXP-${client?.id || 'CLI'} (${isOficio ? 'OFICIO' : 'CARTA'})`,
+    new Date().toLocaleDateString('es-MX'),
+    agency.logoJpeg
   );
+  if (agency.brandAddress) {
+    doc.addParagraph(`Domicilio de la Inmobiliaria: ${agency.brandAddress}`, { size: 8.2, rgb: [0.35, 0.42, 0.52] });
+  }
+
+  doc.addHeading('1. FICHA DEL TITULAR / PROSPECTO');
+  doc.addKeyValues([
+    { label: 'Nombre Completo', value: client?.full_name || 'Sin nombre', bold: true },
+    { label: 'Estatus Embudo', value: client?.status || 'Prospecto', bold: true },
+    { label: 'Teléfono', value: client?.phone || 'No registrado' },
+    { label: 'Correo', value: client?.email || 'No registrado' },
+    { label: 'Asesor Asignado', value: client?.advisor_name || 'Sin asesor' },
+    { label: 'Lote de Interés', value: client?.interested_lot || 'Por definir' },
+    { label: 'Coordenadas GPS', value: client?.gps_lat != null ? `${client.gps_lat}, ${client.gps_lng}` : 'Sin captura GPS' },
+    { label: 'Origen / Canal', value: client?.source || 'Directo' }
+  ], 2);
+
+  if (client?.notes) {
+    doc.addHeading('2. BITÁCORA DE SEGUIMIENTO');
+    doc.addParagraph(client.notes, { size: 9, lineH: 13 });
+  }
+
+  doc.addHeading('3. OPERACIONES Y VENTAS VINCULADAS');
+  if (sales.length > 0) {
+    doc.addTable(
+      ['Folio', 'Lote', 'Total MXN', 'Saldo Insoluto', 'Estatus'],
+      sales.map(s => [s.folio, s.lot_label || s.lot_id, `$${formatMXN(s.sale_price)}`, `$${formatMXN(s.current_balance)}`, s.status || 'ACTIVA']),
+      [0.20, 0.24, 0.18, 0.20, 0.18]
+    );
+  } else {
+    doc.addParagraph('Sin ventas formalizadas vinculadas a este expediente aún.', { size: 9 });
+  }
+
+  if (quotes.length > 0) {
+    doc.addHeading('4. COTIZACIONES EMITIDAS');
+    doc.addTable(
+      ['Folio', 'Lote', 'Precio Final', 'Plazo', 'Cuota'],
+      quotes.slice(0, 12).map(q => [q.folio, q.lot_label || q.lot_id, `$${formatMXN(q.final_price)}`, `${q.term_count || 36} cuotas`, `$${formatMXN(q.installment_payment)}`]),
+      [0.20, 0.24, 0.20, 0.16, 0.20]
+    );
+  }
+
+  doc.addHeading('5. INVENTARIO DOCUMENTAL ADJUNTO');
+  if (docs.length > 0) {
+    doc.addTable(
+      ['Documento', 'Categoría', 'Versión', 'Cargado por'],
+      docs.map(d => [d.title || d.file_name, d.category || d.file_type || 'Archivo', d.version_label || `v${d.version || 1}`, d.uploaded_by || 'Sistema']),
+      [0.36, 0.24, 0.16, 0.24]
+    );
+  } else {
+    doc.addParagraph('Sin documentos digitalizados adjuntos al expediente.', { size: 9 });
+  }
+
+  doc.addNotesBox(notes);
+  doc.addSignatureStamp(signature);
+  return doc.toBlob();
+}
+
+export function buildUsageAnalyticsPdf({ user, logs = [], moduleBreakdown = [], format = 'a4', companySettings = {}, filters = {} }) {
+  const isOficio = format === 'oficio';
+  const agency = formatAgencyContactMeta(companySettings);
+  const doc = new PdfDocumentBuilder({ widthPt: 612, heightPt: isOficio ? 1008 : 792, margin: 36, footerBrandText: agency.footerBrandText });
+  doc.addBanner(
+    agency.brandName,
+    `${agency.brandSlogan} · Uso del Sistema (${user?.name || 'Sistema'})${agency.contactLine ? ` · ${agency.contactLine}` : ''}`,
+    `${logs.length} EVENTOS (${isOficio ? 'OFICIO' : 'CARTA'})`,
+    new Date().toLocaleDateString('es-MX'),
+    agency.logoJpeg
+  );
+  if (agency.brandAddress) {
+    doc.addParagraph(`Domicilio de la Inmobiliaria: ${agency.brandAddress}`, { size: 8.2, rgb: [0.35, 0.42, 0.52] });
+  }
   doc.addHeading('RESUMEN POR MÓDULO Y FUNCIÓN');
   if (moduleBreakdown.length > 0) {
     doc.addTable(
@@ -770,6 +920,66 @@ export function buildUsageAnalyticsPdf({ user, logs = [], moduleBreakdown = [], 
       [0.18, 0.22, 0.18, 0.20, 0.22]
     );
   }
+  return doc.toBlob();
+}
+
+export function buildModificationAgreementPdf({
+  sale,
+  restructuring,
+  format = 'a4',
+  companySettings = {},
+  notes = '',
+  signature = null
+}) {
+  const isOficio = format === 'oficio';
+  const agency = formatAgencyContactMeta(companySettings);
+  const doc = new PdfDocumentBuilder({ widthPt: 612, heightPt: isOficio ? 1008 : 792, margin: 36, footerBrandText: agency.footerBrandText });
+  const folio = `CONV-${sale?.folio || sale?.id || '001'}`;
+  doc.addBanner(
+    agency.brandName,
+    `${agency.brandSlogan}${agency.contactLine ? ` · ${agency.contactLine}` : ''} · Convenio Modificatorio`,
+    `${folio} (${isOficio ? 'OFICIO' : 'CARTA'})`,
+    new Date().toLocaleDateString('es-MX'),
+    agency.logoJpeg
+  );
+  if (agency.brandAddress) {
+    doc.addParagraph(`Domicilio de la Inmobiliaria: ${agency.brandAddress}`, { size: 8.2, rgb: [0.35, 0.42, 0.52] });
+  }
+
+  doc.addHeading('CONVENIO MODIFICATORIO DE REESTRUCTURA DE DEUDA');
+  doc.addParagraph(
+    `En la fecha ${new Date().toLocaleDateString('es-MX')}, "${agency.brandName}" y el titular "${sale?.client_name || 'Cliente'}" acuerdan modificar el plan de pagos del contrato ${sale?.folio || sale?.id} correspondiente al inmueble ${sale?.lot_label || sale?.lot_id}, bajo la modalidad: ${restructuring?.mode === 'REDUCE_TERM' ? 'REDUCCIÓN DE PLAZO' : 'REDUCCIÓN DE MENSUALIDAD'}.`,
+    { size: 9.2, lineH: 13 }
+  );
+
+  doc.addKeyValues([
+    { label: 'Adeudo Total Previo', value: `$${formatMXN(restructuring?.previousDebt || sale?.current_balance || 0)} MXN` },
+    { label: 'Abono a Capital Aplicado', value: `$${formatMXN(restructuring?.capitalPrepayment || 0)} MXN`, bold: true },
+    { label: 'Nuevo Saldo Financiado', value: `$${formatMXN(restructuring?.newFinancedBalance || 0)} MXN`, bold: true },
+    { label: 'Nueva Cuota Periódica', value: `$${formatMXN(restructuring?.newInstallment || 0)} MXN (${restructuring?.newTermCount || 0} pagos)`, bold: true },
+    { label: 'Plazo Anterior / Nuevo', value: `${restructuring?.previousTermCount || 0} -> ${restructuring?.newTermCount || 0} cuotas` },
+    { label: 'Tasa Anual / Frecuencia', value: `${restructuring?.annualRate ?? 12}% · ${restructuring?.frequencyLabel || 'Mensual'}` }
+  ], 2);
+
+  if (Array.isArray(restructuring?.schedule) && restructuring.schedule.length > 0) {
+    doc.addHeading('NUEVA TABLA DE AMORTIZACIÓN CONVENIDA');
+    doc.addTable(
+      ['#', 'Vencimiento', 'Saldo Inicial', 'Cuota', 'Capital', 'Interés', 'Saldo Final'],
+      restructuring.schedule.slice(0, 60).map(r => [
+        String(r.installment_number),
+        r.due_date,
+        `$${formatMXN(r.initial_balance)}`,
+        `$${formatMXN(r.payment_amount)}`,
+        `$${formatMXN(r.principal_amount)}`,
+        `$${formatMXN(r.interest_amount)}`,
+        `$${formatMXN(r.final_balance)}`
+      ]),
+      [0.06, 0.15, 0.16, 0.16, 0.16, 0.14, 0.17]
+    );
+  }
+
+  doc.addNotesBox(notes);
+  doc.addSignatureStamp(signature);
   return doc.toBlob();
 }
 

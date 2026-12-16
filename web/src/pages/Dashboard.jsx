@@ -3,14 +3,15 @@ import * as XLSX from 'xlsx';
 import { ErpService } from '../lib/erpService';
 import { canPerformAction, canSelectProjects, hasGerenteScope, isAdminOrSuper, MODULES } from '../lib/permissions';
 import { formatMXN } from '../lib/financialEngine';
-import { buildExecutiveReportPdf, downloadBlobFile } from '../lib/pdfGenerator';
+import { buildExecutiveReportPdf } from '../lib/pdfGenerator';
+import { DocumentOutputCenterModal } from '../components/DocumentOutputCenterModal';
 import { LOT_STATUS_META, LotStatusBadge, SkeletonCards, SkeletonTable, ActionSpinner } from '../components/UIPrimitives';
 import {
   BuildingIcon, DollarIcon, MapIcon, DownloadIcon, TrendingUpIcon,
   UsersIcon, PrinterIcon, BellIcon, PlusIcon, XIcon
 } from '../components/Icons';
 
-export default function Dashboard({ user, onNavigate, currentProject, projectsList = [], onProjectChange, companySettings }) {
+export default function Dashboard({ user, onNavigate, currentProject, projectsList = [], onProjectChange, companySettings, advisorMode = false }) {
   const savedDash = (() => {
     try { return JSON.parse(sessionStorage.getItem('ar_dash_filters') || '{}'); } catch { return {}; }
   })();
@@ -18,6 +19,8 @@ export default function Dashboard({ user, onNavigate, currentProject, projectsLi
   const [exporting, setExporting] = useState(false);
   const [analytics, setAnalytics] = useState(null);
   const [radar, setRadar] = useState(null);
+  const [execReportForModal, setExecReportForModal] = useState(null);
+  const [showExecPdfModal, setShowExecPdfModal] = useState(false);
   const [filterStatus, setFilterStatus] = useState(savedDash.filterStatus || 'ALL');
   const [searchTerm, setSearchTerm] = useState(savedDash.searchTerm || '');
   const [remTitle, setRemTitle] = useState('');
@@ -69,8 +72,8 @@ export default function Dashboard({ user, onNavigate, currentProject, projectsLi
   }
 
   const projects = projectsList.length ? projectsList : analytics.projects;
-  const canExport = canPerformAction(user, MODULES.REPORTS, 'export');
-  const canSeeProfit = isAdminOrSuper(user) || hasGerenteScope(user, 'view_net_costs_profit');
+  const canExport = canPerformAction(user, MODULES.REPORTS, 'export') && !advisorMode;
+  const canSeeProfit = (isAdminOrSuper(user) || hasGerenteScope(user, 'view_net_costs_profit')) && !advisorMode;
   const canSeeAllProjects = canSelectProjects(user);
 
   const isAllMode = !currentProject || currentProject === '__ALL__';
@@ -145,8 +148,8 @@ export default function Dashboard({ user, onNavigate, currentProject, projectsLi
 
   const handleExportDashboardPdf = async () => {
     const report = await ErpService.computeConsolidatedExecutiveReport();
-    const blob = buildExecutiveReportPdf({ report, companySettings });
-    downloadBlobFile(blob, `AR_CONTROL_EJECUTIVO_${new Date().toISOString().slice(0, 10)}.pdf`);
+    setExecReportForModal(report);
+    setShowExecPdfModal(true);
   };
 
   const dashLogoSrc = companySettings?.useOfficialLogo !== false
@@ -292,14 +295,16 @@ export default function Dashboard({ user, onNavigate, currentProject, projectsLi
         ) : (
           <div className="ar-card ar-card-stagger" style={{ padding: '18px', borderLeft: '4px solid var(--accent-purple)', animationDelay: '155ms' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-muted)', fontSize: '12px', fontWeight: 700 }}>
-              <span>VENTAS Y COMISIONES</span>
+              <span>{advisorMode ? 'AVANCE COMERCIAL' : 'VENTAS Y COMISIONES'}</span>
               <UsersIcon size={17} color="var(--accent-purple)" />
             </div>
             <div style={{ fontSize: '24px', fontWeight: 800, color: 'var(--accent-cyan)', marginTop: '8px' }}>
-              {analytics.sales.length} ventas
+              {analytics.sales.length} operaciones
             </div>
             <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>
-              Comisiones pendientes: ${formatMXN(analytics.pendingCommissions)}
+              {advisorMode
+                ? `${statusCounts.disponible} lotes disponibles para cotizar`
+                : `Comisiones pendientes: $${formatMXN(analytics.pendingCommissions)}`}
             </div>
           </div>
         )}
@@ -432,7 +437,7 @@ export default function Dashboard({ user, onNavigate, currentProject, projectsLi
                   <th style={{ padding: '8px' }}>Asesor</th>
                   <th style={{ padding: '8px' }}>Ventas</th>
                   <th style={{ padding: '8px' }}>Colocado</th>
-                  <th style={{ padding: '8px' }}>Comisión Pend.</th>
+                  {!advisorMode && <th style={{ padding: '8px' }}>Comisión Pend.</th>}
                 </tr>
               </thead>
               <tbody>
@@ -441,7 +446,7 @@ export default function Dashboard({ user, onNavigate, currentProject, projectsLi
                     <td style={{ padding: '8px', fontWeight: 700 }}>{a.advisor}</td>
                     <td style={{ padding: '8px' }}>{a.salesCount}</td>
                     <td style={{ padding: '8px', color: 'var(--accent-green)', fontWeight: 700 }}>${formatMXN(a.salesAmount)}</td>
-                    <td style={{ padding: '8px', color: 'var(--accent-amber)' }}>${formatMXN(a.pendingCommissions)}</td>
+                    {!advisorMode && <td style={{ padding: '8px', color: 'var(--accent-amber)' }}>${formatMXN(a.pendingCommissions)}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -506,6 +511,63 @@ export default function Dashboard({ user, onNavigate, currentProject, projectsLi
           </tbody>
         </table>
       </div>
+      {execReportForModal && (
+        <DocumentOutputCenterModal
+          isOpen={showExecPdfModal}
+          onClose={() => setShowExecPdfModal(false)}
+          title="Reporte Financiero Ejecutivo Consolidado"
+          docType="REPORTE_EJECUTIVO"
+          folio={`DASH-EJEC-${new Date().toISOString().slice(0, 10)}`}
+          allowPaperFormats={true}
+          pdfFileName={`AR_CONTROL_EJECUTIVO_${new Date().toISOString().slice(0, 10)}.pdf`}
+          user={user}
+          buildPdfBlob={({ format, notes, signature }) => buildExecutiveReportPdf({
+            report: execReportForModal,
+            format,
+            companySettings,
+            notes,
+            signature
+          })}
+          renderPreview={({ format }) => {
+            const sum = execReportForModal.summary || {};
+            return (
+              <div style={{ fontSize: '12px', color: '#0F172A' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '2px solid #0284C7', paddingBottom: '10px', marginBottom: '12px', flexWrap: 'wrap', gap: '10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    {companySettings?.showLogoOnReceipts !== false && (
+                      <img src={dashLogoSrc} alt={companySettings?.name || 'AR Control Lotes'} style={{ width: '44px', height: '44px', objectFit: 'contain', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '2px', backgroundColor: '#FFF' }} />
+                    )}
+                    <div>
+                      <div style={{ fontSize: '16px', fontWeight: 800, color: '#0284C7' }}>{companySettings?.name || 'AR CONTROL INTELIGENTE'}</div>
+                      <div style={{ fontSize: '11px', color: '#334155', fontWeight: 600 }}>
+                        {companySettings?.slogan || 'Control Inmobiliario Inteligente'} · Formato {format === 'oficio' ? 'Oficio (Legal MX)' : 'Carta'}
+                      </div>
+                      {companySettings?.fiscalAddress && (
+                        <div style={{ fontSize: '10px', color: '#475569' }}>{companySettings.fiscalAddress}</div>
+                      )}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right', fontSize: '10.5px', color: '#475569' }}>
+                    <div style={{ fontWeight: 700, color: '#0F172A' }}>Corte: {new Date().toLocaleDateString('es-MX')}</div>
+                    {companySettings?.rfc && <div>RFC: {companySettings.rfc}</div>}
+                    {(companySettings?.phone || companySettings?.email) && (
+                      <div>{[companySettings.phone, companySettings.email].filter(Boolean).join(' · ')}</div>
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '8px' }}>
+                  <div><strong>Ingresos Cobrados:</strong> ${formatMXN(sum.totalCollected)} MXN</div>
+                  <div><strong>Cartera Vencida + Mora:</strong> ${formatMXN(sum.overdueTotalWithMoratory)} MXN</div>
+                  <div><strong>Lotes Disponibles:</strong> {sum.availableLotsCount} ({formatMXN(sum.availableAreaM2)} m²)</div>
+                  <div><strong>Valor Disponible:</strong> ${formatMXN(sum.availableCommercialValue)} MXN</div>
+                  <div><strong>Egresos Obra:</strong> ${formatMXN(sum.totalExpenses)} MXN</div>
+                  <div><strong>Utilidad Real:</strong> ${formatMXN(sum.realProfit)} MXN</div>
+                </div>
+              </div>
+            );
+          }}
+        />
+      )}
     </div>
   );
 }

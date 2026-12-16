@@ -134,6 +134,20 @@ const LiveClock = memo(function LiveClock() {
 
 export const Footer = memo(function Footer({ companySettings, connectionStatus, userRole, userName, onOpenDeveloperReport }) {
   const [brandHighlighted, setBrandHighlighted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(() => {
+    try {
+      return typeof document !== 'undefined' && Boolean(document.fullscreenElement);
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
   const isOnline = connectionStatus?.online !== false;
   const agencyName = companySettings?.companyName || companySettings?.name || '';
   const logoSrc = companySettings?.useOfficialLogo === false && companySettings?.logoUrl
@@ -254,7 +268,7 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
                 document.exitFullscreen?.().catch(() => {});
               }
             }}
-            title="Entrar o salir de pantalla completa"
+            title={isFullscreen ? 'Salir de pantalla completa' : 'Entrar en pantalla completa'}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -262,7 +276,7 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
               padding: '2px 8px',
               borderRadius: '999px',
               border: '1px solid rgba(0, 245, 255, 0.4)',
-              backgroundColor: 'rgba(0, 245, 255, 0.1)',
+              backgroundColor: isFullscreen ? 'rgba(0, 245, 255, 0.22)' : 'rgba(0, 245, 255, 0.1)',
               color: '#00F5FF',
               fontSize: '9.5px',
               fontWeight: 800,
@@ -270,7 +284,7 @@ export const Footer = memo(function Footer({ companySettings, connectionStatus, 
               whiteSpace: 'nowrap'
             }}
           >
-            ⛶ Pantalla Completa
+            {isFullscreen ? '✕ Salir Completa' : '⛶ Pantalla Completa'}
           </button>
           {canSupport && onOpenDeveloperReport && (
             <button

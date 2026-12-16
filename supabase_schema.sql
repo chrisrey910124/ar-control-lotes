@@ -335,3 +335,97 @@ SELECT setval('quotes_id_seq', (SELECT COALESCE(MAX(id), 1) FROM quotes));
 SELECT setval('reservations_id_seq', (SELECT COALESCE(MAX(id), 1) FROM reservations));
 SELECT setval('payments_id_seq', (SELECT COALESCE(MAX(id), 1) FROM payments));
 SELECT setval('advisor_commissions_id_seq', (SELECT COALESCE(MAX(id), 1) FROM advisor_commissions));
+
+-- ============================================================================
+-- 14. ALINEACIÓN OFFLINE-FIRST Y REALTIME PARA LOTS Y SALES
+-- ============================================================================
+
+ALTER TABLE lots ADD COLUMN IF NOT EXISTS block_code VARCHAR(30);
+ALTER TABLE lots ADD COLUMN IF NOT EXISTS gps_lat DOUBLE PRECISION;
+ALTER TABLE lots ADD COLUMN IF NOT EXISTS gps_lng DOUBLE PRECISION;
+ALTER TABLE lots ADD COLUMN IF NOT EXISTS gps_accuracy NUMERIC(8,2);
+ALTER TABLE lots ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW();
+
+CREATE TABLE IF NOT EXISTS sales (
+    id BIGSERIAL PRIMARY KEY,
+    folio VARCHAR(60) UNIQUE NOT NULL,
+    lot_id BIGINT REFERENCES lots(id) ON DELETE SET NULL,
+    client_id BIGINT REFERENCES clients(id) ON DELETE SET NULL,
+    client_name VARCHAR(200),
+    advisor_name VARCHAR(150),
+    lot_label VARCHAR(120),
+    project_name VARCHAR(150),
+    sale_price NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    down_payment NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    financed_balance NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    current_balance NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    term_months INTEGER NOT NULL DEFAULT 1,
+    frequency VARCHAR(30) DEFAULT 'MENSUAL',
+    annual_rate NUMERIC(6,2) DEFAULT 0.00,
+    status VARCHAR(40) DEFAULT 'ACTIVA',
+    sale_date DATE DEFAULT CURRENT_DATE,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS sale_installments (
+    id BIGSERIAL PRIMARY KEY,
+    sale_id BIGINT REFERENCES sales(id) ON DELETE CASCADE,
+    lot_id BIGINT REFERENCES lots(id) ON DELETE SET NULL,
+    installment_number INTEGER NOT NULL,
+    due_date DATE NOT NULL,
+    amount_due NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    principal_amount NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    interest_amount NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    amount_paid NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    balance NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    status VARCHAR(30) DEFAULT 'PENDIENTE',
+    updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_lots_updated_at ON lots(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sales_folio_updated ON sales(folio, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sales_lot_id ON sales(lot_id);
+
+DROP TRIGGER IF EXISTS update_lots_modtime ON lots;
+CREATE TRIGGER update_lots_modtime BEFORE UPDATE ON lots FOR EACH ROW EXECUTE PROCEDURE update_modified_column();
+
+DROP TRIGGER IF EXISTS update_sales_modtime ON sales;
+CREATE TRIGGER update_sales_modtime BEFORE UPDATE ON sales FOR EACH ROW EXECUTE PROCEDURE update_modified_column();
+
+ALTER TABLE sales ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sale_installments ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'sales' AND policyname = 'Public Read Sales') THEN
+        CREATE POLICY "Public Read Sales" ON sales FOR SELECT USING (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'sales' AND policyname = 'Authorized Write Sales') THEN
+        CREATE POLICY "Authorized Write Sales" ON sales FOR ALL USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'sale_installments' AND policyname = 'Public Read Sale Installments') THEN
+        CREATE POLICY "Public Read Sale Installments" ON sale_installments FOR SELECT USING (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'sale_installments' AND policyname = 'Authorized Write Sale Installments') THEN
+        CREATE POLICY "Authorized Write Sale Installments" ON sale_installments FOR ALL USING (true) WITH CHECK (true);
+    END IF;
+END $$;
+
+ALTER TABLE lots REPLICA IDENTITY FULL;
+ALTER TABLE sales REPLICA IDENTITY FULL;
+
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
+        BEGIN
+            ALTER PUBLICATION supabase_realtime ADD TABLE lots;
+        EXCEPTION WHEN duplicate_object THEN NULL;
+        END;
+        BEGIN
+            ALTER PUBLICATION supabase_realtime ADD TABLE sales;
+        EXCEPTION WHEN duplicate_object THEN NULL;
+        END;
+    END IF;
+END $$;
+

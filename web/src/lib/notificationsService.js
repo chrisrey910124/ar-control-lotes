@@ -234,6 +234,23 @@ export const NotificationsService = {
       });
     }
 
+    const soonInsts = installments.filter(i => {
+      if (i.status === 'PAGADO' || !(Number(i.balance) > 0) || !i.due_date) return false;
+      const diff = Math.ceil((new Date(i.due_date).getTime() - nowMs) / 86400000);
+      return diff >= 0 && diff <= 5;
+    });
+    if (soonInsts.length > 0) {
+      await NotificationsService.pushNotification({
+        title: `Mensualidades Próximas (${soonInsts.length})`,
+        body: `${soonInsts[0].client_name || 'Cliente'} tiene cuota próxima a vencer el ${soonInsts[0].due_date}.`,
+        category: 'COBRANZA',
+        linkView: 'finance',
+        referenceKey: `upcoming-insts-${todayStr}-${soonInsts.length}`,
+        severity: 'warning',
+        silent: true
+      });
+    }
+
     // 3. Solicitudes de descuento / cancelación pendientes (para Gerencia/Admin)
     if (isApprover) {
       const pendingApprovals = approvals.filter(a => a.status === 'PENDIENTE');
@@ -263,5 +280,29 @@ export const NotificationsService = {
         silent: true
       });
     }
+  },
+
+  notifyProspectAssigned: async ({ clientName, lotInterest = '', advisorName = '' }) => {
+    return NotificationsService.pushNotification({
+      title: `Nuevo Prospecto Asignado: ${clientName}`,
+      body: `${advisorName ? `Asesor: ${advisorName} · ` : ''}${lotInterest ? `Interés en ${lotInterest}` : 'Seguimiento comercial requerido.'}`,
+      category: 'SISTEMA',
+      linkView: 'crm',
+      referenceKey: `prospect-${clientName}-${Date.now()}`,
+      severity: 'info'
+    });
+  },
+
+  notifyApprovalDecision: async ({ requestType, targetLabel, decision, advisorName = '' }) => {
+    const approved = decision === 'APROBADA';
+    return NotificationsService.pushNotification({
+      title: `${requestType} ${approved ? 'Autorizado' : 'Rechazado'}`,
+      body: `${targetLabel}${advisorName ? ` · Solicitó: ${advisorName}` : ''}`,
+      category: 'SISTEMA',
+      linkView: 'sales',
+      referenceKey: `apr-decision-${targetLabel}-${Date.now()}`,
+      severity: approved ? 'success' : 'warning'
+    });
   }
 };
+

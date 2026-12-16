@@ -1,6 +1,20 @@
 package com.example.ui.map
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -40,11 +54,16 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewInAr
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -52,9 +71,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -76,16 +97,24 @@ import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.example.data.model.Lot
 import com.example.data.model.LotStatus
+import com.example.data.model.Project
+import com.example.domain.map.GeoLotPolygon
+import com.example.domain.map.GeoMapLayer
+import com.example.domain.map.KmlGeoJsonParser
+import com.example.domain.map.LotGpsHelper
 import com.example.ui.components.ArActionButton
 import com.example.ui.components.ArOutlinedActionButton
 import com.example.ui.theme.ArAccentGold
@@ -107,15 +136,24 @@ fun InteractiveLotMap(
     lots: List<Lot>,
     selectedLot: Lot?,
     projectName: String = "",
+    activeProject: Project? = null,
+    geoMapLayer: GeoMapLayer? = null,
+    collectionAlertLotIds: Set<Long> = emptySet(),
+    recentlySoldLotIds: Set<Long> = emptySet(),
+    advisorMode: Boolean = false,
     onLotSelected: (Lot) -> Unit,
     onQuoteRequested: (Lot) -> Unit,
     onChangeStatusRequested: (Lot) -> Unit,
     onReserveRequested: (Lot) -> Unit = {},
     onSellRequested: (Lot) -> Unit = {},
     onCancelReservationRequested: (Lot) -> Unit = {},
+    onUpdateLotGps: (Lot, Double, Double) -> Unit = { _, _, _ -> },
     onCreateOrImportRequested: () -> Unit = {},
+    onImportGeoFile: (rawText: String, fileName: String) -> Unit = { _, _ -> },
+    onClearGeoFile: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var scale by rememberSaveable { mutableFloatStateOf(1f) }
     var offsetX by rememberSaveable { mutableFloatStateOf(0f) }
     var offsetY by rememberSaveable { mutableFloatStateOf(0f) }
@@ -124,6 +162,31 @@ fun InteractiveLotMap(
     var statusFilterName by rememberSaveable { mutableStateOf<String?>(null) }
     val statusFilter = statusFilterName?.let { name -> LotStatus.entries.firstOrNull { it.name == name } }
     val offset = Offset(offsetX, offsetY)
+
+    val geoFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val rawText = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (rawText.isNotBlank()) {
+                    val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "plano.geojson"
+                    onImportGeoFile(rawText, fileName)
+                }
+            } catch (_: Exception) { }
+        }
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "recently_sold_pulse")
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulse_alpha"
+    )
 
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
         scale = (scale * zoomChange).coerceIn(0.5f, 3.5f)
@@ -142,7 +205,7 @@ fun InteractiveLotMap(
         val isLandscapeWide = maxWidth >= 600.dp && maxWidth > maxHeight
         val containerMaxHeight = maxHeight
 
-        if (lots.isEmpty()) {
+        if (lots.isEmpty() && (geoMapLayer == null || geoMapLayer.polygons.isEmpty())) {
             // Cero datos ficticios: estado vacío limpio con botón real de acción
             Box(
                 modifier = Modifier
@@ -174,7 +237,7 @@ fun InteractiveLotMap(
                             fontSize = 16.sp
                         )
                         Text(
-                            text = "Crea un proyecto inmobiliario o importa tu archivo de lotes (CSV / GeoJSON) para visualizar el plano 2D y la maqueta 3D isométrica con datos reales.",
+                            text = "Crea un proyecto inmobiliario o importa tu archivo de lotes (.csv, .kml o .geojson) para visualizar el plano 2D y la maqueta 3D isométrica.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -185,6 +248,25 @@ fun InteractiveLotMap(
                             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Crear Proyecto o Importar Lotes")
+                        }
+                        ArOutlinedActionButton(
+                            onClick = {
+                                geoFilePickerLauncher.launch(
+                                    arrayOf(
+                                        "application/vnd.google-earth.kml+xml",
+                                        "application/geo+json",
+                                        "application/json",
+                                        "text/xml",
+                                        "application/octet-stream",
+                                        "*/*"
+                                    )
+                                )
+                            },
+                            modifier = Modifier.testTag("btn_empty_map_import_geo")
+                        ) {
+                            Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Cargar Capa KML / GeoJSON")
                         }
                     }
                 }
@@ -200,17 +282,26 @@ fun InteractiveLotMap(
                     .fillMaxHeight()
                     .clipToBounds()
             ) {
-                // 1. Interactive Drawing Canvas (2D or 3D Isometric)
+                // 1. Interactive Drawing Canvas (2D, KML/GeoJSON Overlay, or 3D Isometric)
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
                         .transformable(state = transformState)
-                        .pointerInput(lots, scale, offsetX, offsetY, is3DMode, isoAngleDeg) {
+                        .pointerInput(lots, geoMapLayer, scale, offsetX, offsetY, is3DMode, isoAngleDeg) {
                             detectTapGestures { tapOffset ->
                                 val canvasX = (tapOffset.x - offsetX) / scale
                                 val canvasY = (tapOffset.y - offsetY) / scale
 
-                                val hitLot = if (!is3DMode) {
+                                val hitLot = if (!is3DMode && geoMapLayer != null && geoMapLayer.polygons.isNotEmpty()) {
+                                    val hitPoly = geoMapLayer.polygons.firstOrNull { poly ->
+                                        KmlGeoJsonParser.pointInPolygon(canvasX, canvasY, poly.normalizedPoints)
+                                    }
+                                    if (hitPoly != null) {
+                                        matchPolygonToLot(hitPoly, lots)
+                                    } else {
+                                        null
+                                    }
+                                } else if (!is3DMode) {
                                     lots.firstOrNull { lot ->
                                         canvasX >= lot.canvasX &&
                                             canvasX <= (lot.canvasX + lot.canvasWidth) &&
@@ -239,7 +330,24 @@ fun InteractiveLotMap(
                         )
                 ) {
                     drawBlueprintTerrain()
-                    if (!is3DMode) {
+                    if (!is3DMode && geoMapLayer != null && geoMapLayer.polygons.isNotEmpty()) {
+                        geoMapLayer.polygons.forEach { poly ->
+                            val matchedLot = matchPolygonToLot(poly, lots)
+                            val effectiveStatus = matchedLot?.status ?: parseGeoStatusFallback(poly.status)
+                            val matchesFilter = statusFilter == null || effectiveStatus == statusFilter
+                            drawGeoPolygonParcel(
+                                poly = poly,
+                                matchedLot = matchedLot,
+                                effectiveStatus = effectiveStatus,
+                                isSelected = matchedLot != null && matchedLot.id == selectedLot?.id,
+                                matchesFilter = matchesFilter,
+                                hasCollectionAlert = matchedLot != null && matchedLot.id in collectionAlertLotIds,
+                                isRecentlySoldPulse = matchedLot != null && matchedLot.id in recentlySoldLotIds,
+                                pulseAlpha = pulseAlpha,
+                                textMeasurer = textMeasurer
+                            )
+                        }
+                    } else if (!is3DMode) {
                         drawDynamicBlockLabels(lots, textMeasurer)
                         lots.forEach { lot ->
                             val matchesFilter = statusFilter == null || lot.status == statusFilter
@@ -247,6 +355,9 @@ fun InteractiveLotMap(
                                 lot = lot,
                                 isSelected = lot.id == selectedLot?.id,
                                 matchesFilter = matchesFilter,
+                                hasCollectionAlert = lot.id in collectionAlertLotIds,
+                                isRecentlySoldPulse = lot.id in recentlySoldLotIds,
+                                pulseAlpha = pulseAlpha,
                                 textMeasurer = textMeasurer
                             )
                         }
@@ -283,6 +394,40 @@ fun InteractiveLotMap(
                         label = { Text(if (is3DMode) "Vista 3D Activa" else "Cambiar a 3D", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
                         modifier = Modifier.testTag("toggle_map_3d")
                     )
+                    FilterChip(
+                        selected = geoMapLayer != null,
+                        onClick = {
+                            geoFilePickerLauncher.launch(
+                                arrayOf(
+                                    "application/vnd.google-earth.kml+xml",
+                                    "application/geo+json",
+                                    "application/json",
+                                    "text/xml",
+                                    "application/octet-stream",
+                                    "*/*"
+                                )
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        label = {
+                            Text(
+                                if (geoMapLayer != null) "Capa ${geoMapLayer.format.uppercase()} (${geoMapLayer.polygons.size})" else "Capa KML/GeoJSON",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        modifier = Modifier.testTag("btn_import_kml_geojson")
+                    )
+                    if (geoMapLayer != null) {
+                        FilterChip(
+                            selected = false,
+                            onClick = onClearGeoFile,
+                            label = { Text("Quitar KML", fontSize = 11.sp) },
+                            modifier = Modifier.testTag("btn_clear_kml_geojson")
+                        )
+                    }
                     FilterChip(
                         selected = statusFilter == null,
                         onClick = { statusFilterName = null },
@@ -447,12 +592,16 @@ fun InteractiveLotMap(
                         if (selectedLot != null) {
                             SelectedLotDetailCard(
                                 lot = selectedLot,
+                                project = activeProject,
+                                advisorMode = advisorMode,
+                                hasCollectionAlert = selectedLot.id in collectionAlertLotIds,
                                 onClose = { onLotSelected(selectedLot) },
                                 onQuote = { onQuoteRequested(selectedLot) },
                                 onChangeStatus = { onChangeStatusRequested(selectedLot) },
                                 onReserve = { onReserveRequested(selectedLot) },
                                 onSell = { onSellRequested(selectedLot) },
                                 onCancelReservation = { onCancelReservationRequested(selectedLot) },
+                                onUpdateGps = { lat, lng -> onUpdateLotGps(selectedLot, lat, lng) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = containerMaxHeight * 0.54f)
@@ -473,12 +622,16 @@ fun InteractiveLotMap(
                     if (selectedLot != null) {
                         SelectedLotDetailCard(
                             lot = selectedLot,
+                            project = activeProject,
+                            advisorMode = advisorMode,
+                            hasCollectionAlert = selectedLot.id in collectionAlertLotIds,
                             onClose = { onLotSelected(selectedLot) },
                             onQuote = { onQuoteRequested(selectedLot) },
                             onChangeStatus = { onChangeStatusRequested(selectedLot) },
                             onReserve = { onReserveRequested(selectedLot) },
                             onSell = { onSellRequested(selectedLot) },
                             onCancelReservation = { onCancelReservationRequested(selectedLot) },
+                            onUpdateGps = { lat, lng -> onUpdateLotGps(selectedLot, lat, lng) },
                             modifier = Modifier
                                 .widthIn(min = 280.dp, max = 360.dp)
                                 .fillMaxHeight()
@@ -535,10 +688,81 @@ private fun DrawScope.drawDynamicBlockLabels(lots: List<Lot>, textMeasurer: Text
     }
 }
 
+private fun matchPolygonToLot(poly: GeoLotPolygon, lots: List<Lot>): Lot? {
+    val cleanPolyLot = poly.lotNumber.replace("L-", "", ignoreCase = true).trimStart('0').ifBlank { poly.lotNumber }
+    val cleanPolyBlock = poly.block.replace("MZA-", "", ignoreCase = true).trim()
+    return lots.firstOrNull { lot ->
+        val cleanLotNum = lot.lotNumber.replace("L-", "", ignoreCase = true).trimStart('0').ifBlank { lot.lotNumber }
+        val cleanLotBlock = lot.blockNumber.replace("MZA-", "", ignoreCase = true).trim()
+        val lotMatches = lot.lotNumber.equals(poly.lotNumber, ignoreCase = true) ||
+            (cleanPolyLot.isNotBlank() && cleanLotNum.equals(cleanPolyLot, ignoreCase = true))
+        val blockMatches = cleanPolyBlock.isBlank() ||
+            lot.blockNumber.equals(poly.block, ignoreCase = true) ||
+            cleanLotBlock.equals(cleanPolyBlock, ignoreCase = true)
+        lotMatches && blockMatches
+    }
+}
+
+private fun parseGeoStatusFallback(raw: String?): LotStatus {
+    val s = raw?.trim()?.lowercase().orEmpty()
+    return when {
+        s.contains("vend") || s == "sold" -> LotStatus.SOLD
+        s.contains("apart") || s.contains("reserv") -> LotStatus.RESERVED
+        s.contains("bloq") -> LotStatus.BLOCKED
+        s.contains("proc") -> LotStatus.IN_PROCESS
+        else -> LotStatus.AVAILABLE
+    }
+}
+
+private fun DrawScope.drawGeoPolygonParcel(
+    poly: GeoLotPolygon,
+    matchedLot: Lot?,
+    effectiveStatus: LotStatus,
+    isSelected: Boolean,
+    matchesFilter: Boolean,
+    hasCollectionAlert: Boolean,
+    isRecentlySoldPulse: Boolean,
+    pulseAlpha: Float,
+    textMeasurer: TextMeasurer
+) {
+    if (poly.normalizedPoints.size < 3) return
+    val baseColor = statusColorFor(effectiveStatus)
+    val alpha = if (matchesFilter) 0.72f else 0.2f
+
+    val path = Path().apply {
+        val first = poly.normalizedPoints.first()
+        moveTo(first.first, first.second)
+        poly.normalizedPoints.drop(1).forEach { pt ->
+            lineTo(pt.first, pt.second)
+        }
+        close()
+    }
+    drawPath(path = path, color = baseColor.copy(alpha = alpha), style = Fill)
+
+    val strokeColor = when {
+        isSelected -> Color(0xFF38BDF8)
+        isRecentlySoldPulse -> ArAccentGold.copy(alpha = pulseAlpha)
+        else -> Color(0xFFE2E8F0).copy(alpha = 0.7f)
+    }
+    val strokeWidth = if (isSelected || isRecentlySoldPulse) 4f else 1.8f
+    drawPath(path = path, color = strokeColor, style = Stroke(width = strokeWidth))
+
+    val labelText = matchedLot?.let { "${it.blockNumber}-${it.lotNumber}" } ?: poly.label.take(12)
+    drawText(
+        textMeasurer = textMeasurer,
+        text = if (hasCollectionAlert) "⚠ $labelText" else labelText,
+        topLeft = Offset((poly.centroid.first - 24f).coerceAtLeast(8f), (poly.centroid.second - 8f).coerceAtLeast(8f)),
+        style = TextStyle(color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+    )
+}
+
 private fun DrawScope.drawLotParcel(
     lot: Lot,
     isSelected: Boolean,
     matchesFilter: Boolean,
+    hasCollectionAlert: Boolean = false,
+    isRecentlySoldPulse: Boolean = false,
+    pulseAlpha: Float = 1f,
     textMeasurer: TextMeasurer
 ) {
     val baseColor = statusColorFor(lot.status)
@@ -556,8 +780,13 @@ private fun DrawScope.drawLotParcel(
         style = Fill
     )
 
-    val strokeColor = if (isSelected) Color(0xFF38BDF8) else Color(0xFF334155)
-    val strokeWidth = if (isSelected) 4f else 1.5f
+    val strokeColor = when {
+        isSelected -> Color(0xFF38BDF8)
+        isRecentlySoldPulse -> ArAccentGold.copy(alpha = pulseAlpha)
+        hasCollectionAlert -> LotReserved
+        else -> Color(0xFF334155)
+    }
+    val strokeWidth = if (isSelected || isRecentlySoldPulse) 4f else if (hasCollectionAlert) 2.5f else 1.5f
     drawRoundRect(
         color = strokeColor,
         topLeft = topLeft,
@@ -566,9 +795,9 @@ private fun DrawScope.drawLotParcel(
         style = Stroke(width = strokeWidth)
     )
 
-    if (isSelected) {
+    if (isSelected || isRecentlySoldPulse) {
         drawRoundRect(
-            color = Color(0xFF38BDF8).copy(alpha = 0.35f),
+            color = (if (isRecentlySoldPulse) LotSold else Color(0xFF38BDF8)).copy(alpha = 0.35f * pulseAlpha),
             topLeft = Offset(lot.canvasX - 4f, lot.canvasY - 4f),
             size = Size(lot.canvasWidth + 8f, lot.canvasHeight + 8f),
             cornerRadius = CornerRadius(12f, 12f),
@@ -590,6 +819,15 @@ private fun DrawScope.drawLotParcel(
         topLeft = Offset(lot.canvasX + 8f, lot.canvasY + 34f),
         style = TextStyle(color = Color(0xFFE2E8F0), fontSize = 10.sp, fontWeight = FontWeight.Medium)
     )
+
+    if (hasCollectionAlert) {
+        drawText(
+            textMeasurer = textMeasurer,
+            text = "⚠ MORA",
+            topLeft = Offset(lot.canvasX + 8f, lot.canvasY + 52f),
+            style = TextStyle(color = Color(0xFFFDE047), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+        )
+    }
 
     drawText(
         textMeasurer = textMeasurer,
@@ -704,16 +942,64 @@ private fun statusColorFor(status: LotStatus): Color {
 @Composable
 fun SelectedLotDetailCard(
     lot: Lot,
+    project: Project? = null,
+    advisorMode: Boolean = false,
+    hasCollectionAlert: Boolean = false,
     onClose: () -> Unit,
     onQuote: () -> Unit,
     onChangeStatus: () -> Unit,
     onReserve: () -> Unit = {},
     onSell: () -> Unit = {},
     onCancelReservation: () -> Unit = {},
+    onUpdateGps: (Double, Double) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val statusColor = statusColorFor(lot.status)
     val currencyFormat = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("es-MX"))
+    val existingCoords = remember(lot.features) { LotGpsHelper.extractLatLng(lot.features) }
+    val mapsUrl = remember(lot, project) { LotGpsHelper.buildGoogleMapsUrl(lot, project) }
+
+    var showGpsDialog by rememberSaveable(lot.id) { mutableStateOf(false) }
+    var latInput by rememberSaveable(lot.id) { mutableStateOf(existingCoords?.first?.toString().orEmpty()) }
+    var lngInput by rememberSaveable(lot.id) { mutableStateOf(existingCoords?.second?.toString().orEmpty()) }
+    var gpsStatusNote by rememberSaveable(lot.id) { mutableStateOf<String?>(null) }
+
+    @SuppressLint("MissingPermission")
+    fun readDeviceLastGps(): Pair<Double, Double>? {
+        val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarseGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fineGranted && !coarseGranted) return null
+        return try {
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+            val loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                ?: lm.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)
+            if (loc != null) loc.latitude to loc.longitude else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    val gpsPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (granted) {
+            val found = readDeviceLastGps()
+            if (found != null) {
+                latInput = String.format(Locale.US, "%.6f", found.first)
+                lngInput = String.format(Locale.US, "%.6f", found.second)
+                gpsStatusNote = "Ubicación GPS obtenida del dispositivo. Confirma para guardar."
+            } else {
+                gpsStatusNote = "Permiso concedido, pero sin señal GPS reciente. Captura las coordenadas manualmente."
+            }
+        } else {
+            gpsStatusNote = "Permiso de ubicación omitido. Puedes ingresar latitud y longitud manualmente."
+        }
+        showGpsDialog = true
+    }
 
     Card(
         modifier = modifier.testTag("selected_lot_detail_card"),
@@ -770,6 +1056,40 @@ fun SelectedLotDetailCard(
                 color = Color(0xFF94A3B8),
                 fontSize = 12.sp
             )
+
+            if (hasCollectionAlert) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = LotSold.copy(alpha = 0.18f),
+                    border = BorderStroke(1.dp, LotSold.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = LotReserved, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "Alerta de Cobranza: Cuota con días de mora detectados.",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            if (existingCoords != null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = String.format(Locale.US, "GPS Predio: %.6f, %.6f", existingCoords.first, existingCoords.second),
+                    color = LotAvailable,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -854,16 +1174,120 @@ fun SelectedLotDetailCard(
                     Text("Cotizar", fontSize = 12.sp)
                 }
 
+                if (!advisorMode) {
+                    ArOutlinedActionButton(
+                        onClick = onChangeStatus,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Estado", fontSize = 12.sp)
+                    }
+                }
+
                 ArOutlinedActionButton(
-                    onClick = onChangeStatus,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(mapsUrl)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        try {
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            gpsStatusNote = "No se encontró una app o navegador para abrir Google Maps."
+                            showGpsDialog = true
+                        }
+                    },
+                    modifier = Modifier.testTag("btn_open_google_maps"),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF38BDF8)),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                 ) {
-                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Icon(Icons.Default.LocationOn, contentDescription = "Abrir en Google Maps", modifier = Modifier.size(14.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Estado", fontSize = 12.sp)
+                    Text("Google Maps", fontSize = 12.sp)
+                }
+
+                ArOutlinedActionButton(
+                    onClick = {
+                        val fineGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                        val coarseGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                        if (fineGranted || coarseGranted) {
+                            val found = readDeviceLastGps()
+                            if (found != null) {
+                                latInput = String.format(Locale.US, "%.6f", found.first)
+                                lngInput = String.format(Locale.US, "%.6f", found.second)
+                                gpsStatusNote = "Coordenadas GPS leídas del dispositivo."
+                            } else {
+                                gpsStatusNote = "Sin lectura GPS activa. Puedes capturar latitud y longitud manualmente."
+                            }
+                            showGpsDialog = true
+                        } else {
+                            gpsPermLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("btn_capture_lot_gps"),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = LotAvailable),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(Icons.Default.MyLocation, contentDescription = "Capturar GPS del lote", modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Capturar GPS", fontSize = 12.sp)
                 }
             }
         }
+    }
+
+    if (showGpsDialog) {
+        AlertDialog(
+            onDismissRequest = { showGpsDialog = false },
+            title = { Text("Coordenadas GPS • ${lot.blockNumber} ${lot.lotNumber}", fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!gpsStatusNote.isNullOrBlank()) {
+                        Text(gpsStatusNote!!, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                    }
+                    OutlinedTextField(
+                        value = latInput,
+                        onValueChange = { latInput = it },
+                        label = { Text("Latitud (ej. 25.686614)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = lngInput,
+                        onValueChange = { lngInput = it },
+                        label = { Text("Longitud (ej. -100.316113)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                ArActionButton(
+                    onClick = {
+                        val lat = latInput.trim().replace(",", ".").toDoubleOrNull()
+                        val lng = lngInput.trim().replace(",", ".").toDoubleOrNull()
+                        if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
+                            onUpdateGps(lat, lng)
+                            showGpsDialog = false
+                        } else {
+                            gpsStatusNote = "Ingresa coordenadas válidas (Lat -90..90, Lng -180..180)."
+                        }
+                    }
+                ) {
+                    Text("Guardar GPS")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGpsDialog = false }, modifier = Modifier.minimumInteractiveComponentSize()) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }

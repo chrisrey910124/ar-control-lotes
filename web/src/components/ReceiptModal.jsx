@@ -17,8 +17,9 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
         : 'a4';
   const [receiptFormat, setReceiptFormat] = useState(defaultFmt);
   const [notes, setNotes] = useState('');
-  const [signature, setSignature] = useState(null);
-  const [showSignPad, setShowSignPad] = useState(false);
+  const [clientSignature, setClientSignature] = useState(null);
+  const [advisorSignature, setAdvisorSignature] = useState(null);
+  const [signTarget, setSignTarget] = useState(null);
   const [savingNote, setSavingNote] = useState(false);
   const [showEmailBox, setShowEmailBox] = useState(false);
   const [emailTo, setEmailTo] = useState('');
@@ -32,8 +33,10 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
       setReceiptFormat(isCommission ? 'a4' : defaultFmt);
       const savedNote = ErpService.getDocumentNotes(receipt.folio);
       setNotes(savedNote?.notes || '');
-      const savedSig = ErpService.getDigitalSignatureStamp(receipt.folio);
-      setSignature(savedSig || null);
+      const savedClientSig = ErpService.getDigitalSignatureStamp(`${receipt.folio}::CLIENT`) || ErpService.getDigitalSignatureStamp(receipt.folio);
+      const savedAdvisorSig = ErpService.getDigitalSignatureStamp(`${receipt.folio}::ADVISOR`);
+      setClientSignature(savedClientSig || null);
+      setAdvisorSignature(savedAdvisorSig || null);
     }
   }, [isOpen, defaultFmt, receipt?.folio, isCommission]);
 
@@ -88,6 +91,10 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
     }
   };
 
+  const combinedSignature = (clientSignature || advisorSignature)
+    ? { clientSignature, advisorSignature }
+    : null;
+
   const buildPdf = () => {
     if (isCommission) {
       return buildCommissionReceiptPdf({
@@ -105,7 +112,7 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
         },
         companySettings,
         notes,
-        signature
+        signature: combinedSignature
       });
     }
     return buildReceiptPdf({
@@ -113,7 +120,7 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
       format: receiptFormat,
       companySettings,
       notes,
-      signature
+      signature: combinedSignature
     });
   };
 
@@ -282,14 +289,21 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
                 </div>
               )}
 
-              {signature && (
-                <div style={{ marginBottom: '14px', padding: '10px', borderRadius: '8px', border: '1px solid #0284C7', backgroundColor: '#F0F9FF', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                  <div style={{ fontSize: '10.5px' }}>
-                    <div style={{ fontWeight: 800, color: '#0284C7' }}>FIRMA DIGITAL CERTIFICADA</div>
-                    <div><strong>{signature.signerName}</strong> • {signature.stampedAt?.replace('T', ' ').slice(0, 19)}</div>
-                    <div style={{ color: '#64748B' }}>{signature.deviceSummary}</div>
-                  </div>
-                  <img src={signature.dataUrl} alt="Firma" style={{ height: '48px', width: 'auto', objectFit: 'contain', backgroundColor: '#FFF', borderRadius: '4px', padding: '2px 6px' }} />
+              {combinedSignature && (
+                <div style={{ marginBottom: '14px', display: 'grid', gridTemplateColumns: clientSignature && advisorSignature ? '1fr 1fr' : '1fr', gap: '10px' }}>
+                  {[
+                    { label: 'FIRMA CLIENTE', sig: clientSignature },
+                    { label: 'FIRMA ASESOR / CAJA', sig: advisorSignature }
+                  ].filter(x => x.sig).map(entry => (
+                    <div key={entry.label} style={{ padding: '10px', borderRadius: '8px', border: '1px solid #0284C7', backgroundColor: '#F0F9FF', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <div style={{ fontSize: '10px' }}>
+                        <div style={{ fontWeight: 800, color: '#0284C7' }}>{entry.label}</div>
+                        <div><strong>{entry.sig.signerName}</strong></div>
+                        <div style={{ color: '#64748B' }}>{entry.sig.stampedAt?.replace('T', ' ').slice(0, 16)}</div>
+                      </div>
+                      <img src={entry.sig.dataUrl} alt={`Firma ${entry.sig.signerName}`} style={{ height: '44px', width: 'auto', objectFit: 'contain', backgroundColor: '#FFF', borderRadius: '4px', padding: '2px 6px' }} />
+                    </div>
+                  ))}
                 </div>
               )}
 
@@ -310,7 +324,7 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
                 )}
                 <div style={{ fontSize: receiptFormat === 'pos58' ? '13px' : '15px', fontWeight: 800, color: '#00F5FF' }}>{brandName}</div>
                 <div style={{ fontSize: '10px', color: '#CBD5E1' }}>{brandSlogan}</div>
-                <div style={{ fontSize: '10px', color: '#94A3B8' }}>RFC: {brandRfc}</div>
+                {brandRfc && <div style={{ fontSize: '10px', color: '#94A3B8' }}>RFC: {brandRfc}</div>}
                 <div style={{ fontSize: '10px', color: '#94A3B8' }}>{receipt.projectName || brandName}</div>
                 <div style={{ margin: '8px 0', borderBottom: '1px dashed #64748B' }} />
                 <div style={{ fontWeight: 800, fontSize: receiptFormat === 'pos58' ? '12px' : '13px' }}>FOLIO: {receipt.folio}</div>
@@ -350,10 +364,14 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
                 </div>
               )}
 
-              {signature && (
-                <div style={{ marginTop: '8px', textAlign: 'center', backgroundColor: '#FFF', padding: '6px', borderRadius: '6px', color: '#0F172A' }}>
-                  <img src={signature.dataUrl} alt="Firma" style={{ height: '38px', width: 'auto', objectFit: 'contain' }} />
-                  <div style={{ fontSize: '9px', fontWeight: 700 }}>{signature.signerName} · {signature.stampedAt?.slice(0, 10)}</div>
+              {combinedSignature && (
+                <div style={{ marginTop: '8px', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  {[clientSignature, advisorSignature].filter(Boolean).map((sig, i) => (
+                    <div key={i} style={{ flex: 1, minWidth: '110px', textAlign: 'center', backgroundColor: '#FFF', padding: '5px', borderRadius: '6px', color: '#0F172A' }}>
+                      <img src={sig.dataUrl} alt="Firma" style={{ height: '34px', width: 'auto', objectFit: 'contain' }} />
+                      <div style={{ fontSize: '8.5px', fontWeight: 700 }}>{sig.signerName} · {sig.stampedAt?.slice(0, 10)}</div>
+                    </div>
+                  ))}
                 </div>
               )}
 
@@ -396,8 +414,11 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
 
         {/* Output Actions */}
         <div className="ar-toolbar no-print" style={{ marginTop: '14px' }}>
-          <button type="button" onClick={() => setShowSignPad(true)} className="ar-btn ar-btn-sm ar-btn-outline-cyan" style={{ flex: '1 1 130px', color: isTicket ? '#67E8F9' : '#0369A1' }}>
-            <PenToolIcon size={14} /> {signature ? 'Re-firmar' : 'Firmar'}
+          <button type="button" onClick={() => setSignTarget('CLIENT')} className="ar-btn ar-btn-sm ar-btn-outline-cyan" style={{ flex: '1 1 125px', color: isTicket ? '#67E8F9' : '#0369A1' }}>
+            <PenToolIcon size={14} /> {clientSignature ? 'Re-firmar Cliente' : 'Firma Cliente'}
+          </button>
+          <button type="button" onClick={() => setSignTarget('ADVISOR')} className="ar-btn ar-btn-sm ar-btn-outline-purple" style={{ flex: '1 1 125px', color: isTicket ? '#E9D5FF' : '#6D28D9' }}>
+            <PenToolIcon size={14} /> {advisorSignature ? 'Re-firmar Asesor' : 'Firma Asesor'}
           </button>
           <button type="button" onClick={() => window.print()} disabled={!validation.valid} className="ar-btn ar-btn-sm ar-btn-secondary" style={{ flex: '1 1 130px', color: isTicket ? '#F8FAFC' : '#0F172A', backgroundColor: isTicket ? '#334155' : '#E2E8F0' }}>
             <PrinterIcon size={14} /> Imprimir ({receiptFormat.toUpperCase()})
@@ -428,6 +449,18 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
             style={{ flex: '1 1 120px' }}
           >
             <ShareIcon size={14} /> Compartir
+          </button>
+          <button
+            type="button"
+            disabled={!validation.valid}
+            onClick={() => {
+              const waText = `*${brandName} — ${isCommission ? 'Recibo de Comisión' : 'Recibo Oficial'}*\nFolio: ${receipt.folio}\nTitular: ${receipt.clientName}\nLote: ${receipt.lotNumber}\nConcepto: ${receipt.concept}\nImporte: $${formatMXN(receipt.amount)} MXN\nSaldo Nuevo: $${formatMXN(receipt.balanceRemaining)} MXN`;
+              window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(waText)}`, '_blank', 'noopener,noreferrer');
+            }}
+            className="ar-btn ar-btn-sm ar-btn-outline-green"
+            style={{ flex: '1 1 110px', color: isTicket ? '#6EE7B7' : '#047857' }}
+          >
+            WhatsApp
           </button>
           <button
             type="button"
@@ -489,14 +522,17 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
       </div>
 
       <SignaturePadModal
-        isOpen={showSignPad}
-        onClose={() => setShowSignPad(false)}
-        docType={isCommission ? 'RECIBO_COMISION' : 'RECIBO'}
-        folio={receipt.folio}
-        defaultSignerName={receipt.clientName}
+        isOpen={Boolean(signTarget)}
+        onClose={() => setSignTarget(null)}
+        docType={`${isCommission ? 'RECIBO_COMISION' : 'RECIBO'}_${signTarget || 'CLIENT'}`}
+        folio={`${receipt.folio}::${signTarget || 'CLIENT'}`}
+        defaultSignerName={signTarget === 'ADVISOR' ? (user?.name || 'Asesor / Caja') : receipt.clientName}
         user={user}
         onToast={onToast}
-        onConfirm={(stamp) => setSignature(stamp)}
+        onConfirm={(stamp) => {
+          if (signTarget === 'ADVISOR') setAdvisorSignature(stamp);
+          else setClientSignature(stamp);
+        }}
       />
     </div>
   );

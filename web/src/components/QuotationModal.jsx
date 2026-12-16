@@ -156,7 +156,7 @@ export const QuotationModal = ({
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '10px', borderBottom: '2px solid #0284C7', paddingBottom: '14px', marginBottom: '18px', paddingRight: '40px' }}>
           <div>
             <h2 style={{ fontSize: '18px', fontWeight: 800, color: '#0B0F19', margin: 0 }}>AR CONTROL INTELIGENTE S.A. de C.V.</h2>
-            <p style={{ fontSize: '11px', color: '#4B5563', margin: '4px 0 0 0' }}>RFC: ACI261019HDR • Cotización Oficial con Corrida Financiera</p>
+            <p style={{ fontSize: '11px', color: '#4B5563', margin: '4px 0 0 0' }}>Cotización Oficial con Corrida Financiera</p>
           </div>
           <div style={{ textAlign: 'right' }}>
             <div style={{ fontSize: '15px', fontWeight: 800, color: '#0284C7' }}>{savedFolio || 'COTIZACIÓN PRELIMINAR'}</div>
@@ -390,14 +390,16 @@ export const QuotationModal = ({
         title={`Cotización Oficial — ${lot.block} Lote ${lot.lot_number}`}
         docType="COTIZACION"
         folio={savedFolio || `COT-${lot.id}`}
+        allowPaperFormats={true}
         pdfFileName={`AR_CONTROL_COTIZACION_${lot.block}_${lot.lot_number}.pdf`}
         user={user}
         onToast={onToast}
-        buildPdfBlob={({ notes, signature }) => buildQuotePdf({
+        buildPdfBlob={({ format, notes, signature }) => buildQuotePdf({
           lot,
           calc,
           clientName: clientName || 'Prospecto General',
           folio: savedFolio || `COT-${lot.id}`,
+          format,
           notes,
           signature
         })}

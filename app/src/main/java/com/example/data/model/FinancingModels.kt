@@ -52,5 +52,34 @@ data class FinancingPreset(
 data class MoratoryInterestResult(
     val daysLate: Int,
     val moratoryInterest: Double,
-    val isOverdue: Boolean
+    val isOverdue: Boolean,
+    val graceDays: Int = 0,
+    val withinGracePeriod: Boolean = false
+)
+
+enum class DebtRestructuringMode(
+    val code: String,
+    val displayName: String
+) {
+    REDUCE_PAYMENT("REDUCE_PAYMENT", "Reducir Mensualidad"),
+    REDUCE_TERM("REDUCE_TERM", "Reducir Plazo")
+}
+
+data class DebtRestructuringResult(
+    val mode: DebtRestructuringMode,
+    val previousDebt: Double,
+    val overdueMoratory: Double,
+    val capitalPrepayment: Double,
+    val newFinancedBalance: Double,
+    val previousTermCount: Int,
+    val newTermCount: Int,
+    val previousInstallment: Double,
+    val newInstallment: Double,
+    val termSaved: Int,
+    val paymentDelta: Double,
+    val totalInterest: Double,
+    val totalToPay: Double,
+    val frequency: PaymentFrequency,
+    val annualRate: Double,
+    val schedule: List<AmortizationItem>
 )

@@ -619,6 +619,7 @@ fun FloatingDraggableMenu(
     onOpenAnalytics: () -> Unit,
     onOpenAuditLog: () -> Unit,
     onOpenPermissions: () -> Unit,
+    advisorMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -745,57 +746,59 @@ fun FloatingDraggableMenu(
 
                     HorizontalDivider()
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ArOutlinedActionButton(
-                            onClick = {
-                                expanded = false
-                                onOpenGovernance()
-                            },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Gobernanza", fontSize = 11.sp)
+                    if (!advisorMode) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ArOutlinedActionButton(
+                                onClick = {
+                                    expanded = false
+                                    onOpenGovernance()
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Gobernanza", fontSize = 11.sp)
+                            }
+                            ArOutlinedActionButton(
+                                onClick = {
+                                    expanded = false
+                                    onOpenAnalytics()
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Uso App", fontSize = 11.sp)
+                            }
                         }
-                        ArOutlinedActionButton(
-                            onClick = {
-                                expanded = false
-                                onOpenAnalytics()
-                            },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Uso App", fontSize = 11.sp)
-                        }
-                    }
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ArOutlinedActionButton(
-                            onClick = {
-                                expanded = false
-                                onOpenAuditLog()
-                            },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Auditoría", fontSize = 11.sp)
-                        }
-                        ArOutlinedActionButton(
-                            onClick = {
-                                expanded = false
-                                onOpenPermissions()
-                            },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                        ) {
-                            Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Permisos", fontSize = 11.sp)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ArOutlinedActionButton(
+                                onClick = {
+                                    expanded = false
+                                    onOpenAuditLog()
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Auditoría", fontSize = 11.sp)
+                            }
+                            ArOutlinedActionButton(
+                                onClick = {
+                                    expanded = false
+                                    onOpenPermissions()
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Permisos", fontSize = 11.sp)
+                            }
                         }
                     }
 

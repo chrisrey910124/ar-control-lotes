@@ -15,11 +15,14 @@ import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { ReceiptModal } from './components/ReceiptModal';
 import { FloatingMenu } from './components/FloatingMenu';
 import { DeveloperReportModal } from './components/DeveloperReportModal';
+import { NotificationCenterPopover } from './components/NotificationCenterPopover';
+import { SyncConflictModal } from './components/SyncConflictModal';
 import { UsageAnalytics } from './pages/UsageAnalytics';
 import PwaInstallModal from './components/PwaInstallModal';
 import { usePwaInstall } from './lib/pwaInstall';
 import { DataService } from './lib/supabaseClient';
 import { ErpService } from './lib/erpService';
+import { NotificationsService } from './lib/notificationsService';
 import {
   canPerformAction,
   canPreviewRoles,
@@ -37,12 +40,12 @@ import {
   ShieldLockIcon, SearchIcon, SunIcon, MoonIcon, MenuIcon, ChevronLeftIcon,
   ChevronRightIcon, FileTextIcon, LayersIcon, SettingsIcon, ReceiptIcon,
   BarChartIcon, MessageCircleIcon, HardHatIcon, XIcon, EyeIcon,
-  CloudIcon, CloudCheckIcon, DownloadAppIcon, CompassIcon
+  CloudIcon, CloudCheckIcon, DownloadAppIcon, CompassIcon, AlertCircleIcon
 } from './components/Icons';
 
 const DEFAULT_COMPANY_SETTINGS = {
   name: 'AR CONTROL INTELIGENTE',
-  rfc: 'ACI261019HDR',
+  rfc: '',
   fiscalRegime: '601 - General de Ley Personas Morales',
   fiscalAddress: 'Carretera Nacional Km 42, Monterrey, Nuevo León',
   phone: '',
@@ -162,6 +165,9 @@ export default function App() {
   const [saveSyncStatus, setSaveSyncStatus] = useState(() => ErpService.getLastSaveSyncStatus());
   const [syncingCloud, setSyncingCloud] = useState(false);
   const [showInstallModal, setShowInstallModal] = useState(false);
+  const [advisorMode, setAdvisorMode] = useState(false);
+  const [syncConflicts, setSyncConflicts] = useState(() => ErpService.getSyncConflicts());
+  const [showConflictModal, setShowConflictModal] = useState(false);
   const pwa = usePwaInstall();
 
   const [companySettings, setCompanySettings] = useState(() => {
@@ -252,7 +258,12 @@ export default function App() {
     const handleOnline = async () => {
       if (!ErpService.getManualOfflineMode()) {
         await ErpService.syncPendingOperations();
+        await ErpService.runAutomatedCollectionAndExpirationSweep({
+          user: currentUser,
+          graceDays: Number(companySettings?.graceDays ?? 5)
+        });
         verifyConnection();
+        setSyncConflicts(ErpService.getSyncConflicts());
         showToast('Conexión restablecida. Sincronizando con la Nube.', 'success');
       }
     };
@@ -266,17 +277,22 @@ export default function App() {
     const handleSaveSync = (ev) => {
       if (ev?.detail) setSaveSyncStatus(ev.detail);
     };
+    const handleConflictDetected = (ev) => {
+      setSyncConflicts(Array.isArray(ev?.detail) ? ev.detail : ErpService.getSyncConflicts());
+    };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     window.addEventListener('ar_sync_queue_updated', handleQueueUpdate);
     window.addEventListener('ar_save_sync_status', handleSaveSync);
+    window.addEventListener('ar_sync_conflict_detected', handleConflictDetected);
     const interval = setInterval(verifyConnection, 30000);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('ar_sync_queue_updated', handleQueueUpdate);
       window.removeEventListener('ar_save_sync_status', handleSaveSync);
+      window.removeEventListener('ar_sync_conflict_detected', handleConflictDetected);
       clearInterval(interval);
     };
   }, []);
@@ -373,9 +389,10 @@ export default function App() {
     try { sessionStorage.setItem('ar_intro_seen', 'true'); } catch { /* ignore */ }
   };
 
-  const handleLoginSuccess = (user, source) => {
+  const handleLoginSuccess = async (user, source) => {
     setCurrentUser(user);
     setPreviewRole(null);
+    setAdvisorMode(false);
     setCurrentView('dashboard');
     try { localStorage.setItem('ar_control_user', JSON.stringify(user)); } catch { /* ignore */ }
     ErpService.logAuditAction({
@@ -384,6 +401,27 @@ export default function App() {
       module: 'Seguridad y Sesión',
       details: `Inicio de sesión de ${user.email} (${user.role}) vía ${source === 'supabase' ? 'Autenticación en la Nube' : 'Respaldo Local'}.`
     });
+    try {
+      const sweep = await ErpService.runAutomatedCollectionAndExpirationSweep({
+        user,
+        graceDays: Number(companySettings?.graceDays ?? 5)
+      });
+      const [insts, resv, rems] = await Promise.all([
+        ErpService.getSaleInstallments(),
+        ErpService.getReservations(),
+        ErpService.getUserReminders(user)
+      ]);
+      NotificationsService.evaluateOperationalAlerts({
+        installments: insts,
+        reservations: resv,
+        reminders: rems
+      });
+      setSyncConflicts(ErpService.getSyncConflicts());
+      if (sweep?.releasedReservationsCount > 0) {
+        showToast(`Aviso: ${sweep.releasedReservationsCount} apartado(s) vencido(s) se liberaron automáticamente a Disponible.`, 'info');
+        return;
+      }
+    } catch { /* ignore sweep background errors */ }
     showToast(`Bienvenido ${user.name} (${user.role})${source === 'local' ? ' — Modo Local' : ''}`, 'success');
   };
 
@@ -425,14 +463,16 @@ export default function App() {
   const visibleGroups = useMemo(() => {
     const roleCode = normalizeRoleCode(effectiveUser?.role);
     const adminScope = roleCode === ROLES.SUPERADMIN || roleCode === ROLES.ADMINISTRADOR;
+    const hiddenInAdvisorMode = new Set(['expenses', 'commissions', 'audit', 'usage', 'users_permissions', 'settings']);
     return NAV_GROUPS.map(group => ({
       ...group,
       items: group.items.filter(item => {
+        if (advisorMode && hiddenInAdvisorMode.has(item.id)) return false;
         if (item.adminOnly && !adminScope) return false;
         return canPerformAction(effectiveUser, item.moduleCode, 'view');
       })
     })).filter(group => group.items.length > 0);
-  }, [effectiveUser]);
+  }, [effectiveUser, advisorMode]);
 
   if (showIntro) {
     return (
@@ -591,6 +631,22 @@ export default function App() {
             className="ar-btn ar-btn-sm ar-btn-purple"
           >
             Salir de previsualización
+          </button>
+        </div>
+      )}
+
+      {advisorMode && (
+        <div className="no-print ar-banner-advisor" style={{ position: 'relative', zIndex: 109 }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+            <EyeIcon size={15} color="var(--accent-cyan)" />
+            <strong>Modo Presentación (Asesor)</strong> — Costos internos, utilidades netas, comisiones y auditoría ocultos para el cliente.
+          </span>
+          <button
+            type="button"
+            onClick={() => setAdvisorMode(false)}
+            className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+          >
+            Salir de Modo Asesor
           </button>
         </div>
       )}
@@ -835,6 +891,42 @@ export default function App() {
                 </span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const next = !advisorMode;
+                setAdvisorMode(next);
+                if (next && ['expenses', 'commissions', 'audit', 'usage', 'users_permissions', 'settings'].includes(currentView)) {
+                  setCurrentView('map');
+                }
+                showToast(next ? 'Modo Presentación (Asesor) activado: cifras sensibles ocultas.' : 'Modo Asesor desactivado.', 'info');
+              }}
+              title="Ocultar costos, comisiones y bitácora para presentar frente al cliente"
+              className={`ar-btn ar-btn-sm ${advisorMode ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
+              style={{ minHeight: '38px', gap: '5px' }}
+            >
+              <EyeIcon size={15} />
+              <span className="ar-desktop-sidebar">{advisorMode ? 'Presentación ON' : 'Modo Asesor'}</span>
+            </button>
+
+            {syncConflicts.filter(c => c.status !== 'RESUELTO').length > 0 && (userRole === ROLES.SUPERADMIN || userRole === ROLES.ADMINISTRADOR) && (
+              <button
+                type="button"
+                onClick={() => setShowConflictModal(true)}
+                title="Resolver conflictos de sincronización offline/nube"
+                className="ar-btn ar-btn-sm ar-btn-amber"
+                style={{ minHeight: '38px', gap: '5px' }}
+              >
+                <AlertCircleIcon size={15} color="#030712" />
+                <span>Conflictos ({syncConflicts.filter(c => c.status !== 'RESUELTO').length})</span>
+              </button>
+            )}
+
+            <NotificationCenterPopover
+              onNavigate={handleNavigate}
+              onToast={showToast}
+            />
 
             <button
               onClick={() => setIsSearchOpen(true)}
@@ -1100,6 +1192,7 @@ export default function App() {
                 projectsList={visibleProjects}
                 onProjectChange={canSwitchProjects ? setCurrentProject : undefined}
                 companySettings={companySettings}
+                advisorMode={advisorMode}
               />
             )}
 
@@ -1109,6 +1202,7 @@ export default function App() {
                 onNavigate={handleNavigate}
                 currentProject={currentProject}
                 viewMode={currentView === 'lots' ? 'table' : (companySettings.defaultLotsView || 'map')}
+                advisorMode={advisorMode}
                 onToast={showToast}
               />
             )}
@@ -1175,6 +1269,7 @@ export default function App() {
                 projects={visibleProjects}
                 currentProject={currentProject}
                 companySettings={companySettings}
+                advisorMode={advisorMode}
                 onNavigate={handleNavigate}
                 onProjectChange={canSwitchProjects ? setCurrentProject : undefined}
                 onProjectsUpdated={(nextList) => setProjects(nextList || [])}
@@ -1197,6 +1292,7 @@ export default function App() {
               currentProject={currentProject}
               onProjectChange={canSwitchProjects ? setCurrentProject : undefined}
               onOpenDeveloperReport={() => setShowDevReportModal(true)}
+              advisorMode={advisorMode}
             />
           )}
 
@@ -1245,6 +1341,15 @@ export default function App() {
         isOpen={showInstallModal}
         onClose={() => setShowInstallModal(false)}
         pwa={pwa}
+      />
+
+      <SyncConflictModal
+        isOpen={showConflictModal}
+        onClose={() => setShowConflictModal(false)}
+        conflicts={syncConflicts}
+        user={effectiveUser}
+        onResolved={(nextList) => setSyncConflicts(nextList)}
+        onToast={showToast}
       />
     </div>
   );

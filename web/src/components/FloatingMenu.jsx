@@ -12,7 +12,7 @@ const STATE_STORAGE_KEY = 'ar_floating_menu_state_v2';
 function clampPosition(pos, width = 220) {
   if (typeof window === 'undefined') return pos;
   const maxX = Math.max(12, window.innerWidth - Math.min(width, window.innerWidth - 24));
-  const maxY = Math.max(12, window.innerHeight - 108);
+  const maxY = Math.max(12, window.innerHeight - 136);
   return {
     x: Math.max(12, Math.min(maxX, Number(pos?.x) || 24)),
     y: Math.max(12, Math.min(maxY, Number(pos?.y) || 88))
@@ -26,7 +26,8 @@ export function FloatingMenu({
   projects = [],
   currentProject,
   onProjectChange,
-  onOpenDeveloperReport
+  onOpenDeveloperReport,
+  advisorMode = false
 }) {
   const [position, setPosition] = useState(() => {
     try {
@@ -148,12 +149,14 @@ export function FloatingMenu({
       { id: 'audit', label: 'Log / Auditoría', moduleCode: MODULES.USERS_ROLES_SECURITY, adminOnly: true, icon: ShieldLockIcon },
       { id: 'settings', label: 'Configuración', moduleCode: MODULES.SYSTEM_SETTINGS, icon: SettingsIcon }
     ];
+    const sensitiveAdvisorHidden = new Set(['expenses', 'commissions', 'audit', 'usage', 'users_permissions', 'settings']);
     return all.filter(item => {
+      if (advisorMode && sensitiveAdvisorHidden.has(item.id)) return false;
       if (item.adminOnly && !isAdminOrSuper) return false;
       if (!currentUser) return false;
       return canPerformAction(currentUser, item.moduleCode, 'view');
     });
-  }, [currentUser, isAdminOrSuper]);
+  }, [currentUser, isAdminOrSuper, advisorMode]);
 
   const panelBackground = `color-mix(in srgb, var(--bg-card) ${Math.round(opacity * 100)}%, transparent)`;
 

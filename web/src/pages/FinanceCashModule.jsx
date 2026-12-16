@@ -5,16 +5,17 @@ import { canEditInterestRate, canPerformAction, hasGerenteScope, MODULES } from 
 import {
   PAYMENT_FREQUENCIES,
   calculateAmortization,
+  calculateDebtRestructuring,
   calculateMoratoryInterest,
   formatMXN,
   round2
 } from '../lib/financialEngine';
 import { QuotationModal } from '../components/QuotationModal';
 import { DocumentOutputCenterModal } from '../components/DocumentOutputCenterModal';
-import { buildAccountStatementPdf } from '../lib/pdfGenerator';
+import { buildAccountStatementPdf, buildModificationAgreementPdf } from '../lib/pdfGenerator';
 import { SkeletonTable, EmptyState, ActionSpinner, ResponsiveActionGroup } from '../components/UIPrimitives';
 import { VoiceMicButton } from '../components/VoiceMicButton';
-import { ReceiptIcon, PrinterIcon, ShareIcon, BellIcon, CheckIcon, XIcon, SearchIcon, PlusIcon } from '../components/Icons';
+import { ReceiptIcon, PrinterIcon, ShareIcon, BellIcon, CheckIcon, XIcon, SearchIcon, PlusIcon, RefreshIcon } from '../components/Icons';
 
 function getCountdownText(expiresAt) {
   if (!expiresAt) return 'Sin vencimiento';
@@ -25,7 +26,7 @@ function getCountdownText(expiresAt) {
   return `${days}d ${hours}h restantes`;
 }
 
-export default function FinanceCashModule({ viewId, user, lots = [], clients = [], companySettings, onNavigate, onOpenReceipt, onToast }) {
+export default function FinanceCashModule({ viewId, user, lots = [], clients = [], companySettings, advisorMode = false, onNavigate, onOpenReceipt, onToast }) {
   const savedFin = (() => {
     try { return JSON.parse(sessionStorage.getItem('ar_finance_state') || '{}'); } catch { return {}; }
   })();
@@ -88,6 +89,15 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
   const [newQuickAdvisor, setNewQuickAdvisor] = useState('');
   const [saleCashMode, setSaleCashMode] = useState(false);
   const [commissionSearch, setCommissionSearch] = useState('');
+  const [runningSweep, setRunningSweep] = useState(false);
+  const [restructureSale, setRestructureSale] = useState(null);
+  const [restructureMode, setRestructureMode] = useState('REDUCE_PAYMENT');
+  const [restructurePrepay, setRestructurePrepay] = useState(0);
+  const [restructureTerm, setRestructureTerm] = useState(24);
+  const [restructureRate, setRestructureRate] = useState(12);
+  const [restructurePdfPreview, setRestructurePdfPreview] = useState(null);
+
+  const graceDays = Number(companySettings?.graceDays ?? 5);
 
   useEffect(() => {
     try {
@@ -288,7 +298,7 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
     }
     const targetInst = payInstallmentId ? installments.find(i => i.id === payInstallmentId) : null;
     const moraInfo = targetInst && applyMoratory
-      ? calculateMoratoryInterest({ overdueBalance: targetInst.balance, dueDate: targetInst.due_date })
+      ? calculateMoratoryInterest({ overdueBalance: targetInst.balance, dueDate: targetInst.due_date, graceDays })
       : { moratoryInterest: 0, daysLate: 0 };
     const moratoryPaid = round2(Math.min(numericAmt, moraInfo.moratoryInterest || 0));
     const capitalApplied = round2(Math.max(0, numericAmt - moratoryPaid));
@@ -713,7 +723,14 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
                     <td style={{ padding: '10px' }}>{s.client_name}</td>
                     <td style={{ padding: '10px' }}>${formatMXN(s.sale_price)}</td>
                     <td style={{ padding: '10px', fontWeight: 700, color: s.current_balance <= 0 ? 'var(--accent-green)' : 'var(--accent-amber)' }}>${formatMXN(s.current_balance)}</td>
-                    <td style={{ padding: '10px', fontWeight: 700 }}>{s.status}</td>
+                    <td style={{ padding: '10px', fontWeight: 700 }}>
+                      <div>{s.status}</div>
+                      {s.collection_alert && !advisorMode && (
+                        <span style={{ display: 'inline-block', marginTop: '3px', fontSize: '10px', fontWeight: 800, color: 'var(--accent-rose)', backgroundColor: 'rgba(244,63,94,0.14)', border: '1px solid rgba(244,63,94,0.45)', borderRadius: '6px', padding: '1px 6px' }}>
+                          ⚠️ Alerta Cobranza
+                        </span>
+                      )}
+                    </td>
                     <td style={{ padding: '10px' }}>
                       <ResponsiveActionGroup
                         compact
@@ -732,6 +749,19 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
                             icon: <PrinterIcon size={13} />,
                             onClick: () => setStatementSale(s)
                           },
+                          s.current_balance > 0 && s.status !== 'CANCELADA' ? {
+                            key: 'restructure',
+                            label: 'Reestructurar / Abono',
+                            variant: 'ar-btn-outline-amber',
+                            onClick: () => {
+                              const pendingInsts = installments.filter(i => i.sale_id === s.id && i.status !== 'PAGADO');
+                              setRestructureSale(s);
+                              setRestructureMode('REDUCE_PAYMENT');
+                              setRestructurePrepay(0);
+                              setRestructureTerm(Math.max(1, pendingInsts.length || Number(s.term_count) || 24));
+                              setRestructureRate(Number(s.annual_rate ?? 12));
+                            }
+                          } : null,
                           {
                             key: 'portal',
                             label: 'Portal Cliente',
@@ -753,7 +783,7 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
                               }
                             }
                           },
-                          s.status !== 'CANCELADA' ? {
+                          s.status !== 'CANCELADA' && !advisorMode ? {
                             key: 'req_cancel',
                             label: 'Solicitar Cancelación',
                             variant: 'ar-btn-danger',
@@ -932,16 +962,18 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
           title={statementSale ? `Estado de Cuenta — ${statementSale.folio}` : 'Estado de Cuenta'}
           docType="ESTADO_DE_CUENTA"
           folio={statementSale ? `EDO-${statementSale.folio}` : 'EDO-001'}
+          allowPaperFormats={true}
           pdfFileName={statementSale ? `Estado_Cuenta_${statementSale.folio}.pdf` : 'Estado_Cuenta.pdf'}
           user={user}
           onToast={notify}
-          buildPdfBlob={({ notes, signature }) => {
+          buildPdfBlob={({ format, notes, signature }) => {
             const stmtInsts = installments.filter(i => i.sale_id === statementSale?.id);
             const stmtPays = payments.filter(p => p.sale_id === statementSale?.id);
             return buildAccountStatementPdf({
               sale: statementSale,
               installments: stmtInsts,
               payments: stmtPays,
+              format,
               companySettings,
               notes,
               signature
@@ -1002,6 +1034,193 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
               </div>
             );
           }}
+        />
+
+        {/* Simulador Reestructura de Deuda y Abonos a Capital */}
+        {restructureSale && (() => {
+          const pendingInsts = installments.filter(i => i.sale_id === restructureSale.id && i.status !== 'PAGADO');
+          const baseInst = Number(pendingInsts[0]?.amount_due || restructureSale.installment_amount || (restructureSale.current_balance / Math.max(1, restructureTerm)));
+          const simRestructure = calculateDebtRestructuring({
+            principalBalance: Number(restructureSale.current_balance) || 0,
+            overdueMoratory: 0,
+            capitalPrepayment: Number(restructurePrepay) || 0,
+            currentInstallment: baseInst,
+            remainingTermCount: Number(restructureTerm) || 1,
+            annualRate: Number(restructureRate) || 0,
+            frequency: restructureSale.frequency || 'MENSUAL',
+            mode: restructureMode
+          });
+          return (
+            <div className="ar-modal-backdrop" onClick={() => setRestructureSale(null)} style={{ zIndex: 10200 }}>
+              <div className="ar-card ar-modal-panel tabular-nums" onClick={e => e.stopPropagation()} style={{ maxWidth: '720px', padding: '24px', border: '1px solid var(--accent-amber)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+                  <div>
+                    <div style={{ fontSize: '11px', fontWeight: 800, color: 'var(--accent-amber)' }}>CONVENIO MODIFICATORIO Y ABONO A CAPITAL</div>
+                    <h3 style={{ margin: '2px 0 0 0', fontSize: '18px', fontWeight: 800 }}>
+                      {restructureSale.folio} · {restructureSale.client_name}
+                    </h3>
+                  </div>
+                  <button type="button" onClick={() => setRestructureSale(null)} className="ar-btn ar-btn-sm ar-btn-secondary" style={{ width: '34px', padding: 0 }} aria-label="Cerrar"><XIcon size={17} /></button>
+                </div>
+
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '14px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setRestructureMode('REDUCE_PAYMENT')}
+                    className={`ar-btn ar-btn-sm ${restructureMode === 'REDUCE_PAYMENT' ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
+                    style={{ flex: 1 }}
+                  >
+                    Reducir Mensualidad (Mantener Plazo)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRestructureMode('REDUCE_TERM')}
+                    className={`ar-btn ar-btn-sm ${restructureMode === 'REDUCE_TERM' ? 'ar-btn-purple' : 'ar-btn-secondary'}`}
+                    style={{ flex: 1 }}
+                  >
+                    Reducir Plazo (Mantener Cuota)
+                  </button>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '10px', marginBottom: '14px' }}>
+                  <div>
+                    <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Abono Extra a Capital ($ MXN)</label>
+                    <input type="number" min="0" step="500" className="ar-input" style={{ width: '100%' }} value={restructurePrepay} onChange={e => setRestructurePrepay(Number(e.target.value) || 0)} />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Plazo Restante Base (Cuotas)</label>
+                    <input type="number" min="1" max="180" className="ar-input" style={{ width: '100%' }} value={restructureTerm} onChange={e => setRestructureTerm(Number(e.target.value) || 1)} />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Tasa Anual (%)</label>
+                    <input type="number" min="0" step="0.5" disabled={!canEditRate} className="ar-input" style={{ width: '100%', opacity: canEditRate ? 1 : 0.7 }} value={restructureRate} onChange={e => canEditRate && setRestructureRate(Number(e.target.value) || 0)} />
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px', marginBottom: '14px' }}>
+                  <div style={{ padding: '10px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)' }}>
+                    <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>NUEVO CAPITAL</div>
+                    <strong style={{ fontSize: '15px', color: 'var(--accent-cyan)' }}>${formatMXN(simRestructure.newPrincipal)}</strong>
+                  </div>
+                  <div style={{ padding: '10px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)' }}>
+                    <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>NUEVA CUOTA</div>
+                    <strong style={{ fontSize: '15px', color: 'var(--accent-green)' }}>${formatMXN(simRestructure.newInstallment)}</strong>
+                  </div>
+                  <div style={{ padding: '10px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)' }}>
+                    <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>NUEVO PLAZO</div>
+                    <strong style={{ fontSize: '15px' }}>{simRestructure.newTermCount} cuotas {simRestructure.termSaved > 0 ? `(-${simRestructure.termSaved})` : ''}</strong>
+                  </div>
+                  <div style={{ padding: '10px', borderRadius: '10px', backgroundColor: 'var(--bg-surface)' }}>
+                    <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>INTERÉS PROYECTADO</div>
+                    <strong style={{ fontSize: '15px', color: 'var(--accent-purple)' }}>${formatMXN(simRestructure.totalInterest)}</strong>
+                  </div>
+                </div>
+
+                <div style={{ maxHeight: '170px', overflowY: 'auto', marginBottom: '14px', border: '1px solid var(--border-subtle)', borderRadius: '10px', padding: '8px' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11.5px' }}>
+                    <thead>
+                      <tr style={{ textAlign: 'left', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+                        <th style={{ padding: '5px' }}>#</th>
+                        <th style={{ padding: '5px' }}>Fecha</th>
+                        <th style={{ padding: '5px' }}>Cuota</th>
+                        <th style={{ padding: '5px' }}>Capital</th>
+                        <th style={{ padding: '5px' }}>Saldo Final</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {simRestructure.schedule.slice(0, 12).map(r => (
+                        <tr key={r.installment_number} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                          <td style={{ padding: '5px' }}>{r.installment_number}</td>
+                          <td style={{ padding: '5px' }}>{r.due_date}</td>
+                          <td style={{ padding: '5px', color: 'var(--accent-cyan)', fontWeight: 700 }}>${formatMXN(r.payment_amount)}</td>
+                          <td style={{ padding: '5px' }}>${formatMXN(r.principal_amount)}</td>
+                          <td style={{ padding: '5px' }}>${formatMXN(r.final_balance)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="ar-toolbar" style={{ justifyContent: 'space-between' }}>
+                  <button
+                    type="button"
+                    onClick={() => setRestructurePdfPreview({ sale: restructureSale, restructuring: simRestructure })}
+                    className="ar-btn ar-btn-sm ar-btn-outline-purple"
+                  >
+                    <PrinterIcon size={14} /> Convenio Modificatorio PDF (Carta / Oficio)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={processing}
+                    onClick={async () => {
+                      setProcessing(true);
+                      const res = await ErpService.applyDebtRestructuring({
+                        saleId: restructureSale.id,
+                        mode: restructureMode,
+                        capitalPrepayment: Number(restructurePrepay) || 0,
+                        remainingTermCount: Number(restructureTerm) || 1,
+                        currentInstallment: baseInst,
+                        annualRate: Number(restructureRate) || 0,
+                        frequency: restructureSale.frequency || 'MENSUAL',
+                        user
+                      });
+                      setProcessing(false);
+                      if (!res.success) return notify(res.error || 'No se pudo aplicar la reestructura.', 'error');
+                      notify(`✅ Reestructura aplicada a ${restructureSale.folio}: nueva cuota $${formatMXN(res.result.newInstallment)} MXN.`);
+                      setRestructureSale(null);
+                      loadAll();
+                    }}
+                    className="ar-btn ar-btn-sm ar-btn-success"
+                  >
+                    {processing && <ActionSpinner size={12} />}
+                    Aplicar Reestructura en Cuenta
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        <DocumentOutputCenterModal
+          isOpen={Boolean(restructurePdfPreview)}
+          onClose={() => setRestructurePdfPreview(null)}
+          title={restructurePdfPreview ? `Convenio Modificatorio — ${restructurePdfPreview.sale.folio}` : 'Convenio Modificatorio'}
+          docType="CONVENIO_MODIFICATORIO"
+          folio={restructurePdfPreview ? `CONV-${restructurePdfPreview.sale.folio}` : 'CONV-001'}
+          allowPaperFormats={true}
+          pdfFileName={restructurePdfPreview ? `Convenio_Modificatorio_${restructurePdfPreview.sale.folio}.pdf` : 'Convenio_Modificatorio.pdf'}
+          user={user}
+          onToast={notify}
+          buildPdfBlob={({ format, notes, signature }) => buildModificationAgreementPdf({
+            sale: restructurePdfPreview?.sale,
+            restructuring: restructurePdfPreview?.restructuring,
+            format,
+            companySettings,
+            notes,
+            signature
+          })}
+          renderPreview={({ format }) => restructurePdfPreview ? (
+            <div style={{ fontSize: '12px', color: '#0F172A' }}>
+              <div style={{ borderBottom: '2px solid #0284C7', paddingBottom: '8px', marginBottom: '10px', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                <div>
+                  <strong style={{ fontSize: '15px', color: '#0284C7' }}>{companySettings?.name || 'AR CONTROL INTELIGENTE'}</strong>
+                  <div style={{ fontSize: '11px', color: '#475569' }}>Convenio Modificatorio de Reestructura · Papel {format === 'oficio' ? 'Oficio' : 'Carta'}</div>
+                </div>
+                <div style={{ textAlign: 'right', fontSize: '11px' }}>
+                  <strong>CONV-{restructurePdfPreview.sale.folio}</strong>
+                  <div>{restructurePdfPreview.sale.lot_label || restructurePdfPreview.sale.lot_id}</div>
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px' }}>
+                <div><strong>Cliente:</strong> {restructurePdfPreview.sale.client_name}</div>
+                <div><strong>Modalidad:</strong> {restructurePdfPreview.restructuring.mode === 'REDUCE_TERM' ? 'Reducir Plazo' : 'Reducir Mensualidad'}</div>
+                <div><strong>Abono a Capital:</strong> ${formatMXN(restructurePdfPreview.restructuring.capitalPrepayment)}</div>
+                <div><strong>Nuevo Capital:</strong> ${formatMXN(restructurePdfPreview.restructuring.newPrincipal)}</div>
+                <div><strong>Nueva Cuota:</strong> ${formatMXN(restructurePdfPreview.restructuring.newInstallment)}</div>
+                <div><strong>Nuevo Plazo:</strong> {restructurePdfPreview.restructuring.newTermCount} cuotas</div>
+              </div>
+            </div>
+          ) : null}
         />
       </div>
     );
@@ -1189,6 +1408,16 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
 
   // -------------------- VISTA: COMISIONES --------------------
   if (viewId === 'commissions') {
+    if (advisorMode) {
+      return (
+        <div className="ar-card" style={{ padding: '24px', textAlign: 'center' }}>
+          <h2 style={{ margin: '0 0 8px 0', fontSize: '18px' }}>Vista Oculta en Modo Presentación</h2>
+          <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-muted)' }}>
+            Las comisiones internas permanecen ocultas mientras presentas ante tu cliente.
+          </p>
+        </div>
+      );
+    }
     const qComm = commissionSearch.trim().toLowerCase();
     const visibleComms = qComm
       ? commissions.filter(c => [c.folio, c.advisor_name, c.lot_label, c.sale_id, c.status].some(v => String(v || '').toLowerCase().includes(qComm)))
@@ -1298,7 +1527,8 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
   const saleInsts = installments.filter(i => i.sale_id === paySaleId && i.status !== 'PAGADO');
   const overdueList = installments
     .filter(i => i.status !== 'PAGADO' && i.balance > 0 && new Date(i.due_date) < new Date())
-    .map(i => ({ ...i, ...calculateMoratoryInterest({ overdueBalance: i.balance, dueDate: i.due_date }) }));
+    .map(i => ({ ...i, ...calculateMoratoryInterest({ overdueBalance: i.balance, dueDate: i.due_date, graceDays }) }))
+    .filter(i => i.isOverdue || i.daysLate > 0);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -1314,25 +1544,45 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
                 : 'Sin sesión de caja abierta. Abre turno con el fondo real de caja.'}
             </p>
           </div>
-          {canCreateCash && (
-            activeSession ? (
-              <div className="ar-toolbar">
-                <input type="number" placeholder="Monto contado ($)" value={countedAmt} onChange={e => setCountedAmt(e.target.value)} className="ar-input tabular-nums" style={{ width: '160px' }} />
-                <button onClick={handleCloseCash} disabled={processing} className="ar-btn ar-btn-sm ar-btn-danger-solid">
-                  {processing && <ActionSpinner size={12} />}
-                  {processing ? 'Cerrando...' : 'Cerrar / Corte Caja'}
-                </button>
-              </div>
-            ) : (
-              <div className="ar-toolbar">
-                <input type="number" min="0" placeholder="Fondo inicial $" value={openingAmt} onChange={e => setOpeningAmt(e.target.value)} className="ar-input tabular-nums" style={{ width: '140px' }} />
-                <button onClick={handleOpenCash} disabled={processing} className="ar-btn ar-btn-sm ar-btn-success">
-                  {processing && <ActionSpinner size={12} />}
-                  {processing ? 'Abriendo...' : 'Abrir Sesión de Caja'}
-                </button>
-              </div>
-            )
-          )}
+          <div className="ar-toolbar">
+            <button
+              type="button"
+              disabled={runningSweep}
+              onClick={async () => {
+                setRunningSweep(true);
+                try {
+                  const res = await ErpService.runAutomatedCollectionAndExpirationSweep({ user, graceDays });
+                  notify(`✅ Recálculo completo: ${res.releasedReservationsCount} apartados liberados, ${res.overdueInstallmentsCount} cuotas en mora (${graceDays}d gracia).`);
+                  loadAll();
+                } finally {
+                  setRunningSweep(false);
+                }
+              }}
+              className="ar-btn ar-btn-sm ar-btn-outline-amber"
+            >
+              {runningSweep ? <ActionSpinner size={12} /> : <RefreshIcon size={14} />}
+              {runningSweep ? 'Recalculando...' : `Recalcular Mora y Vencimientos (${graceDays}d)`}
+            </button>
+            {canCreateCash && (
+              activeSession ? (
+                <div className="ar-toolbar">
+                  <input type="number" placeholder="Monto contado ($)" value={countedAmt} onChange={e => setCountedAmt(e.target.value)} className="ar-input tabular-nums" style={{ width: '160px' }} />
+                  <button onClick={handleCloseCash} disabled={processing} className="ar-btn ar-btn-sm ar-btn-danger-solid">
+                    {processing && <ActionSpinner size={12} />}
+                    {processing ? 'Cerrando...' : 'Cerrar / Corte Caja'}
+                  </button>
+                </div>
+              ) : (
+                <div className="ar-toolbar">
+                  <input type="number" min="0" placeholder="Fondo inicial $" value={openingAmt} onChange={e => setOpeningAmt(e.target.value)} className="ar-input tabular-nums" style={{ width: '140px' }} />
+                  <button onClick={handleOpenCash} disabled={processing} className="ar-btn ar-btn-sm ar-btn-success">
+                    {processing && <ActionSpinner size={12} />}
+                    {processing ? 'Abriendo...' : 'Abrir Sesión de Caja'}
+                  </button>
+                </div>
+              )
+            )}
+          </div>
         </div>
       </div>
 
@@ -1358,7 +1608,7 @@ export default function FinanceCashModule({ viewId, user, lots = [], clients = [
                   setPayInstallmentId(id);
                   const inst = saleInsts.find(x => x.id === id);
                   if (inst) {
-                    const m = calculateMoratoryInterest({ overdueBalance: inst.balance, dueDate: inst.due_date });
+                    const m = calculateMoratoryInterest({ overdueBalance: inst.balance, dueDate: inst.due_date, graceDays });
                     setPayAmount(round2(inst.balance + (applyMoratory ? m.moratoryInterest : 0)));
                     setPayConcept(`Mensualidad #${inst.installment_number}${m.isOverdue ? ` (+$${formatMXN(m.moratoryInterest)} mora)` : ''}`);
                   }

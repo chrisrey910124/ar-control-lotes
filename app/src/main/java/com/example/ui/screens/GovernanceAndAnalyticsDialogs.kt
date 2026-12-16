@@ -223,7 +223,10 @@ fun GovernanceAndSettingsDialog(
     onResolvePasswordReset: (String, String) -> Result<Unit>,
     onSaveAiConfig: (String, String, String, String) -> Unit,
     onTestAiConnection: () -> Unit,
-    onOpenPermissionsWizard: () -> Unit
+    onOpenPermissionsWizard: () -> Unit,
+    onImportBackupJson: (String, (Result<Int>) -> Unit) -> Unit = { _, cb ->
+        cb(Result.failure(UnsupportedOperationException("Restauración no configurada")))
+    }
 ) {
     val context = LocalContext.current
     var selectedSection by rememberSaveable { mutableIntStateOf(0) }
@@ -286,6 +289,21 @@ fun GovernanceAndSettingsDialog(
                 statusNotice = "Plantilla de contrato importada para el proyecto #$targetProjId."
             } else {
                 statusNotice = "Selecciona o crea un proyecto para vincular la plantilla."
+            }
+        }
+    }
+
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val rawJson = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            onImportBackupJson(rawJson) { res ->
+                res.onSuccess { count ->
+                    statusNotice = "Respaldo JSON validado y restaurado ($count registros)."
+                }.onFailure { err ->
+                    statusNotice = err.message ?: "El respaldo JSON es inválido."
+                }
             }
         }
     }
@@ -628,6 +646,12 @@ fun GovernanceAndSettingsDialog(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("Revisar Permisos del Dispositivo", fontSize = 11.sp)
+                            }
+                            ArOutlinedActionButton(
+                                onClick = { backupImportLauncher.launch(arrayOf("application/json", "text/*")) },
+                                modifier = Modifier.fillMaxWidth().testTag("btn_import_backup_json")
+                            ) {
+                                Text("Importar y Validar Respaldo JSON", fontSize = 11.sp)
                             }
                         }
                     }

@@ -345,24 +345,42 @@ export default function ContractsAiReportsModule({
           title="Reporte Financiero Ejecutivo Consolidado"
           docType="REPORTE_EJECUTIVO"
           folio={`REP-EJEC-${new Date().toISOString().slice(0, 10)}`}
+          allowPaperFormats={true}
           pdfFileName={`AR_Control_Reporte_Ejecutivo_${new Date().toISOString().slice(0, 10)}.pdf`}
           user={user}
           onToast={notify}
-          buildPdfBlob={({ notes, signature }) =>
-            buildExecutiveReportPdf({ report: execReport, companySettings, notes, signature })
+          buildPdfBlob={({ format, notes, signature }) =>
+            buildExecutiveReportPdf({ report: execReport, format, companySettings, notes, signature })
           }
-          renderPreview={() => (
-            <div style={{ fontSize: '12px', color: '#0F172A' }}>
-              <div style={{ borderBottom: '2px solid #0284C7', paddingBottom: '8px', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
-                <div>
-                  <strong style={{ fontSize: '15px', color: '#0284C7' }}>{companySettings?.name || 'AR CONTROL INTELIGENTE'}</strong>
-                  <div style={{ fontSize: '11px', color: '#475569' }}>Reporte Financiero Ejecutivo Consolidado · {execReport.deviceContext?.summary}</div>
+          renderPreview={({ format }) => {
+            const logoSrc = companySettings?.useOfficialLogo !== false
+              ? '/app_logo_action.png'
+              : (companySettings?.logoUrl || '/app_logo_action.png');
+            return (
+              <div style={{ fontSize: '12px', color: '#0F172A' }}>
+                <div style={{ borderBottom: '2px solid #0284C7', paddingBottom: '8px', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    {companySettings?.showLogoOnReceipts !== false && (
+                      <img src={logoSrc} alt={companySettings?.name || 'AR Control Lotes'} style={{ width: '42px', height: '42px', objectFit: 'contain', borderRadius: '8px', border: '1px solid #CBD5E1', padding: '2px', backgroundColor: '#FFF' }} />
+                    )}
+                    <div>
+                      <strong style={{ fontSize: '15px', color: '#0284C7' }}>{companySettings?.name || 'AR CONTROL INTELIGENTE'}</strong>
+                      <div style={{ fontSize: '11px', color: '#475569' }}>
+                        {companySettings?.slogan || 'Control Inmobiliario Inteligente'} · Reporte Financiero Ejecutivo ({format === 'oficio' ? 'Oficio' : 'Carta'}) · {execReport.deviceContext?.summary}
+                      </div>
+                      {companySettings?.fiscalAddress && (
+                        <div style={{ fontSize: '10px', color: '#475569' }}>{companySettings.fiscalAddress}</div>
+                      )}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right', fontSize: '11px', color: '#475569' }}>
+                    <strong style={{ color: '#0F172A' }}>CORTE: {new Date().toLocaleDateString('es-MX')}</strong>
+                    {companySettings?.rfc && <div>RFC: {companySettings.rfc}</div>}
+                    {(companySettings?.phone || companySettings?.email) && (
+                      <div>{[companySettings.phone, companySettings.email].filter(Boolean).join(' · ')}</div>
+                    )}
+                  </div>
                 </div>
-                <div style={{ textAlign: 'right', fontSize: '11px' }}>
-                  <strong>CORTE: {new Date().toLocaleDateString('es-MX')}</strong>
-                  <div>RFC: {companySettings?.rfc || 'ACI261019HDR'}</div>
-                </div>
-              </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '8px', marginBottom: '12px' }}>
                 <div style={{ backgroundColor: '#F8FAFC', padding: '8px', borderRadius: '6px', border: '1px solid #E2E8F0' }}>
                   <div style={{ fontSize: '10px', color: '#64748B' }}>INGRESOS COBRADOS</div>
@@ -384,8 +402,9 @@ export default function ContractsAiReportsModule({
               <p style={{ fontSize: '11px', color: '#475569' }}>
                 El PDF generado incluye el desglose tabular de {execReport.collectedIncomeRows.length} cobros, {execReport.overduePortfolioRows.length} cuotas vencidas y {execReport.availableLotsRows.length} lotes disponibles.
               </p>
-            </div>
-          )}
+              </div>
+            );
+          }}
         />
       </div>
     );
@@ -400,7 +419,7 @@ export default function ContractsAiReportsModule({
     const lotLabel = activeSale?.lot_label || (matchedLot ? `${matchedLot.block} Lote ${matchedLot.lot_number}` : '— (Sin lote seleccionado)');
     const vars = {
       '{{empresa_nombre}}': companySettings?.name || 'AR CONTROL INTELIGENTE',
-      '{{empresa_rfc}}': companySettings?.rfc || 'ACI261019HDR',
+      '{{empresa_rfc}}': companySettings?.rfc || 'N/D',
       '{{empresa_domicilio}}': companySettings?.fiscalAddress || 'Domicilio por configurar',
       '{{empresa_telefono}}': companySettings?.phone || '—',
       '{{empresa_correo}}': companySettings?.email || '—',

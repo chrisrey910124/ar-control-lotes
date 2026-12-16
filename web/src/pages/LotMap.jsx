@@ -10,8 +10,9 @@ import { ProjectImporterModal } from '../components/ProjectImporterModal';
 import { MapBuilderModal } from '../components/MapBuilderModal';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
 import { VoiceMicButton } from '../components/VoiceMicButton';
+import { parseGeoFileToPolygons } from '../lib/geoParser';
 
-export default function LotMap({ user, onNavigate, currentProject, viewMode: initialMode = 'map', onToast }) {
+export default function LotMap({ user, onNavigate, currentProject, viewMode: initialMode = 'map', advisorMode = false, onToast }) {
   const savedState = (() => {
     try { return JSON.parse(sessionStorage.getItem('ar_lotmap_state') || '{}'); } catch { return {}; }
   })();
@@ -23,6 +24,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
   const [loading, setLoading] = useState(true);
   const [selectedLot, setSelectedLot] = useState(null);
   const [displayMode, setDisplayMode] = useState(savedState.displayMode || initialMode); // 'map' | '3d' | 'table'
+  const [filterProject, setFilterProject] = useState(savedState.filterProject || 'ALL');
   const [filterBlock, setFilterBlock] = useState(savedState.filterBlock || 'ALL');
   const [filterStatus, setFilterStatus] = useState(savedState.filterStatus || 'ALL');
   const [searchTerm, setSearchTerm] = useState(savedState.searchTerm || '');
@@ -40,6 +42,11 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
   const [showPriceModal, setShowPriceModal] = useState(false);
   const [editPriceM2, setEditPriceM2] = useState('');
   const [editPriceReason, setEditPriceReason] = useState('');
+  const [showGpsModal, setShowGpsModal] = useState(false);
+  const [gpsLatInput, setGpsLatInput] = useState('');
+  const [gpsLngInput, setGpsLngInput] = useState('');
+  const [gpsBoundariesInput, setGpsBoundariesInput] = useState('');
+  const [capturingFieldGps, setCapturingFieldGps] = useState(false);
 
   const [selectedClientId, setSelectedClientId] = useState('');
   const [reservationClient, setReservationClient] = useState('');
@@ -47,7 +54,10 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
   const [reservationMethod, setReservationMethod] = useState('TRANSFERENCIA');
   const [reservationRef, setReservationRef] = useState('');
   const [reservationNotes, setReservationNotes] = useState('');
+  const [reservationDays, setReservationDays] = useState(7);
   const [linkedQuotationId, setLinkedQuotationId] = useState(null);
+  const [geoPolygons, setGeoPolygons] = useState([]);
+  const [showGeoOverlay, setShowGeoOverlay] = useState(true);
 
   const [quoteMonths, setQuoteMonths] = useState(36);
   const [quoteDownPaymentPercent, setQuoteDownPaymentPercent] = useState(20);
@@ -72,20 +82,33 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
   useEffect(() => {
     try {
       sessionStorage.setItem('ar_lotmap_state', JSON.stringify({
-        displayMode, filterBlock, filterStatus, searchTerm, zoomLevel, tiltAngle, rotateAngle,
+        displayMode, filterProject, filterBlock, filterStatus, searchTerm, zoomLevel, tiltAngle, rotateAngle,
         selectedLotId: selectedLot?.id || null
       }));
     } catch { /* ignore */ }
-  }, [displayMode, filterBlock, filterStatus, searchTerm, zoomLevel, tiltAngle, rotateAngle, selectedLot?.id]);
+  }, [displayMode, filterProject, filterBlock, filterStatus, searchTerm, zoomLevel, tiltAngle, rotateAngle, selectedLot?.id]);
 
   useEffect(() => {
     loadData();
     return ErpService.subscribeToLotsAndSalesRealtime(() => {
       DataService.getLots().then(data => {
-        if (Array.isArray(data)) setLots(data);
+        if (Array.isArray(data)) {
+          setLots(data);
+          setSelectedLot(prev => (prev ? (data.find(l => l.id === prev.id) || prev) : null));
+        }
       });
     });
   }, []);
+
+  useEffect(() => {
+    try {
+      const geoKey = `ar_geo_polygons_${currentProject || 'GLOBAL'}`;
+      const savedGeo = localStorage.getItem(geoKey);
+      setGeoPolygons(savedGeo ? JSON.parse(savedGeo) : []);
+    } catch {
+      setGeoPolygons([]);
+    }
+  }, [currentProject]);
 
   useEffect(() => {
     if (selectedLot?.id) {
@@ -117,14 +140,92 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
   };
 
   const projectLots = lots.filter(l => {
-    if (!currentProject || currentProject === '__ALL__') return true;
-    return !l.project_name || l.project_name === currentProject;
+    if (currentProject && currentProject !== '__ALL__') {
+      return !l.project_name || l.project_name === currentProject;
+    }
+    if (filterProject !== 'ALL') {
+      return l.project_name === filterProject;
+    }
+    return true;
   });
 
-  const activeProjObj = projects.find(p => p.name === currentProject) || projects[0] || null;
+  const projectNamesList = ['ALL', ...Array.from(new Set([
+    ...projects.map(p => p.name).filter(Boolean),
+    ...lots.map(l => l.project_name).filter(Boolean)
+  ]))];
+
+  const activeProjObj = projects.find(p => p.name === (currentProject === '__ALL__' ? (filterProject !== 'ALL' ? filterProject : '') : currentProject)) || projects[0] || null;
   const activeProjGps = activeProjObj && (activeProjObj.gps_lat != null || activeProjObj.latitude != null)
     ? { lat: activeProjObj.gps_lat ?? activeProjObj.latitude, lng: activeProjObj.gps_lng ?? activeProjObj.longitude }
     : null;
+
+  const getLotMapsHref = (lot) => {
+    if (!lot) return '';
+    const lotProj = projects.find(p => p.name === lot.project_name) || activeProjObj;
+    const lat = lot.gps_lat ?? lot.polygon_geojson?.gpsCenter?.lat ?? lotProj?.gps_lat ?? lotProj?.latitude;
+    const lng = lot.gps_lng ?? lot.polygon_geojson?.gpsCenter?.lng ?? lotProj?.gps_lng ?? lotProj?.longitude;
+    if (lat != null && lng != null && lat !== '' && lng !== '') {
+      return `https://www.google.com/maps?q=${lat},${lng}`;
+    }
+    const query = [lot.project_name || lotProj?.name, lotProj?.location || lotProj?.location_text, `${lot.block || ''} Lote ${lot.lot_number || ''}`]
+      .filter(Boolean)
+      .join(', ');
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query || 'Desarrollo inmobiliario')}`;
+  };
+
+  const handleOpenGpsModal = (lot) => {
+    if (!lot) return;
+    const lotProj = projects.find(p => p.name === lot.project_name) || activeProjObj;
+    setGpsLatInput(String(lot.gps_lat ?? lot.polygon_geojson?.gpsCenter?.lat ?? lotProj?.gps_lat ?? ''));
+    setGpsLngInput(String(lot.gps_lng ?? lot.polygon_geojson?.gpsCenter?.lng ?? lotProj?.gps_lng ?? ''));
+    setGpsBoundariesInput(String(lot.boundaries || lot.boundaries_text || ''));
+    setShowGpsModal(true);
+  };
+
+  const handleCaptureDeviceGpsForLot = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      notify('Geolocalización del navegador no disponible. Captura latitud y longitud manualmente.', 'info');
+      return;
+    }
+    setCapturingFieldGps(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setCapturingFieldGps(false);
+        setGpsLatInput(String(Number(pos.coords.latitude.toFixed(6))));
+        setGpsLngInput(String(Number(pos.coords.longitude.toFixed(6))));
+        notify(`📍 Coordenadas GPS capturadas (±${Math.round(pos.coords.accuracy || 0)}m). Guarda para confirmar.`);
+      },
+      (err) => {
+        setCapturingFieldGps(false);
+        notify(`No se obtuvo GPS automático (${err?.message || 'sin permiso'}). Puedes ingresar coordenadas manuales.`, 'info');
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+    );
+  };
+
+  const handleSaveLotGps = async (e) => {
+    e.preventDefault();
+    if (!selectedLot) return;
+    setProcessingTx(true);
+    const res = await ErpService.saveLotGpsDetails({
+      lotId: selectedLot.id,
+      gps_lat: gpsLatInput,
+      gps_lng: gpsLngInput,
+      boundaries: gpsBoundariesInput,
+      user
+    });
+    setProcessingTx(false);
+    if (!res.success) {
+      notify(res.error || 'No se pudieron guardar las coordenadas.', 'error');
+      return;
+    }
+    setLots(res.lots);
+    setSelectedLot(res.lot);
+    setShowGpsModal(false);
+    notify(res.synced
+      ? `✅ Ubicación GPS guardada y sincronizada en Lote ${res.lot.block}-${res.lot.lot_number}.`
+      : `💾 Ubicación GPS guardada en local (pendiente de nube).`);
+  };
 
   const handleConfirmCancelRelease = async (e) => {
     e.preventDefault();
@@ -199,6 +300,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
       paymentMethod: reservationMethod,
       bankReference: reservationRef,
       notes: reservationNotes,
+      daysValid: Number(reservationDays) || 7,
       user
     });
 
@@ -373,13 +475,13 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                 icon: <RefreshIcon size={15} />,
                 onClick: loadData
               },
-              canImportLots && {
+              canImportLots && !advisorMode && {
                 key: 'import',
                 label: 'Importar Excel / CSV',
                 variant: 'ar-btn-outline-green',
                 onClick: () => setShowImporterModal(true)
               },
-              canEditMap && {
+              canEditMap && !advisorMode && {
                 key: 'builder',
                 label: 'Editor CAD/GeoJSON',
                 variant: 'ar-btn-outline-purple',
@@ -387,6 +489,48 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
               }
             ]}
           />
+          <label
+            className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+            style={{ cursor: 'pointer' }}
+            title="Cargar polígonos de mapa desde archivo .kml o .geojson"
+          >
+            <MapPinIcon size={14} /> KML / GeoJSON
+            <input
+              type="file"
+              accept=".kml,.geojson,.json"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  const text = typeof reader.result === 'string' ? reader.result : '';
+                  const parsed = parseGeoFileToPolygons(text, file.name);
+                  if (!parsed.polygons.length) {
+                    notify('No se detectaron polígonos válidos en el archivo KML/GeoJSON.', 'error');
+                    return;
+                  }
+                  setGeoPolygons(parsed.polygons);
+                  setShowGeoOverlay(true);
+                  try {
+                    localStorage.setItem(`ar_geo_polygons_${currentProject || 'GLOBAL'}`, JSON.stringify(parsed.polygons));
+                  } catch { /* ignore */ }
+                  notify(`🗺️ ${parsed.polygons.length} polígonos importados (${parsed.format}).`);
+                };
+                reader.readAsText(file);
+                e.target.value = '';
+              }}
+            />
+          </label>
+          {geoPolygons.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowGeoOverlay(v => !v)}
+              className={`ar-btn ar-btn-sm ${showGeoOverlay ? 'ar-btn-primary' : 'ar-btn-secondary'}`}
+            >
+              {showGeoOverlay ? `Ocultar Capa KML (${geoPolygons.length})` : `Mostrar Capa KML (${geoPolygons.length})`}
+            </button>
+          )}
         </div>
       </div>
 
@@ -426,6 +570,11 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+          {(!currentProject || currentProject === '__ALL__') && projectNamesList.length > 1 && (
+            <select className="ar-input" value={filterProject} onChange={(e) => { setFilterProject(e.target.value); setFilterBlock('ALL'); }} style={{ padding: '7px 12px' }}>
+              {projectNamesList.map(p => <option key={p} value={p}>{p === 'ALL' ? 'Todos los Desarrollos' : p}</option>)}
+            </select>
+          )}
           <select className="ar-input" value={filterBlock} onChange={(e) => setFilterBlock(e.target.value)} style={{ padding: '7px 12px' }}>
             {blocks.map(b => <option key={b} value={b}>{b === 'ALL' ? 'Todas las Manzanas' : b}</option>)}
           </select>
@@ -461,9 +610,9 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
       ) : filteredLots.length === 0 ? (
         <EmptyState
           title="No hay lotes coincidentes"
-          description="Ajusta el filtro de estatus, manzana o búsqueda."
+          description="Ajusta el filtro de desarrollo, estatus, manzana o búsqueda."
           actionLabel="Restablecer Filtros"
-          onAction={() => { setFilterBlock('ALL'); setFilterStatus('ALL'); setSearchTerm(''); }}
+          onAction={() => { setFilterProject('ALL'); setFilterBlock('ALL'); setFilterStatus('ALL'); setSearchTerm(''); }}
         />
       ) : (
         <div style={{ display: 'flex', gap: '20px', alignItems: 'flex-start', flexWrap: 'wrap', minWidth: 0 }}>
@@ -593,10 +742,15 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                     const isSelected = selectedLot?.id === lot.id;
                     const isFiltered = filteredLots.some(fl => fl.id === lot.id);
                     const coords = getLotCoordinates(lot, idx);
+                    const isRecentSold = statusKey === 'vendido' && (
+                      lot.sold_recently ||
+                      (lot.updated_at && (Date.now() - new Date(lot.updated_at).getTime()) < 48 * 3600000)
+                    );
 
                     return (
                       <g
                         key={lot.id}
+                        className={isRecentSold ? 'ar-lot-sold-pulse' : undefined}
                         onClick={() => setSelectedLot(lot)}
                         style={{ cursor: 'pointer', opacity: isFiltered ? 1 : 0.22, transition: 'opacity 0.2s' }}
                       >
@@ -630,6 +784,48 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                       </g>
                     );
                   })}
+
+                  {showGeoOverlay && geoPolygons.length > 0 && (
+                    <g opacity={0.92}>
+                      {geoPolygons.map(poly => {
+                        const matchedLot = projectLots.find(l =>
+                          (poly.lotNumber && String(l.lot_number).toLowerCase() === String(poly.lotNumber).toLowerCase()) ||
+                          String(l.lot_number).toLowerCase() === String(poly.name || '').toLowerCase() ||
+                          String(l.id).toLowerCase() === String(poly.name || '').toLowerCase()
+                        );
+                        const stKey = matchedLot ? normalizeLotStatus(matchedLot.status) : normalizeLotStatus(poly.status || 'disponible');
+                        const polyStroke = stKey === 'vendido' ? '#FF3366' : (stKey === 'apartado' || stKey === 'reservado') ? '#FFB800' : '#00FF7F';
+                        const polyFill = stKey === 'vendido' ? 'rgba(255, 51, 102, 0.24)' : (stKey === 'apartado' || stKey === 'reservado') ? 'rgba(255, 184, 0, 0.24)' : 'rgba(0, 255, 127, 0.2)';
+                        const isSel = matchedLot && selectedLot?.id === matchedLot.id;
+                        return (
+                          <g
+                            key={poly.id}
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => {
+                              if (matchedLot) {
+                                setSelectedLot(matchedLot);
+                                notify(`📍 Polígono KML vinculado a ${matchedLot.block} Lote ${matchedLot.lot_number}.`, 'info');
+                              } else {
+                                notify(`Polígono geográfico "${poly.name}" (${poly.gpsCenter?.lat}, ${poly.gpsCenter?.lng}).`, 'info');
+                              }
+                            }}
+                          >
+                            <polygon
+                              points={poly.pointsAttr}
+                              fill={polyFill}
+                              stroke={isSel ? '#00F5FF' : polyStroke}
+                              strokeWidth={isSel ? 3.5 : 2}
+                            />
+                            {poly.centroid && (
+                              <text x={poly.centroid.x} y={poly.centroid.y} fill="#F8FAFC" fontSize="10" fontWeight="800" textAnchor="middle">
+                                {matchedLot ? `${matchedLot.block}-${matchedLot.lot_number}` : poly.name}
+                              </text>
+                            )}
+                          </g>
+                        );
+                      })}
+                    </g>
+                  )}
                 </svg>
               </div>
             </div>
@@ -648,7 +844,14 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                       {selectedLot.block} • Lote {selectedLot.lot_number}
                     </h2>
                   </div>
-                  <LotStatusBadge status={selectedLot.status} />
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
+                    <LotStatusBadge status={selectedLot.status} />
+                    {selectedLot.collection_alert && !advisorMode && (
+                      <span style={{ fontSize: '10px', fontWeight: 800, color: 'var(--accent-rose)', backgroundColor: 'rgba(244,63,94,0.14)', border: '1px solid rgba(244,63,94,0.45)', borderRadius: '6px', padding: '2px 6px' }}>
+                        ⚠️ Mora / Cobranza
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '14px' }}>
@@ -673,22 +876,32 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                 <div style={{ backgroundColor: 'var(--bg-surface)', padding: '10px 12px', borderRadius: '10px', border: '1px solid var(--border-subtle)', marginBottom: '12px', fontSize: '12px' }}>
                   <div style={{ color: 'var(--text-muted)', fontSize: '11px' }}>Colindancias y Orientación ({selectedLot.stage || 'Etapa 1'})</div>
                   <div style={{ fontWeight: 600, marginTop: '2px' }}>{selectedLot.boundaries || selectedLot.boundaries_text || selectedLot.orientation || 'Sin colindancias capturadas aún.'}</div>
-                  {(() => {
-                    const lat = selectedLot.gps_lat ?? selectedLot.polygon_geojson?.gpsCenter?.lat ?? activeProjGps?.lat;
-                    const lng = selectedLot.gps_lng ?? selectedLot.polygon_geojson?.gpsCenter?.lng ?? activeProjGps?.lng;
-                    if (lat == null || lng == null) return null;
-                    return (
-                      <a
-                        href={`https://www.google.com/maps?q=${lat},${lng}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="ar-btn ar-btn-sm ar-btn-outline-cyan"
-                        style={{ marginTop: '8px', minHeight: '30px', fontSize: '11px', textDecoration: 'none' }}
+                  {selectedLot.gps_lat != null && selectedLot.gps_lng != null && (
+                    <div className="tabular-nums" style={{ fontSize: '11px', color: 'var(--accent-green)', marginTop: '4px' }}>
+                      GPS: {selectedLot.gps_lat}, {selectedLot.gps_lng}
+                    </div>
+                  )}
+                  <div className="ar-toolbar" style={{ marginTop: '8px', gap: '6px' }}>
+                    <a
+                      href={getLotMapsHref(selectedLot)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+                      style={{ minHeight: '32px', fontSize: '11px', textDecoration: 'none' }}
+                    >
+                      <MapPinIcon size={12} /> Abrir en Google Maps
+                    </a>
+                    {canEditMap && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenGpsModal(selectedLot)}
+                        className="ar-btn ar-btn-sm ar-btn-outline-green"
+                        style={{ minHeight: '32px', fontSize: '11px' }}
                       >
-                        <MapPinIcon size={12} /> Ver ubicación en Google Maps
-                      </a>
-                    );
-                  })()}
+                        📍 Capturar GPS Predio
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {selectedLot.client_name && (
@@ -822,7 +1035,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                     </button>
                   )}
 
-                  {canEditMap && normalizeLotStatus(selectedLot.status) === 'disponible' && (
+                  {canEditMap && !advisorMode && normalizeLotStatus(selectedLot.status) === 'disponible' && (
                     <button
                       onClick={() => { setEditPriceM2(String(selectedLot.price_per_m2 || 0)); setShowPriceModal(true); }}
                       className="ar-btn ar-btn-sm ar-btn-secondary"
@@ -832,7 +1045,7 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                     </button>
                   )}
 
-                  {['apartado', 'reservado', 'bloqueado', 'en_proceso'].includes(normalizeLotStatus(selectedLot.status)) && canCancelReserve && (
+                  {['apartado', 'reservado', 'bloqueado', 'en_proceso'].includes(normalizeLotStatus(selectedLot.status)) && canCancelReserve && !advisorMode && (
                     <button onClick={() => setShowCancelModal(true)} className="ar-btn ar-btn-sm ar-btn-outline-green" style={{ width: '100%' }}>
                       🔓 Cancelar / Liberar a Disponible (Con Motivo)
                     </button>
@@ -871,9 +1084,25 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                 <option value="TARJETA">Tarjeta</option>
               </select>
               <input type="text" className="ar-input" placeholder="Referencia bancaria / folio" value={reservationRef} onChange={(e) => setReservationRef(e.target.value)} />
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>Vigencia del Apartado (Auto-liberación)</label>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  {[7, 15].map(d => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setReservationDays(d)}
+                      className={`ar-btn ar-btn-sm ${reservationDays === d ? 'ar-btn-amber' : 'ar-btn-secondary'}`}
+                      style={{ flex: 1 }}
+                    >
+                      {d} días naturales
+                    </button>
+                  ))}
+                </div>
+              </div>
               <button type="submit" disabled={processingTx} className="ar-btn ar-btn-amber" style={{ width: '100%' }}>
                 {processingTx && <ActionSpinner />}
-                {processingTx ? 'Procesando...' : 'Confirmar Apartado Atómico'}
+                {processingTx ? 'Procesando...' : `Confirmar Apartado (${reservationDays}d)`}
               </button>
             </form>
           </div>
@@ -1011,6 +1240,53 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
                 <button type="submit" disabled={processingTx} className="ar-btn ar-btn-primary" style={{ flex: 1 }}>
                   {processingTx && <ActionSpinner />}
                   {processingTx ? 'Guardando...' : 'Guardar Precio'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showGpsModal && selectedLot && (
+        <div className="ar-modal-backdrop" onClick={() => setShowGpsModal(false)}>
+          <div className="ar-card ar-modal-panel" onClick={e => e.stopPropagation()} style={{ maxWidth: '460px', padding: '24px', border: '1px solid var(--accent-green)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <h3 style={{ margin: 0, fontSize: '17px', fontWeight: 800 }}>Geolocalización — {selectedLot.block} Lote {selectedLot.lot_number}</h3>
+              <button type="button" onClick={() => setShowGpsModal(false)} className="ar-btn ar-btn-sm ar-btn-secondary" style={{ width: '34px', padding: 0 }} aria-label="Cerrar"><XIcon size={18} /></button>
+            </div>
+            <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '12px' }}>
+              Captura tu ubicación GPS actual en campo o ingresa coordenadas manualmente para habilitar el enlace exacto en Google Maps.
+            </p>
+            <button
+              type="button"
+              disabled={capturingFieldGps}
+              onClick={handleCaptureDeviceGpsForLot}
+              className="ar-btn ar-btn-outline-cyan"
+              style={{ width: '100%', marginBottom: '12px' }}
+            >
+              {capturingFieldGps ? <ActionSpinner size={14} /> : <MapPinIcon size={15} />}
+              {capturingFieldGps ? 'Obteniendo GPS del dispositivo...' : 'Obtener Ubicación Actual (GPS)'}
+            </button>
+            <form onSubmit={handleSaveLotGps} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                <div>
+                  <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Latitud *</label>
+                  <input type="number" step="0.000001" required className="ar-input tabular-nums" style={{ width: '100%' }} placeholder="Ej. 25.686614" value={gpsLatInput} onChange={e => setGpsLatInput(e.target.value)} />
+                </div>
+                <div>
+                  <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Longitud *</label>
+                  <input type="number" step="0.000001" required className="ar-input tabular-nums" style={{ width: '100%' }} placeholder="Ej. -100.316113" value={gpsLngInput} onChange={e => setGpsLngInput(e.target.value)} />
+                </div>
+              </div>
+              <div>
+                <label style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Colindancias / Referencia (opcional)</label>
+                <input type="text" className="ar-input" style={{ width: '100%' }} placeholder="Norte 10m con Calle, Sur 10m..." value={gpsBoundariesInput} onChange={e => setGpsBoundariesInput(e.target.value)} />
+              </div>
+              <div className="ar-toolbar">
+                <button type="button" onClick={() => setShowGpsModal(false)} className="ar-btn ar-btn-secondary" style={{ flex: 1 }}>Cancelar</button>
+                <button type="submit" disabled={processingTx} className="ar-btn ar-btn-success" style={{ flex: 1 }}>
+                  {processingTx && <ActionSpinner />}
+                  {processingTx ? 'Guardando...' : 'Guardar Ubicación'}
                 </button>
               </div>
             </form>

@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { DataService } from '../lib/supabaseClient';
 import { ErpService } from '../lib/erpService';
+import { NotificationsService } from '../lib/notificationsService';
 import { canPerformAction, hasGerenteScope, isAdminOrSuper, MODULES, normalizeRoleCode, ROLES } from '../lib/permissions';
 import { calculateAmortization, formatMXN } from '../lib/financialEngine';
 import { ActionSpinner, SkeletonTable, EmptyState } from '../components/UIPrimitives';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
+import { DocumentOutputCenterModal } from '../components/DocumentOutputCenterModal';
+import { buildClientExpedientePdf } from '../lib/pdfGenerator';
 import { VoiceMicButton } from '../components/VoiceMicButton';
 import {
   UsersIcon,
@@ -18,7 +21,8 @@ import {
   CameraIcon,
   MapPinIcon,
   MailIcon,
-  ReceiptIcon
+  ReceiptIcon,
+  FileTextIcon
 } from '../components/Icons';
 
 export default function CRM({ viewId = 'clients', user, lots: propLots = [], projects = [], companySettings, onNavigate, onOpenReceipt, onToast }) {
@@ -41,6 +45,9 @@ export default function CRM({ viewId = 'clients', user, lots: propLots = [], pro
   const [showAddModal, setShowAddModal] = useState(false);
   const [selectedClientForView, setSelectedClientForView] = useState(null);
   const [clientDocs, setClientDocs] = useState([]);
+  const [clientSales, setClientSales] = useState([]);
+  const [clientQuotes, setClientQuotes] = useState([]);
+  const [showExpedientePdf, setShowExpedientePdf] = useState(false);
   const [docType, setDocType] = useState('INE / Identificación');
   const [previewDoc, setPreviewDoc] = useState(null);
   const [newFollowupNote, setNewFollowupNote] = useState('');
@@ -107,9 +114,26 @@ export default function CRM({ viewId = 'clients', user, lots: propLots = [], pro
 
   useEffect(() => {
     if (selectedClientForView) {
-      ErpService.getRecordDocuments({ entityType: 'cliente', entityId: selectedClientForView.id }).then(setClientDocs);
+      Promise.all([
+        ErpService.getRecordDocuments({ entityType: 'cliente', entityId: selectedClientForView.id }),
+        ErpService.getSales(),
+        ErpService.getQuotations()
+      ]).then(([docs, allSales, allQuotes]) => {
+        setClientDocs(Array.isArray(docs) ? docs : []);
+        const cName = String(selectedClientForView.full_name || '').toLowerCase();
+        setClientSales((allSales || []).filter(s =>
+          s.client_id === selectedClientForView.id ||
+          (cName && String(s.client_name || '').toLowerCase() === cName)
+        ));
+        setClientQuotes((allQuotes || []).filter(q =>
+          q.client_id === selectedClientForView.id ||
+          (cName && String(q.client_name || '').toLowerCase() === cName)
+        ));
+      });
     } else {
       setClientDocs([]);
+      setClientSales([]);
+      setClientQuotes([]);
     }
   }, [selectedClientForView]);
 
@@ -387,6 +411,11 @@ export default function CRM({ viewId = 'clients', user, lots: propLots = [], pro
         module: 'CRM y Clientes',
         details: `Nuevo prospecto/cliente "${payload.full_name}" (${payload.status}) registrado.`
       });
+      NotificationsService.notifyProspectAssigned({
+        clientName: payload.full_name,
+        lotInterest: payload.interested_lot,
+        advisorName: payload.advisor_name || user?.name
+      });
       setShowAddModal(false);
       setFormData(emptyForm);
       showNotification(`Prospecto "${payload.full_name}" registrado exitosamente en CRM.`);
@@ -435,6 +464,11 @@ export default function CRM({ viewId = 'clients', user, lots: propLots = [], pro
       beforeData: { advisor_name: target?.advisor_name || '' },
       afterData: { advisor_name: nextAdvisorName },
       details: `Cliente "${target?.full_name || clientId}" reasignado de "${target?.advisor_name || 'Sin asignar'}" a "${nextAdvisorName}".`
+    });
+    NotificationsService.notifyProspectAssigned({
+      clientName: target?.full_name || clientId,
+      lotInterest: target?.interested_lot || '',
+      advisorName: nextAdvisorName
     });
     showNotification(`Cliente reasignado a ${nextAdvisorName}.`);
   };
@@ -1325,7 +1359,14 @@ export default function CRM({ viewId = 'clients', user, lots: propLots = [], pro
               )}
             </div>
 
-            <div className="ar-toolbar" style={{ justifyContent: 'flex-end' }}>
+            <div className="ar-toolbar" style={{ justifyContent: 'space-between' }}>
+              <button
+                type="button"
+                onClick={() => setShowExpedientePdf(true)}
+                className="ar-btn ar-btn-outline-cyan"
+              >
+                <FileTextIcon size={15} /> Expediente PDF (Carta / Oficio)
+              </button>
               <button onClick={() => setSelectedClientForView(null)} className="ar-btn ar-btn-purple">
                 Cerrar Expediente
               </button>
@@ -1416,6 +1457,53 @@ export default function CRM({ viewId = 'clients', user, lots: propLots = [], pro
         user={user}
         allVersions={previewDoc ? clientDocs.filter(d => (d.doc_group || d.title || d.category) === (previewDoc.doc_group || previewDoc.title || previewDoc.category)) : []}
         onSelectVersion={(v) => setPreviewDoc(v)}
+      />
+
+      <DocumentOutputCenterModal
+        isOpen={showExpedientePdf && Boolean(selectedClientForView)}
+        onClose={() => setShowExpedientePdf(false)}
+        title={selectedClientForView ? `Expediente de Cliente — ${selectedClientForView.full_name}` : 'Expediente de Cliente'}
+        docType="EXPEDIENTE_CLIENTE"
+        folio={selectedClientForView ? `EXP-${selectedClientForView.id}` : 'EXP-CLI'}
+        allowPaperFormats={true}
+        pdfFileName={selectedClientForView ? `Expediente_${selectedClientForView.full_name.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf` : 'Expediente_Cliente.pdf'}
+        user={user}
+        onToast={onToast}
+        buildPdfBlob={({ format, notes, signature }) => buildClientExpedientePdf({
+          client: selectedClientForView,
+          docs: clientDocs,
+          quotes: clientQuotes,
+          sales: clientSales,
+          format,
+          companySettings,
+          notes,
+          signature
+        })}
+        renderPreview={({ format }) => selectedClientForView ? (
+          <div style={{ fontSize: '12px', color: '#0F172A' }}>
+            <div style={{ borderBottom: '2px solid #0284C7', paddingBottom: '8px', marginBottom: '10px', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+              <div>
+                <strong style={{ fontSize: '15px', color: '#0284C7' }}>{companySettings?.name || 'AR CONTROL INTELIGENTE'}</strong>
+                <div style={{ fontSize: '11px', color: '#475569' }}>Expediente Integral de Cliente · Papel {format === 'oficio' ? 'Oficio' : 'Carta'}</div>
+              </div>
+              <div style={{ textAlign: 'right', fontSize: '11px' }}>
+                <strong>EXP-{selectedClientForView.id}</strong>
+                <div>{new Date().toLocaleDateString('es-MX')}</div>
+              </div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '6px', marginBottom: '10px' }}>
+              <div><strong>Titular:</strong> {selectedClientForView.full_name}</div>
+              <div><strong>Estatus:</strong> {selectedClientForView.status}</div>
+              <div><strong>Teléfono:</strong> {selectedClientForView.phone || '—'}</div>
+              <div><strong>Correo:</strong> {selectedClientForView.email || '—'}</div>
+              <div><strong>Asesor:</strong> {selectedClientForView.advisor_name || '—'}</div>
+              <div><strong>Lote Interés:</strong> {selectedClientForView.interested_lot || 'Por definir'}</div>
+            </div>
+            <div style={{ fontSize: '11px', color: '#475569' }}>
+              Incluye {clientSales.length} venta(s), {clientQuotes.length} cotización(es) y {clientDocs.length} documento(s) adjunto(s) al expediente.
+            </div>
+          </div>
+        ) : null}
       />
     </div>
   );

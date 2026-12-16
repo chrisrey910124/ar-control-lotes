@@ -365,7 +365,7 @@ export const TeamChat = ({ user, currentProject, projectsList = [], onToast }) =
                     style={{ justifyContent: 'space-between', textAlign: 'left', padding: '8px 12px' }}
                   >
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {ch.name} <small style={{ opacity: 0.75 }}>({ch.peer_role})</small>
+                      {ch.isSupervision ? '👁️ ' : ''}{ch.name} <small style={{ opacity: 0.75 }}>({ch.isSupervision ? `Supervisión DM · ${ch.peer_role}` : ch.peer_role})</small>
                     </span>
                     {unread > 0 && (
                       <span style={{ backgroundColor: 'var(--accent-rose)', color: '#FFF', borderRadius: '999px', padding: '1px 6px', fontSize: '10px', fontWeight: 900 }}>
