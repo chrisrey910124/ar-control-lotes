@@ -1958,23 +1958,57 @@ export const ErpService = {
     for (const item of queue) {
       try {
         if (isSupabaseConfigured()) {
+          let opError = null;
           if (item.type === 'LOT_STATUS' && item.payload?.lotId) {
-            await supabase.from('lots').update({ status: String(item.payload.status || 'DISPONIBLE').toUpperCase(), updated_at: new Date().toISOString() }).eq('id', item.payload.lotId);
+            ({ error: opError } = await supabase.from('lots').update({ status: String(item.payload.status || 'DISPONIBLE').toUpperCase(), updated_at: new Date().toISOString() }).eq('id', item.payload.lotId));
           } else if (item.type === 'LOT' && item.payload) {
-            await supabase.from('lots').upsert([{
+            ({ error: opError } = await supabase.from('lots').upsert([{
               block_code: item.payload.block,
               lot_number: item.payload.lot_number,
               area_m2: item.payload.area,
               price_per_m2: item.payload.price_per_m2,
               total_price: item.payload.total_price,
               status: String(item.payload.status || 'DISPONIBLE').toUpperCase()
-            }]);
+            }]));
+          } else if (item.type === 'SALE' && item.payload) {
+            const p = item.payload;
+            const rpcRes = await supabase.rpc('create_sale_atomic', {
+              p_user_id: item.queued_by_id || '00000000-0000-0000-0000-000000000000',
+              p_lot_id: p.lot_id,
+              p_client_id: p.client_id || null,
+              p_advisor_id: null,
+              p_quotation_id: null,
+              p_folio: p.folio,
+              p_sale_price: p.sale_price,
+              p_down_payment: p.down_payment,
+              p_financed_balance: p.financed_balance,
+              p_term_months: p.term_months,
+              p_annual_rate: p.annual_rate,
+              p_frequency: p.frequency,
+              p_commission_rate: 4.0
+            });
+            if (rpcRes.error) {
+              const insRes = await supabase.from('sales').upsert([{
+                folio: p.folio,
+                lot_id: p.lot_id,
+                client_id: p.client_id,
+                sale_price: p.sale_price,
+                down_payment: p.down_payment,
+                financed_balance: p.financed_balance,
+                current_balance: p.current_balance,
+                term_months: p.term_months,
+                frequency: p.frequency,
+                annual_rate: p.annual_rate,
+                status: p.status || 'ACTIVA'
+              }]);
+              opError = insRes.error;
+            }
           } else if (item.type === 'CLIENT' && item.payload) {
-            await supabase.from('clients').insert([{ full_name: item.payload.full_name, phone: item.payload.phone, email: item.payload.email }]);
+            ({ error: opError } = await supabase.from('clients').insert([{ full_name: item.payload.full_name, phone: item.payload.phone, email: item.payload.email }]));
           } else if (item.type === 'CLIENT_UPDATE' && item.payload?.clientId) {
-            await supabase.from('clients').update(item.payload.updates || {}).eq('id', item.payload.clientId);
+            ({ error: opError } = await supabase.from('clients').update(item.payload.updates || {}).eq('id', item.payload.clientId));
           } else if (item.type === 'QUOTATION' && item.payload) {
-            await supabase.from('quotations').insert([{
+            ({ error: opError } = await supabase.from('quotations').insert([{
               folio: item.payload.folio,
               lot_id: item.payload.lot_id,
               client_id: item.payload.client_id || null,
@@ -1987,14 +2021,15 @@ export const ErpService = {
               annual_interest_rate: item.payload.annual_rate,
               monthly_payment: item.payload.installment_payment,
               status: 'VIGENTE'
-            }]);
+            }]));
           } else if (item.type === 'EXPENSE' && item.payload) {
-            await supabase.from('expenses').insert([item.payload]);
+            ({ error: opError } = await supabase.from('expenses').insert([item.payload]));
           } else if (item.type === 'WORKSPACE_ITEM' && item.payload) {
-            await supabase.from('user_reminders').upsert([item.payload]);
+            ({ error: opError } = await supabase.from('user_reminders').upsert([item.payload]));
           } else if (item.type === 'AUDIT_LOG' && item.payload) {
-            await supabase.from('audit_logs').insert([item.payload]);
+            ({ error: opError } = await supabase.from('audit_logs').insert([item.payload]));
           }
+          if (opError) throw opError;
         }
         synced += 1;
       } catch {
@@ -2876,6 +2911,42 @@ export const ErpService = {
         if (typeof window !== 'undefined') {
           window.removeEventListener('ar_chat_updated', handleCustom);
           window.removeEventListener('storage', handleStorage);
+        }
+        if (bc) bc.close();
+        if (channel && supabase?.removeChannel) supabase.removeChannel(channel);
+      } catch { /* ignore */ }
+    };
+  },
+
+  subscribeToLotsAndSalesRealtime: (onEvent) => {
+    let channel = null;
+    let bc = null;
+    const handleCustom = (e) => onEvent && onEvent(e?.detail || { table: 'lots' });
+    try {
+      if (typeof window !== 'undefined') {
+        window.addEventListener('ar_lots_sales_realtime', handleCustom);
+      }
+      if (typeof BroadcastChannel !== 'undefined') {
+        bc = new BroadcastChannel('ar_control_erp_rt');
+        bc.onmessage = (ev) => onEvent && onEvent(ev?.data || { table: 'lots' });
+      }
+      if (isCloudReadyOnline()) {
+        channel = supabase
+          .channel('ar-lots-sales-realtime')
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'lots' }, (payload) => {
+            onEvent && onEvent({ table: 'lots', eventType: payload?.eventType, record: payload?.new || payload?.old || null });
+          })
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'sales' }, (payload) => {
+            onEvent && onEvent({ table: 'sales', eventType: payload?.eventType, record: payload?.new || payload?.old || null });
+          })
+          .subscribe();
+      }
+    } catch { /* ignore realtime fallback */ }
+
+    return () => {
+      try {
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('ar_lots_sales_realtime', handleCustom);
         }
         if (bc) bc.close();
         if (channel && supabase?.removeChannel) supabase.removeChannel(channel);

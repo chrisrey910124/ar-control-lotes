@@ -159,6 +159,7 @@ export default function App() {
   const [connectionStatus, setConnectionStatus] = useState({ online: navigator.onLine && !ErpService.getManualOfflineMode(), mode: ErpService.getManualOfflineMode() ? 'offline' : 'synced' });
   const [manualOffline, setManualOffline] = useState(() => ErpService.getManualOfflineMode());
   const [pendingSyncCount, setPendingSyncCount] = useState(() => ErpService.getPendingSyncCount());
+  const [saveSyncStatus, setSaveSyncStatus] = useState(() => ErpService.getLastSaveSyncStatus());
   const [syncingCloud, setSyncingCloud] = useState(false);
   const [showInstallModal, setShowInstallModal] = useState(false);
   const pwa = usePwaInstall();
@@ -262,18 +263,31 @@ export default function App() {
     const handleQueueUpdate = () => {
       setPendingSyncCount(ErpService.getPendingSyncCount());
     };
+    const handleSaveSync = (ev) => {
+      if (ev?.detail) setSaveSyncStatus(ev.detail);
+    };
 
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
     window.addEventListener('ar_sync_queue_updated', handleQueueUpdate);
+    window.addEventListener('ar_save_sync_status', handleSaveSync);
     const interval = setInterval(verifyConnection, 30000);
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('ar_sync_queue_updated', handleQueueUpdate);
+      window.removeEventListener('ar_save_sync_status', handleSaveSync);
       clearInterval(interval);
     };
   }, []);
+
+  useEffect(() => {
+    if (!currentUser) return undefined;
+    return ErpService.subscribeToLotsAndSalesRealtime(async () => {
+      const lotsData = await DataService.getLots();
+      setLots(Array.isArray(lotsData) ? lotsData : []);
+    });
+  }, [currentUser?.email, connectionStatus.online, manualOffline]);
 
   useEffect(() => {
     const loadShared = async () => {
@@ -794,7 +808,7 @@ export default function App() {
                 type="button"
                 onClick={handleCloudBackupSync}
                 disabled={syncingCloud}
-                title="Respaldo y sincronización con la Nube"
+                title={saveSyncStatus?.label ? `${saveSyncStatus.label}${saveSyncStatus.detail ? ` — ${saveSyncStatus.detail}` : ''}` : 'Respaldo y sincronización con la Nube'}
                 className="ar-btn ar-btn-sm ar-btn-secondary"
                 style={{
                   minHeight: '36px',
@@ -802,18 +816,22 @@ export default function App() {
                   borderRadius: '999px',
                   fontSize: '11px',
                   fontWeight: 800,
-                  borderColor: pendingSyncCount > 0 ? 'var(--accent-amber)' : 'rgba(0, 245, 255, 0.35)',
-                  color: pendingSyncCount > 0 ? 'var(--accent-amber)' : 'var(--accent-cyan)',
+                  borderColor: pendingSyncCount > 0 || saveSyncStatus?.status === 'pending' ? 'var(--accent-amber)' : 'rgba(0, 255, 127, 0.45)',
+                  color: pendingSyncCount > 0 || saveSyncStatus?.status === 'pending' ? 'var(--accent-amber)' : 'var(--accent-green)',
                   gap: '5px'
                 }}
               >
-                {pendingSyncCount === 0 && !syncingCloud ? (
-                  <CloudCheckIcon size={16} color="var(--accent-cyan)" />
+                {pendingSyncCount === 0 && !syncingCloud && saveSyncStatus?.status !== 'pending' ? (
+                  <CloudCheckIcon size={16} color="var(--accent-green)" />
                 ) : (
                   <CloudIcon size={16} color="var(--accent-amber)" />
                 )}
                 <span className="ar-desktop-sidebar">
-                  {syncingCloud ? 'Sincronizando...' : pendingSyncCount > 0 ? `${pendingSyncCount} pend.` : 'Sincronizado'}
+                  {syncingCloud
+                    ? 'Sincronizando...'
+                    : pendingSyncCount > 0
+                      ? `Guardado en local (${pendingSyncCount} pend.)`
+                      : (saveSyncStatus?.label || 'Guardado y sincronizado')}
                 </span>
               </button>
             </div>

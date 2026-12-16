@@ -53,6 +53,7 @@ export default function ContractsAiReportsModule({
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [showExecReportModal, setShowExecReportModal] = useState(false);
   const [showContractModal, setShowContractModal] = useState(false);
+  const [contractFormat, setContractFormat] = useState(() => (companySettings?.receiptDefaultFormat === 'oficio' ? 'oficio' : 'a4'));
   const [previewDoc, setPreviewDoc] = useState(null);
   const [driveCfg, setDriveCfg] = useState(() => ErpService.getCloudDriveConfig());
   const [backingUpDrive, setBackingUpDrive] = useState(false);
@@ -557,6 +558,7 @@ export default function ContractsAiReportsModule({
       title: activeTemplate?.title || 'Contrato Inmobiliario',
       bodyText: renderContractText(editingBody),
       folio,
+      format: contractFormat,
       companySettings,
       notes: '',
       signature: null
@@ -564,7 +566,7 @@ export default function ContractsAiReportsModule({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Contrato_${activeSale?.folio || matchedLot?.id || 'AR_Control'}.pdf`;
+    a.download = `Contrato_${activeSale?.folio || matchedLot?.id || 'AR_Control'}_${contractFormat.toUpperCase()}.pdf`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -604,8 +606,12 @@ export default function ContractsAiReportsModule({
                 sales.map(s => <option key={s.id} value={s.id}>{s.folio} — {s.client_name}</option>)
               )}
             </select>
+            <select className="ar-input" value={contractFormat} onChange={e => setContractFormat(e.target.value)} aria-label="Formato de papel del contrato">
+              <option value="a4">Formato Carta</option>
+              <option value="oficio">Formato Oficio</option>
+            </select>
             <button type="button" onClick={handleDownloadContractPdfDirect} className="ar-btn ar-btn-outline-green">
-              <DownloadIcon size={15} /> Descargar PDF
+              <DownloadIcon size={15} /> Descargar PDF ({contractFormat === 'oficio' ? 'Oficio' : 'Carta'})
             </button>
             <button type="button" onClick={() => setShowContractModal(true)} className="ar-btn ar-btn-primary">
               <PenToolIcon size={15} /> Vista Previa / Firmar
@@ -674,8 +680,34 @@ export default function ContractsAiReportsModule({
             </div>
           )}
 
-          <div style={{ backgroundColor: '#FFFFFF', color: '#0F172A', padding: '22px', borderRadius: '12px', border: '1px solid #CBD5E1', whiteSpace: 'pre-wrap', fontSize: '12px', lineHeight: 1.65 }}>
-            {renderContractText(editingBody)}
+          <div style={{ backgroundColor: '#FFFFFF', color: '#0F172A', padding: '24px', borderRadius: '12px', border: '1px solid #CBD5E1', fontSize: '12px', lineHeight: 1.65 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', borderBottom: '2px solid #0284C7', paddingBottom: '12px', marginBottom: '16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                {companySettings?.showLogoOnReceipts !== false && (
+                  <img
+                    src={companySettings?.useOfficialLogo !== false ? '/app_logo_action.png' : (companySettings?.logoUrl || '/app_logo_action.png')}
+                    alt={companySettings?.name || 'AR CONTROL'}
+                    style={{ height: '42px', width: 'auto', maxWidth: '96px', objectFit: 'contain' }}
+                  />
+                )}
+                <div>
+                  <div style={{ fontSize: '15px', fontWeight: 800, color: '#0F172A' }}>{companySettings?.name || 'AR CONTROL INTELIGENTE'}</div>
+                  <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#0284C7' }}>{companySettings?.slogan || 'Control Inmobiliario Inteligente'}</div>
+                  <div style={{ fontSize: '10px', color: '#475569' }}>
+                    {[companySettings?.rfc ? `RFC: ${companySettings.rfc}` : '', companySettings?.phone ? `Tel: ${companySettings.phone}` : '', companySettings?.email, companySettings?.institutionalEmail, companySettings?.website].filter(Boolean).join(' · ')}
+                  </div>
+                  {companySettings?.fiscalAddress && <div style={{ fontSize: '9.5px', color: '#64748B' }}>{companySettings.fiscalAddress}</div>}
+                </div>
+              </div>
+              <div style={{ textAlign: 'right', fontSize: '10.5px', color: '#475569' }}>
+                <div style={{ fontWeight: 800, color: '#0284C7' }}>{activeTemplate?.title || 'CONTRATO'}</div>
+                <div>Formato {contractFormat === 'oficio' ? 'Oficio' : 'Carta'}</div>
+              </div>
+            </div>
+            <div style={{ whiteSpace: 'pre-wrap' }}>{renderContractText(editingBody)}</div>
+            <div style={{ marginTop: '18px', paddingTop: '10px', borderTop: '1px solid #CBD5E1', textAlign: 'center', fontSize: '9.5px', color: '#64748B' }}>
+              {[companySettings?.name || 'AR CONTROL INTELIGENTE', companySettings?.phone ? `Tel: ${companySettings.phone}` : '', companySettings?.email || companySettings?.website || 'www.arcontrolinteligente.com'].filter(Boolean).join(' · ')}
+            </div>
           </div>
         </div>
 
@@ -903,22 +935,53 @@ export default function ContractsAiReportsModule({
         title={activeTemplate?.title || 'Contrato Legal Inmobiliario'}
         docType="CONTRATO"
         folio={`CTR-${activeSale?.folio || matchedLot?.id || '001'}`}
-        pdfFileName={`Contrato_${activeSale?.folio || matchedLot?.id || 'AR_Control'}.pdf`}
+        allowPaperFormats={true}
+        defaultFormat={contractFormat}
+        pdfFileName={`Contrato_${activeSale?.folio || matchedLot?.id || 'AR_Control'}_${contractFormat.toUpperCase()}.pdf`}
         user={user}
         onToast={notify}
-        buildPdfBlob={({ notes, signature }) =>
+        buildPdfBlob={({ format, notes, signature }) =>
           buildContractPdf({
             title: activeTemplate?.title || 'Contrato Inmobiliario',
             bodyText: renderContractText(editingBody),
             folio: `CTR-${activeSale?.folio || matchedLot?.id || '001'}`,
+            format: format || contractFormat,
             companySettings,
             notes,
             signature
           })
         }
-        renderPreview={() => (
-          <div style={{ whiteSpace: 'pre-wrap', fontSize: '12px', lineHeight: 1.65, color: '#0F172A' }}>
-            {renderContractText(editingBody)}
+        renderPreview={({ format }) => (
+          <div style={{ color: '#0F172A' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap', borderBottom: '2px solid #0284C7', paddingBottom: '12px', marginBottom: '16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                {companySettings?.showLogoOnReceipts !== false && (
+                  <img
+                    src={companySettings?.useOfficialLogo !== false ? '/app_logo_action.png' : (companySettings?.logoUrl || '/app_logo_action.png')}
+                    alt={companySettings?.name || 'AR CONTROL'}
+                    style={{ height: '44px', width: 'auto', maxWidth: '100px', objectFit: 'contain' }}
+                  />
+                )}
+                <div>
+                  <div style={{ fontSize: '16px', fontWeight: 800 }}>{companySettings?.name || 'AR CONTROL INTELIGENTE'}</div>
+                  <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#0284C7' }}>{companySettings?.slogan || 'Control Inmobiliario Inteligente'}</div>
+                  <div style={{ fontSize: '10px', color: '#475569' }}>
+                    {[companySettings?.rfc ? `RFC: ${companySettings.rfc}` : '', companySettings?.phone ? `Tel: ${companySettings.phone}` : '', companySettings?.email, companySettings?.institutionalEmail, companySettings?.website].filter(Boolean).join(' · ')}
+                  </div>
+                  {companySettings?.fiscalAddress && <div style={{ fontSize: '9.5px', color: '#64748B' }}>{companySettings.fiscalAddress}</div>}
+                </div>
+              </div>
+              <div style={{ textAlign: 'right', fontSize: '10.5px', color: '#475569' }}>
+                <div style={{ fontWeight: 800, color: '#0284C7' }}>CTR-{activeSale?.folio || matchedLot?.id || '001'}</div>
+                <div>Papel {format === 'oficio' ? 'Oficio (Legal MX)' : 'Carta / A4'}</div>
+              </div>
+            </div>
+            <div style={{ whiteSpace: 'pre-wrap', fontSize: '12px', lineHeight: 1.65 }}>
+              {renderContractText(editingBody)}
+            </div>
+            <div style={{ marginTop: '18px', paddingTop: '10px', borderTop: '1px solid #CBD5E1', textAlign: 'center', fontSize: '9.5px', color: '#64748B' }}>
+              {[companySettings?.name || 'AR CONTROL INTELIGENTE', companySettings?.phone ? `Tel: ${companySettings.phone}` : '', companySettings?.email || companySettings?.website || 'www.arcontrolinteligente.com'].filter(Boolean).join(' · ')}
+            </div>
           </div>
         )}
       />

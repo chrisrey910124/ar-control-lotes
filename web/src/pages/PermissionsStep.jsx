@@ -1,7 +1,16 @@
 import React, { useState } from 'react';
-import { CameraIcon, UsersIcon, ShieldLockIcon, SparklesIcon, CheckIcon, XIcon, CompassIcon } from '../components/Icons';
+import {
+  CameraIcon,
+  ShieldLockIcon,
+  MicIcon,
+  CheckIcon,
+  CompassIcon,
+  FileTextIcon
+} from '../components/Icons';
+import { detectClientOsName } from '../lib/erpService';
 
 export function PermissionsStep({ onComplete }) {
+  const osName = detectClientOsName();
   const [permissionsStatus, setPermissionsStatus] = useState({
     camera: 'pending',
     storage: 'pending',
@@ -21,13 +30,20 @@ export function PermissionsStep({ onComplete }) {
         stream.getTracks().forEach(track => track.stop());
         setPermissionsStatus(prev => ({ ...prev, microphone: 'granted' }));
       } else if (type === 'location' && navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          () => setPermissionsStatus(prev => ({ ...prev, location: 'granted' })),
-          () => setPermissionsStatus(prev => ({ ...prev, location: 'denied' })),
-          { timeout: 5000 }
-        );
+        await new Promise((resolve) => {
+          navigator.geolocation.getCurrentPosition(
+            () => {
+              setPermissionsStatus(prev => ({ ...prev, location: 'granted' }));
+              resolve();
+            },
+            () => {
+              setPermissionsStatus(prev => ({ ...prev, location: 'denied' }));
+              resolve();
+            },
+            { timeout: 5000 }
+          );
+        });
       } else {
-        // For storage, bluetooth or simulated fallback in browser environment
         setPermissionsStatus(prev => ({ ...prev, [type]: 'granted' }));
       }
     } catch {
@@ -43,130 +59,182 @@ export function PermissionsStep({ onComplete }) {
     await requestPermission('bluetooth');
     setTimeout(() => {
       onComplete();
-    }, 400);
+    }, 350);
   };
 
+  const items = [
+    {
+      key: 'camera',
+      title: 'Cámara y Galería',
+      desc: 'Adjuntar fotos de lotes, clientes, logos y avatares.',
+      icon: <CameraIcon size={20} color="#00F5FF" />,
+      onAllow: () => requestPermission('camera')
+    },
+    {
+      key: 'location',
+      title: 'Ubicación y GPS',
+      desc: 'Georreferenciación real de desarrollos y lotificación.',
+      icon: <CompassIcon size={20} color="#B026FF" />,
+      onAllow: () => requestPermission('location')
+    },
+    {
+      key: 'microphone',
+      title: 'Micrófono y Dictado de Voz',
+      desc: 'Búsqueda y captura por voz inteligente en español (es-MX).',
+      icon: <MicIcon size={20} color="#FFB800" />,
+      onAllow: () => requestPermission('microphone')
+    },
+    {
+      key: 'storage',
+      title: 'Archivos, Contratos y Bluetooth',
+      desc: 'Descarga de contratos PDF, Excel e impresión térmica 58/80mm.',
+      icon: <FileTextIcon size={20} color="#00FF7F" />,
+      onAllow: () => {
+        requestPermission('storage');
+        requestPermission('bluetooth');
+      }
+    }
+  ];
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#030712] p-4 text-slate-100 font-sans">
-      <div className="w-full max-w-xl rounded-2xl border border-cyan-500/30 bg-slate-900/90 p-6 md:p-8 shadow-2xl backdrop-blur-xl">
-        <div className="flex items-center gap-3 mb-4">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
-            <ShieldLockIcon className="h-6 w-6" />
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 5000,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: '#030712',
+        padding: '16px',
+        overflowY: 'auto'
+      }}
+    >
+      <div
+        className="ar-card"
+        style={{
+          width: '100%',
+          maxWidth: '580px',
+          padding: '24px',
+          borderRadius: '22px',
+          border: '1px solid rgba(0, 245, 255, 0.35)',
+          backgroundColor: 'rgba(11, 15, 25, 0.96)',
+          boxShadow: '0 24px 56px rgba(0, 0, 0, 0.72)'
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
+          <div
+            style={{
+              width: '48px',
+              height: '48px',
+              borderRadius: '14px',
+              backgroundColor: 'rgba(0, 245, 255, 0.12)',
+              border: '1px solid rgba(0, 245, 255, 0.3)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0
+            }}
+          >
+            <ShieldLockIcon size={24} color="#00F5FF" />
           </div>
           <div>
-            <h2 className="text-xl font-bold tracking-tight text-white">Permisos del Dispositivo</h2>
-            <p className="text-xs text-slate-400">AR Control Lotes requiere acceso seguro para funciones clave (GPS, Cámara y Voz).</p>
+            <h2 style={{ margin: 0, fontSize: '20px', fontWeight: 800, color: '#F9FAFB' }}>
+              Permisos del Dispositivo ({osName})
+            </h2>
+            <p style={{ margin: '3px 0 0 0', fontSize: '12px', color: '#9CA3AF' }}>
+              Puedes conceder acceso ahora u omitir sin bloquear la aplicación.
+            </p>
           </div>
         </div>
 
-        <div className="space-y-3 my-6">
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/50">
-            <div className="flex items-center gap-3">
-              <CameraIcon className="h-5 w-5 text-cyan-400" />
-              <div>
-                <p className="text-sm font-medium text-white">Cámara y Galería</p>
-                <p className="text-xs text-slate-400">Adjuntar fotos de lotes, clientes y avatares.</p>
-              </div>
-            </div>
-            {permissionsStatus.camera === 'granted' ? (
-              <span className="flex items-center gap-1 text-xs text-emerald-400 font-semibold bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                <CheckIcon className="h-3.5 w-3.5" /> Concedido
-              </span>
-            ) : (
-              <button
-                onClick={() => requestPermission('camera')}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-cyan-500/10 text-cyan-400 hover:bg-cyan-500/20 border border-cyan-500/30 transition-all"
-              >
-                Permitir
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/50">
-            <div className="flex items-center gap-3">
-              <CompassIcon className="h-5 w-5 text-purple-400" />
-              <div>
-                <p className="text-sm font-medium text-white">Ubicación y GPS</p>
-                <p className="text-xs text-slate-400">Georreferenciación de desarrollos y lotes.</p>
-              </div>
-            </div>
-            {permissionsStatus.location === 'granted' ? (
-              <span className="flex items-center gap-1 text-xs text-emerald-400 font-semibold bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                <CheckIcon className="h-3.5 w-3.5" /> Concedido
-              </span>
-            ) : (
-              <button
-                onClick={() => requestPermission('location')}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-cyan-500/10 text-cyan-400 hover:bg-cyan-500/20 border border-cyan-500/30 transition-all"
-              >
-                Permitir
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/50">
-            <div className="flex items-center gap-3">
-              <SparklesIcon className="h-5 w-5 text-amber-400" />
-              <div>
-                <p className="text-sm font-medium text-white">Micrófono y Dictado de Voz</p>
-                <p className="text-xs text-slate-400">Búsqueda por voz inteligente en español (es-MX).</p>
-              </div>
-            </div>
-            {permissionsStatus.microphone === 'granted' ? (
-              <span className="flex items-center gap-1 text-xs text-emerald-400 font-semibold bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                <CheckIcon className="h-3.5 w-3.5" /> Concedido
-              </span>
-            ) : (
-              <button
-                onClick={() => requestPermission('microphone')}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-cyan-500/10 text-cyan-400 hover:bg-cyan-500/20 border border-cyan-500/30 transition-all"
-              >
-                Permitir
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/50">
-            <div className="flex items-center gap-3">
-              <FileTextIcon className="h-5 w-5 text-emerald-400" />
-              <div>
-                <p className="text-sm font-medium text-white">Almacenamiento y Bluetooth</p>
-                <p className="text-xs text-slate-400">Descarga de contratos PDF y tickets de caja térmicos.</p>
-              </div>
-            </div>
-            {permissionsStatus.storage === 'granted' ? (
-              <span className="flex items-center gap-1 text-xs text-emerald-400 font-semibold bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                <CheckIcon className="h-3.5 w-3.5" /> Concedido
-              </span>
-            ) : (
-              <button
-                onClick={() => {
-                  requestPermission('storage');
-                  requestPermission('bluetooth');
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '20px' }}>
+          {items.map((item) => {
+            const st = permissionsStatus[item.key];
+            return (
+              <div
+                key={item.key}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  padding: '12px 14px',
+                  borderRadius: '14px',
+                  backgroundColor: 'rgba(15, 23, 42, 0.75)',
+                  border: '1px solid rgba(255, 255, 255, 0.08)'
                 }}
-                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-cyan-500/10 text-cyan-400 hover:bg-cyan-500/20 border border-cyan-500/30 transition-all"
               >
-                Permitir
-              </button>
-            )}
-          </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                  <div style={{ flexShrink: 0 }}>{item.icon}</div>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: '13.5px', fontWeight: 700, color: '#F9FAFB' }}>{item.title}</div>
+                    <div style={{ fontSize: '11.5px', color: '#9CA3AF' }}>{item.desc}</div>
+                  </div>
+                </div>
+                {st === 'granted' ? (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 10px',
+                      borderRadius: '999px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      color: '#00FF7F',
+                      backgroundColor: 'rgba(0, 255, 127, 0.12)',
+                      border: '1px solid rgba(0, 255, 127, 0.35)',
+                      flexShrink: 0
+                    }}
+                  >
+                    <CheckIcon size={13} color="#00FF7F" /> Concedido
+                  </span>
+                ) : st === 'denied' ? (
+                  <span
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '999px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      color: '#FFB800',
+                      backgroundColor: 'rgba(255, 184, 0, 0.12)',
+                      border: '1px solid rgba(255, 184, 0, 0.35)',
+                      flexShrink: 0
+                    }}
+                  >
+                    Omitido
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={item.onAllow}
+                    className="ar-btn ar-btn-sm ar-btn-outline-cyan"
+                    style={{ flexShrink: 0 }}
+                  >
+                    Permitir
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
 
-        <div className="flex items-center justify-between gap-4 pt-2">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
           <button
+            type="button"
             onClick={onComplete}
-            className="px-4 py-2.5 text-xs font-medium text-slate-400 hover:text-white transition-colors"
+            className="ar-btn ar-btn-sm ar-btn-secondary"
           >
             Omitir por ahora
           </button>
-          <div className="flex gap-3">
-            <button
-              onClick={handleGrantAll}
-              className="flex items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-purple-600 px-5 py-2.5 text-xs font-semibold text-white shadow-lg shadow-cyan-500/20 hover:opacity-90 transition-all"
-            >
-              <CheckIcon className="h-4 w-4" /> Conceder Todo y Continuar
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={handleGrantAll}
+            className="ar-btn ar-btn-primary"
+          >
+            <CheckIcon size={16} /> Conceder Todo y Continuar
+          </button>
         </div>
       </div>
     </div>

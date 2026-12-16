@@ -58,17 +58,20 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
 
   const isTicket = !isCommission && (receiptFormat === 'pos80' || receiptFormat === 'pos58');
   const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
-  const brandRfc = companySettings?.rfc || 'ACI261019HDR';
-  const brandAddress = companySettings?.fiscalAddress || '';
-  const brandPhone = companySettings?.phone || '';
-  const brandEmail = companySettings?.email || '';
-  const brandRegime = companySettings?.fiscalRegime || '';
+  const brandRfc = String(companySettings?.rfc || '').trim();
+  const brandAddress = String(companySettings?.fiscalAddress || '').trim();
+  const brandPhone = String(companySettings?.phone || '').trim();
+  const brandEmail = String(companySettings?.email || '').trim();
+  const brandInstEmail = String(companySettings?.institutionalEmail || '').trim();
+  const brandWebsite = String(companySettings?.website || '').trim();
+  const brandRegime = String(companySettings?.fiscalRegime || '').trim();
   const brandSlogan = companySettings?.slogan || 'Control Inmobiliario Inteligente';
   const paymentLegend = companySettings?.paymentLegend || 'Este comprobante acredita el abono aplicado a su estado de cuenta inmobiliario.';
   const showLogo = companySettings?.showLogoOnReceipts !== false;
   const logoSrc = companySettings?.useOfficialLogo !== false
     ? '/app_logo_action.png'
     : (companySettings?.logoUrl || '/ar_control_lotes_logo.png');
+  const combinedEmails = [brandEmail, brandInstEmail].filter((v, i, a) => v && a.indexOf(v) === i).join(' • ');
 
   const handleSaveNotes = async () => {
     setSavingNote(true);
@@ -208,10 +211,10 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
                   <div>
                     <h2 style={{ fontSize: '18px', fontWeight: 800, margin: 0 }}>{brandName}</h2>
                     <p style={{ fontSize: '10.5px', color: '#0284C7', fontWeight: 700, margin: '2px 0 0 0' }}>{brandSlogan}</p>
-                    <p style={{ fontSize: '11px', color: '#475569', margin: '3px 0 0 0' }}>
-                      RFC: {brandRfc}{brandRegime ? ` • ${brandRegime}` : ''}{brandPhone ? ` • Tel: ${brandPhone}` : ''}{brandEmail ? ` • ${brandEmail}` : ''}
+                    <p style={{ fontSize: '10.5px', color: '#475569', margin: '3px 0 0 0' }}>
+                      {[brandRfc ? `RFC: ${brandRfc}` : '', brandRegime, brandPhone ? `Tel: ${brandPhone}` : '', combinedEmails, brandWebsite].filter(Boolean).join(' • ')}
                     </p>
-                    <p style={{ fontSize: '10.5px', color: '#64748B', margin: '1px 0 0 0' }}>{brandAddress ? `${brandAddress} • ` : ''}Emitió: {receipt.cashierName || user?.name || 'Caja Central'}</p>
+                    <p style={{ fontSize: '10px', color: '#64748B', margin: '1px 0 0 0' }}>{brandAddress ? `${brandAddress} • ` : ''}Emitió: {receipt.cashierName || user?.name || 'Caja Central'}</p>
                   </div>
                 </div>
                 <div style={{ textAlign: 'right' }}>
@@ -219,7 +222,7 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
                     {isCommission ? 'RECIBO DE COMISIÓN' : 'RECIBO OFICIAL DE PAGO'}
                   </div>
                   <div className="tabular-nums" style={{ fontSize: '14px', fontWeight: 800, marginTop: '3px' }}>Folio: {receipt.folio}</div>
-                  <div className="tabular-nums" style={{ fontSize: '11px', color: '#475569' }}>{receipt.date}</div>
+                  <div className="tabular-nums" style={{ fontSize: '11px', color: '#475569' }}>{receipt.date} · Formato {receiptFormat === 'oficio' ? 'Oficio' : 'Carta'}</div>
                 </div>
               </div>
 
@@ -292,7 +295,9 @@ export const ReceiptModal = ({ isOpen, onClose, paymentData, companySettings, us
 
               <div style={{ textAlign: 'center', fontSize: '10px', color: '#64748B', borderTop: '1px solid #E2E8F0', paddingTop: '10px', lineHeight: 1.5 }}>
                 <div>{paymentLegend}</div>
-                <div style={{ fontWeight: 700, marginTop: '2px' }}>Comprobante emitido por AR CONTROL LOTES — www.arcontrolinteligente.com</div>
+                <div style={{ fontWeight: 700, marginTop: '3px', color: '#334155' }}>
+                  {[brandName, brandPhone ? `Tel: ${brandPhone}` : '', combinedEmails, brandWebsite || 'www.arcontrolinteligente.com'].filter(Boolean).join(' · ')}
+                </div>
               </div>
             </div>
           ) : (

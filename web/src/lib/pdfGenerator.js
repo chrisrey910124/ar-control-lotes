@@ -101,10 +101,11 @@ function parseJpegDimensions(bytes) {
 }
 
 class PdfDocumentBuilder {
-  constructor({ widthPt = 612, heightPt = 792, margin = 36 } = {}) {
+  constructor({ widthPt = 612, heightPt = 792, margin = 36, footerBrandText = '' } = {}) {
     this.widthPt = widthPt;
     this.heightPt = heightPt;
     this.margin = margin;
+    this.footerBrandText = footerBrandText;
     this.pages = [[]];
     this.y = heightPt - margin;
     this.images = [];
@@ -320,12 +321,15 @@ class PdfDocumentBuilder {
   }
 
   toUint8Array() {
-    // Add institutional footer + ChrisRey91 developer branding to each page
+    // Add institutional footer + agency metadata + ChrisRey91 developer branding to each page
     const totalPages = this.pages.length;
+    const baseFooter = this.footerBrandText
+      ? `${this.footerBrandText} · Pág. `
+      : 'AR CONTROL LOTES · AR CONTROL INTELIGENTE · Dev: ChrisRey91 · www.arcontrolinteligente.com · Pág. ';
     this.pages.forEach((ops, idx) => {
       const fy = Math.max(12, this.margin - 18);
       ops.push(
-        `BT /F1 7.4 Tf 0.42 0.48 0.56 rg 1 0 0 1 ${this.margin.toFixed(2)} ${fy.toFixed(2)} Tm ${encodePdfTextLiteral(`AR CONTROL LOTES · AR CONTROL INTELIGENTE · Dev: ChrisRey91 · www.arcontrolinteligente.com · Pág. ${idx + 1}/${totalPages}`)} Tj ET`
+        `BT /F1 7.2 Tf 0.42 0.48 0.56 rg 1 0 0 1 ${this.margin.toFixed(2)} ${fy.toFixed(2)} Tm ${encodePdfTextLiteral(`${baseFooter}${idx + 1}/${totalPages}`)} Tj ET`
       );
     });
 
@@ -417,6 +421,40 @@ class PdfDocumentBuilder {
   }
 }
 
+function formatAgencyContactMeta(companySettings = {}) {
+  const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
+  const brandSlogan = companySettings?.slogan || 'Control Inmobiliario Inteligente';
+  const rfc = String(companySettings?.rfc || '').trim();
+  const brandPhone = String(companySettings?.phone || '').trim();
+  const brandEmail = String(companySettings?.email || '').trim();
+  const instEmail = String(companySettings?.institutionalEmail || '').trim();
+  const brandWebsite = String(companySettings?.website || '').trim();
+  const brandAddress = String(companySettings?.fiscalAddress || '').trim();
+  const logoJpeg = companySettings?.showLogoOnReceipts !== false && companySettings?.useOfficialLogo === false
+    ? companySettings?.logoUrl
+    : null;
+  const emails = [brandEmail, instEmail].filter((v, i, a) => v && a.indexOf(v) === i).join(' / ');
+  const contactParts = [
+    rfc ? `RFC: ${rfc}` : '',
+    brandPhone ? `Tel: ${brandPhone}` : '',
+    emails,
+    brandWebsite
+  ].filter(Boolean);
+  const footerParts = [brandName, brandPhone ? `Tel: ${brandPhone}` : '', emails || brandWebsite || 'www.arcontrolinteligente.com'].filter(Boolean);
+  return {
+    brandName,
+    brandSlogan,
+    rfc,
+    brandPhone,
+    emails,
+    brandWebsite,
+    brandAddress,
+    logoJpeg,
+    contactLine: contactParts.join(' · '),
+    footerBrandText: footerParts.join(' · ')
+  };
+}
+
 export function buildReceiptPdf({ receipt, format = 'a4', companySettings = {}, notes = '', signature = null }) {
   const is58 = format === 'pos58';
   const is80 = format === 'pos80' || format === 'pos';
@@ -424,19 +462,18 @@ export function buildReceiptPdf({ receipt, format = 'a4', companySettings = {}, 
   const widthPt = is58 ? 165 : is80 ? 227 : 612;
   const heightPt = isOficio ? 1008 : (is58 || is80) ? 520 : 792;
   const margin = (is58 || is80) ? 12 : 36;
+  const agency = formatAgencyContactMeta(companySettings);
 
-  const doc = new PdfDocumentBuilder({ widthPt, heightPt, margin });
-  const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
-  const rfc = companySettings?.rfc || 'ACI261019HDR';
-  const brandPhone = companySettings?.phone || '';
-  const brandEmail = companySettings?.email || '';
-  const brandAddress = companySettings?.fiscalAddress || '';
-  const contactLine = [brandPhone ? `Tel: ${brandPhone}` : '', brandEmail].filter(Boolean).join(' · ');
+  const doc = new PdfDocumentBuilder({ widthPt, heightPt, margin, footerBrandText: agency.footerBrandText });
+  const brandName = agency.brandName;
+  const rfc = agency.rfc;
+  const brandAddress = agency.brandAddress;
+  const contactLine = agency.contactLine;
 
   if (is58 || is80) {
     doc.addParagraph(brandName, { size: is58 ? 9.5 : 11, bold: true, rgb: [0.01, 0.52, 0.78] });
     doc.addParagraph(
-      `RFC: ${rfc}${brandAddress ? `\n${brandAddress}` : ''}${contactLine ? `\n${contactLine}` : ''}\n${receipt.projectName || 'Desarrollo Inmobiliario'}\nFOLIO: ${receipt.folio} · ${receipt.date}`,
+      `${rfc ? `RFC: ${rfc}\n` : ''}${brandAddress ? `${brandAddress}\n` : ''}${contactLine ? `${contactLine}\n` : ''}${receipt.projectName || 'Desarrollo Inmobiliario'}\nFOLIO: ${receipt.folio} · ${receipt.date}`,
       { size: is58 ? 7.0 : 7.8 }
     );
     doc.drawLine(margin, doc.y, widthPt - margin, doc.y, [0.4, 0.45, 0.52], 0.6);
@@ -454,12 +491,13 @@ export function buildReceiptPdf({ receipt, format = 'a4', companySettings = {}, 
   } else {
     doc.addBanner(
       brandName,
-      `${companySettings?.slogan || 'Control Inmobiliario Inteligente'} · RFC: ${rfc}${contactLine ? ` · ${contactLine}` : ''}`,
-      `RECIBO ${receipt.folio}${isOficio ? ' (OFICIO)' : ''}`,
-      receipt.date
+      `${agency.brandSlogan}${contactLine ? ` · ${contactLine}` : ''}`,
+      `RECIBO ${receipt.folio} (${isOficio ? 'OFICIO' : 'CARTA'})`,
+      receipt.date,
+      agency.logoJpeg
     );
     if (brandAddress) {
-      doc.addParagraph(`Domicilio Fiscal: ${brandAddress}`, { size: 8.2, rgb: [0.35, 0.42, 0.52] });
+      doc.addParagraph(`Dirección: ${brandAddress}`, { size: 8.2, rgb: [0.35, 0.42, 0.52] });
     }
     doc.addHeading('DATOS DEL COMPROBANTE');
     doc.addKeyValues([
@@ -578,10 +616,23 @@ export function buildAccountStatementPdf({ sale, installments = [], payments = [
   return doc.toBlob();
 }
 
-export function buildContractPdf({ title, bodyText, folio = 'CONTRATO', companySettings = {}, notes = '', signature = null }) {
-  const doc = new PdfDocumentBuilder();
-  const brandName = companySettings?.name || 'AR CONTROL INTELIGENTE';
-  doc.addBanner(brandName, `${title || 'Contrato Inmobiliario'} · RFC: ${companySettings?.rfc || 'ACI261019HDR'}`, folio, new Date().toLocaleDateString('es-MX'));
+export function buildContractPdf({ title, bodyText, folio = 'CONTRATO', format = 'a4', companySettings = {}, notes = '', signature = null }) {
+  const isOficio = format === 'oficio';
+  const widthPt = 612;
+  const heightPt = isOficio ? 1008 : 792;
+  const agency = formatAgencyContactMeta(companySettings);
+  const doc = new PdfDocumentBuilder({ widthPt, heightPt, margin: 38, footerBrandText: agency.footerBrandText });
+
+  doc.addBanner(
+    agency.brandName,
+    `${agency.brandSlogan}${agency.contactLine ? ` · ${agency.contactLine}` : ''}`,
+    `${folio} (${isOficio ? 'OFICIO' : 'CARTA'})`,
+    new Date().toLocaleDateString('es-MX'),
+    agency.logoJpeg
+  );
+  if (agency.brandAddress) {
+    doc.addParagraph(`Domicilio de la Inmobiliaria: ${agency.brandAddress}`, { size: 8.2, rgb: [0.35, 0.42, 0.52] });
+  }
   doc.addHeading(title || 'DOCUMENTO CONTRACTUAL');
   doc.addParagraph(bodyText, { size: 9.5, lineH: 14 });
   doc.addNotesBox(notes);

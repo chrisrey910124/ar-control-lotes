@@ -794,6 +794,9 @@ html, body {
   .ar-print-a4 {
     width: 100% !important;
     max-width: 215.9mm !important;
+    min-height: 279.4mm !important;
+    padding: 12mm !important;
+    margin: 0 auto !important;
     border: none !important;
     box-shadow: none !important;
   }
@@ -801,6 +804,8 @@ html, body {
     width: 100% !important;
     max-width: 215.9mm !important;
     min-height: 355.6mm !important;
+    padding: 14mm !important;
+    margin: 0 auto !important;
     border: none !important;
     box-shadow: none !important;
   }

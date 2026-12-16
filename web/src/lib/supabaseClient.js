@@ -989,6 +989,16 @@ export const DataService = {
         } catch { /* ignore */ }
       }
       emitClientSyncStatus(cloudSynced, `Lote ${newStatus.toUpperCase()}`);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('ar_lots_sales_realtime', { detail: { table: 'lots', lotId } }));
+      }
+      if (typeof BroadcastChannel !== 'undefined') {
+        try {
+          const bc = new BroadcastChannel('ar_control_erp_rt');
+          bc.postMessage({ table: 'lots', lotId });
+          bc.close();
+        } catch { /* ignore */ }
+      }
       return updatedLots;
     } catch (e) {
       console.error('Error al guardar localmente lote:', e);

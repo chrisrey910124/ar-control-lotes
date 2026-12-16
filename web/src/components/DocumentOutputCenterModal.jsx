@@ -13,6 +13,7 @@ export function DocumentOutputCenterModal({
   docType = 'DOCUMENTO',
   folio = 'DOC-001',
   allowTicketFormats = false,
+  allowPaperFormats = false,
   defaultFormat = 'a4',
   renderPreview,
   buildPdfBlob,
@@ -142,14 +143,20 @@ export function DocumentOutputCenterModal({
         </div>
 
         {/* Format Selector */}
-        {allowTicketFormats && (
+        {(allowTicketFormats || allowPaperFormats) && (
           <div className="ar-toolbar no-print">
-            {[
-              { id: 'a4', label: 'Carta / A4 (Oficial)' },
-              { id: 'oficio', label: 'Oficio (Legal MX)' },
-              { id: 'pos80', label: 'Ticket Térmico 80mm' },
-              { id: 'pos58', label: 'Ticket Térmico 58mm' }
-            ].map(fmt => (
+            {(allowTicketFormats
+              ? [
+                  { id: 'a4', label: 'Carta / A4 (Oficial)' },
+                  { id: 'oficio', label: 'Oficio (Legal MX)' },
+                  { id: 'pos80', label: 'Ticket Térmico 80mm' },
+                  { id: 'pos58', label: 'Ticket Térmico 58mm' }
+                ]
+              : [
+                  { id: 'a4', label: 'Tamaño Carta (216 × 279 mm)' },
+                  { id: 'oficio', label: 'Tamaño Oficio (216 × 356 mm)' }
+                ]
+            ).map(fmt => (
               <button
                 key={fmt.id}
                 type="button"

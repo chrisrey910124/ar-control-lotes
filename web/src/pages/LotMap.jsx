@@ -80,6 +80,11 @@ export default function LotMap({ user, onNavigate, currentProject, viewMode: ini
 
   useEffect(() => {
     loadData();
+    return ErpService.subscribeToLotsAndSalesRealtime(() => {
+      DataService.getLots().then(data => {
+        if (Array.isArray(data)) setLots(data);
+      });
+    });
   }, []);
 
   useEffect(() => {
